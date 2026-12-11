@@ -9,7 +9,7 @@ impl Harness<'_> {
     pub fn from_client(client: &str) -> Harness<'_> {
         let normalized = client.to_ascii_lowercase().replace([' ', '_'], "-");
         let (name, kind) = match normalized.as_str() {
-            "pi" | "pi-coding-agent" | "pi-agent" => ("Pi", "pi"),
+            "pi" | "pi.dev" | "pi-coding-agent" | "pi-agent" => ("pi.dev", "pi"),
             "claude-code" | "claude-code-cli" | "claude-code-mcp-client" => {
                 ("Claude Code", "claude-code")
             }
@@ -30,4 +30,28 @@ impl Harness<'_> {
         };
         html! { span.harness-icon data-harness=(self.kind) aria-hidden="true" { (PreEscaped(svg)) } }
     }
+}
+
+pub fn resolve<'a>(
+    declared: Option<&'a crate::store::ClientIdentity>,
+    peer: &'a crate::store::ClientIdentity,
+) -> Result<&'a crate::store::ClientIdentity, crate::store::Error> {
+    if let Some(harness) = declared {
+        if is_plan_review_bridge(&harness.name) {
+            return Err(crate::store::Error::Invalid(
+                "Use the coding harness identity, not the MCP bridge.",
+            ));
+        }
+        return Ok(harness);
+    }
+    if Harness::from_client(&peer.name).kind != "generic" {
+        return Ok(peer);
+    }
+    Err(crate::store::Error::Invalid(
+        "Pass harness.name and harness.version for the coding harness; the MCP client did not identify a known harness.",
+    ))
+}
+
+pub fn is_plan_review_bridge(name: &str) -> bool {
+    name.eq_ignore_ascii_case("plan-review-stdio")
 }

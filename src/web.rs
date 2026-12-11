@@ -274,17 +274,24 @@ fn render_review(
 }
 
 fn run_trace(version: &Version) -> Markup {
+    let legacy_bridge = version.mcp_client.is_none()
+        && version
+            .agent
+            .as_ref()
+            .is_some_and(|agent| crate::harness::is_plan_review_bridge(&agent.name));
     html! {
         @if version.agent.is_some() || version.requester.is_some() || version.submitted_by.is_some() || version.reviewed_by.is_some() {
             section.run-trace aria-label="Run provenance" {
                 dl.run-facts {
                     @if let Some(agent) = &version.agent {
                         @let harness = crate::harness::Harness::from_client(&agent.name);
-                        div.run-harness {
-                            dt { "Harness" }
-                            dd {
-                                (harness.icon())
-                                span { strong { (harness.name) } span.run-version { (agent.version) } }
+                        @if !legacy_bridge {
+                            div.run-harness {
+                                dt { "Harness" }
+                                dd {
+                                    (harness.icon())
+                                    span { strong { (harness.name) } span.run-version { (agent.version) } }
+                                }
                             }
                         }
                         @if let Some(model) = &agent.model {
@@ -311,6 +318,13 @@ fn run_trace(version: &Version) -> Markup {
                         div { dt { "Submitted" } dd { time datetime=(format!("{}Z", version.submitted_at.replace(' ', "T"))) { (version.submitted_at) " UTC" } } }
                         @if let Some(reasoning) = &agent.reasoning { div { dt { "Reasoning" } dd { (reasoning) } } }
                         @if let Some(session) = &agent.session_id { div { dt { "Session" } dd { code { (session) } } } }
+                        @if let Some(peer) = &version.mcp_client {
+                            @if crate::harness::Harness::from_client(&peer.name).name != crate::harness::Harness::from_client(&agent.name).name || peer.version != agent.version {
+                                div { dt { "MCP client" } dd { (peer.name) " " (peer.version) } }
+                            }
+                        } @else if legacy_bridge {
+                            div { dt { "MCP client" } dd { (agent.name) " " (agent.version) } }
+                        }
                     }
                 }
             }

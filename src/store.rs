@@ -50,6 +50,12 @@ pub struct GitIdentity {
     pub email: String,
 }
 
+#[derive(Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+pub struct ClientIdentity {
+    pub name: String,
+    pub version: String,
+}
+
 #[derive(Debug, Eq, JsonSchema, PartialEq, Serialize)]
 pub struct Agent {
     pub name: String,
@@ -63,6 +69,7 @@ pub struct Attribution {
     pub requester: GitIdentity,
     pub agent_name: String,
     pub agent_version: String,
+    pub mcp_client: ClientIdentity,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -72,6 +79,8 @@ pub struct Submission {
     pub workspace: Workspace,
     #[serde(default)]
     pub kaneo: Kaneo,
+    /// Actual coding harness and release version. Required when calling through an MCP bridge.
+    pub harness: Option<ClientIdentity>,
     /// Model ID used to generate this plan, preferably as provider/model.
     pub agent_model: String,
     /// Harness session or run ID, never a path or transcript.
@@ -126,6 +135,7 @@ pub struct Version {
     pub submitted_by: Option<String>,
     pub requester: Option<GitIdentity>,
     pub agent: Option<Agent>,
+    pub mcp_client: Option<ClientIdentity>,
     pub reviewed_by: Option<String>,
     pub plan: String,
     pub decision: Decision,
@@ -151,6 +161,7 @@ impl Store {
             include_str!("git.sql"),
             include_str!("trace.sql"),
             include_str!("run.sql"),
+            include_str!("mcp_client.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -241,9 +252,13 @@ pub fn submit(
     {
         return Err(Error::Invalid("Provide a harness session ID, not a path."));
     }
-    if !trace_field(&attribution.agent_name) || !trace_field(&attribution.agent_version) {
+    if !trace_field(&attribution.agent_name)
+        || !trace_field(&attribution.agent_version)
+        || !trace_field(&attribution.mcp_client.name)
+        || !trace_field(&attribution.mcp_client.version)
+    {
         return Err(Error::Invalid(
-            "The MCP client must identify its harness and version.",
+            "Record the harness and MCP client names and versions.",
         ));
     }
     for value in [
@@ -328,8 +343,9 @@ pub fn submit(
     let id = tx.query_row(
         "INSERT INTO versions (ticket_id, number, plan, idempotency_key, previous_version,
            ticket_key, ticket_title, ticket_url, board_id, board_name, git_commit, git_branch,
-           requester_name, requester_email, agent_name, agent_version, agent_model, agent_session_id, agent_reasoning)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19) RETURNING id",
+           requester_name, requester_email, agent_name, agent_version, agent_model, agent_session_id, agent_reasoning,
+           mcp_client_name, mcp_client_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21) RETURNING id",
         params![
             input.ticket_id,
             number,
@@ -350,6 +366,8 @@ pub fn submit(
             input.agent_model,
             input.agent_session_id,
             input.agent_reasoning,
+            attribution.mcp_client.name,
+            attribution.mcp_client.version,
         ],
         |row| row.get(0),
     )?;
@@ -465,7 +483,7 @@ const SELECT: &str = "SELECT v.id, v.number,
     t.id, t.repo, t.root, v.git_commit, v.plan, v.state, v.feedback, v.submitted_at, v.decided_at,
     v.ticket_key, v.ticket_title, v.ticket_url, v.board_id, v.board_name, v.submitted_by, v.reviewed_by, v.git_branch,
     v.requester_name, v.requester_email, v.agent_name, v.agent_version, v.agent_model,
-    v.cancelled_at, v.cancelled_by, v.cancellation_reason, v.agent_session_id, v.agent_reasoning
+    v.cancelled_at, v.cancelled_by, v.cancellation_reason, v.agent_session_id, v.agent_reasoning, v.mcp_client_name, v.mcp_client_version
     FROM versions v JOIN tickets t ON v.ticket_id = t.id";
 
 fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
@@ -522,6 +540,13 @@ fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
                 model: row.get(24)?,
                 session_id: row.get(28)?,
                 reasoning: row.get(29)?,
+            }),
+            None => None,
+        },
+        mcp_client: match row.get::<_, Option<String>>(30)? {
+            Some(name) => Some(ClientIdentity {
+                name,
+                version: row.get(31)?,
             }),
             None => None,
         },

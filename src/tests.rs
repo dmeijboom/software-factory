@@ -5,7 +5,10 @@ use axum::{
 use tower::ServiceExt;
 
 use crate::{
-    store::{self, Attribution, Decision, Error, GitIdentity, Kaneo, Store, Submission, Workspace},
+    store::{
+        self, Attribution, ClientIdentity, Decision, Error, GitIdentity, Kaneo, Store, Submission,
+        Workspace,
+    },
     web,
 };
 
@@ -25,6 +28,7 @@ fn submission(key: &str, previous: Option<i64>, plan: &str) -> Submission {
             board_id: Some("board-eng".into()),
             board_name: Some("Engineering".into()),
         },
+        harness: None,
         agent_model: "test/model".into(),
         agent_session_id: Some("test-session".into()),
         agent_reasoning: Some("high".into()),
@@ -45,6 +49,10 @@ fn submit(conn: &mut rusqlite::Connection, input: Submission) -> Result<store::V
             },
             agent_name: "Pi".into(),
             agent_version: "1.6.0".into(),
+            mcp_client: ClientIdentity {
+                name: "plan-review-stdio".into(),
+                version: "1.0".into(),
+            },
         },
     )
 }
@@ -191,6 +199,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(body.contains("<dt>Harness</dt>"));
     assert!(body.contains("data-harness=\"pi\""));
     assert!(body.contains("<span class=\"run-version\">1.6.0</span>"));
+    assert!(body.contains("<dt>MCP client</dt><dd>plan-review-stdio 1.0</dd>"));
     assert!(body.contains("<dt>Model</dt><dd><code>test/model</code></dd>"));
     assert!(body.contains("<dt>Reasoning</dt><dd>high</dd>"));
     assert!(body.contains("<dt>Session</dt><dd><code>test-session</code></dd>"));
@@ -498,7 +507,8 @@ fn repository_labels_and_github_links() {
 #[test]
 fn recognizes_harnesses_without_using_the_model_provider() {
     for (client, name, kind) in [
-        ("pi", "Pi", "pi"),
+        ("pi", "pi.dev", "pi"),
+        ("pi.dev", "pi.dev", "pi"),
         ("claude-code", "Claude Code", "claude-code"),
         ("codex-mcp-client", "Codex CLI", "codex"),
         ("Other Harness", "Other Harness", "generic"),
@@ -509,4 +519,26 @@ fn recognizes_harnesses_without_using_the_model_provider() {
         assert!(icon.contains(&format!("data-harness=\"{kind}\"")));
         assert!(icon.contains("<svg"));
     }
+}
+
+#[test]
+fn requires_harness_identity_when_peer_is_a_bridge() {
+    let bridge = ClientIdentity {
+        name: "plan-review-stdio".into(),
+        version: "1.0".into(),
+    };
+    let pi = ClientIdentity {
+        name: "pi.dev".into(),
+        version: "1.6.0".into(),
+    };
+    assert!(matches!(
+        crate::harness::resolve(None, &bridge),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        crate::harness::resolve(Some(&bridge), &bridge),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(crate::harness::resolve(Some(&pi), &bridge).ok(), Some(&pi));
+    assert_eq!(crate::harness::resolve(None, &pi).ok(), Some(&pi));
 }

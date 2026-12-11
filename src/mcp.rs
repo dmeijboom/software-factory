@@ -11,7 +11,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::store::{self, Attribution, Error, Store, Submission, Version};
+use crate::store::{self, Attribution, ClientIdentity, Error, Store, Submission, Version};
 
 #[derive(Clone)]
 struct Server {
@@ -55,6 +55,14 @@ impl Server {
             .peer
             .peer_info()
             .ok_or_else(|| ErrorData::internal_error("Missing MCP client identity", None))?;
+        let mcp_client = ClientIdentity {
+            name: peer.client_info.name.clone(),
+            version: peer.client_info.version.clone(),
+        };
+        let harness =
+            crate::harness::resolve(input.harness.as_ref(), &mcp_client).map_err(tool_error)?;
+        let agent_name = harness.name.clone();
+        let agent_version = harness.version.clone();
         let plan = self
             .store
             .run(move |conn| {
@@ -64,8 +72,9 @@ impl Server {
                     input,
                     Attribution {
                         requester,
-                        agent_name: peer.client_info.name.clone(),
-                        agent_version: peer.client_info.version.clone(),
+                        agent_name,
+                        agent_version,
+                        mcp_client,
                     },
                 )
             })

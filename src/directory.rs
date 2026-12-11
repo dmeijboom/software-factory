@@ -142,7 +142,7 @@ pub async fn home(
                                 "Version " (plan.number)
                                 @if let Some(requester) = &plan.requester { " · Requested by " (requester) }
                                 @else if let Some(submitter) = &plan.submitted_by { " · Submitted by " (submitter) }
-                                @if let Some(agent) = &plan.agent {
+                                @if let Some(agent) = plan.agent.as_deref().filter(|name| !crate::harness::is_plan_review_bridge(name)) {
                                     @let harness = crate::harness::Harness::from_client(agent);
                                     " · " span.directory-harness { (harness.icon()) (harness.name) }
                                 }
