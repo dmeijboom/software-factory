@@ -542,3 +542,25 @@ fn requires_harness_identity_when_peer_is_a_bridge() {
     assert_eq!(crate::harness::resolve(Some(&pi), &bridge).ok(), Some(&pi));
     assert_eq!(crate::harness::resolve(None, &pi).ok(), Some(&pi));
 }
+
+#[tokio::test]
+async fn http_mcp_rejects_foreign_hosts_and_browser_origins() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("plans.db"))?;
+    let app = crate::mcp::http_router(db, "http://127.0.0.1:8401".into());
+    for (host, origin) in [
+        ("external.test:8402", None),
+        ("127.0.0.1:8402", Some("http://external.test")),
+    ] {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("host", host);
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
+        let response = app.clone().oneshot(request.body(Body::empty())?).await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    Ok(())
+}

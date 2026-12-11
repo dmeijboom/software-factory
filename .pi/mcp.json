@@ -1,14 +1,3 @@
 {
-  "mcpServers": {
-    "plan_review": {
-      "command": "./result/bin/agents",
-      "args": [
-        "mcp",
-        "--db",
-        ".agents/plans.sqlite3",
-        "--review-host",
-        "dev-01.brain.hive"
-      ]
-    }
-  }
+  "mcpServers": {}
 }

@@ -40,6 +40,11 @@ enum Command {
     Web,
     /// Start the MCP server over standard input/output.
     Mcp,
+    /// Start MCP over Streamable HTTP on loopback.
+    McpHttp {
+        #[arg(long, env = "AGENTS_MCP_PORT", default_value_t = 8402, value_parser = clap::value_parser!(u16).range(1..))]
+        mcp_port: u16,
+    },
 }
 
 fn parse_review_host(host: &str) -> Result<String, &'static str> {
@@ -91,7 +96,14 @@ async fn main() -> anyhow::Result<()> {
             )
             .await?;
         }
-        Command::Mcp => mcp::serve(store, base_url).await?,
+        Command::Mcp => mcp::serve_stdio(store, base_url).await?,
+        Command::McpHttp { mcp_port } => {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, mcp_port))
+                .await
+                .context("binding loopback MCP server")?;
+            eprintln!("MCP listening at http://127.0.0.1:{mcp_port}/mcp; review URL: {base_url}");
+            axum::serve(listener, mcp::http_router(store, base_url)).await?;
+        }
     }
     Ok(())
 }

@@ -7,17 +7,24 @@ use rmcp::{
     model::{ErrorData, ServerCapabilities, ServerConfig},
     service::{RequestContext, RoleServer},
     tool, tool_handler, tool_router,
+    transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    },
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::store::{self, Attribution, ClientIdentity, Error, Store, Submission, Version};
+use crate::{
+    git::RequesterWorktree,
+    store::{self, Attribution, ClientIdentity, Error, Store, Submission, Version},
+};
 
 #[derive(Clone)]
 struct Server {
     store: Store,
     base_url: String,
     tool_router: ToolRouter<Self>,
+    requester_worktree: RequesterWorktree,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -63,10 +70,11 @@ impl Server {
             crate::harness::resolve(input.harness.as_ref(), &mcp_client).map_err(tool_error)?;
         let agent_name = harness.name.clone();
         let agent_version = harness.version.clone();
+        let requester_worktree = self.requester_worktree;
         let plan = self
             .store
             .run(move |conn| {
-                let requester = crate::git::requester(&input.workspace.root)?;
+                let requester = requester_worktree.identity(&input.workspace.root)?;
                 store::submit(
                     conn,
                     input,
@@ -118,11 +126,12 @@ fn tool_error(error: Error) -> ErrorData {
     }
 }
 
-pub async fn serve(store: Store, base_url: String) -> anyhow::Result<()> {
+pub async fn serve_stdio(store: Store, base_url: String) -> anyhow::Result<()> {
     let server = Server {
         store,
         base_url,
         tool_router: Server::tool_router(),
+        requester_worktree: RequesterWorktree::LaunchDirectory,
     };
     server
         .serve(rmcp::transport::stdio())
@@ -130,4 +139,22 @@ pub async fn serve(store: Store, base_url: String) -> anyhow::Result<()> {
         .waiting()
         .await?;
     Ok(())
+}
+
+pub fn http_router(store: Store, base_url: String) -> axum::Router {
+    let service = StreamableHttpService::new(
+        move || {
+            Ok(Server {
+                store: store.clone(),
+                base_url: base_url.clone(),
+                tool_router: Server::tool_router(),
+                requester_worktree: RequesterWorktree::SubmittedRoot,
+            })
+        },
+        LocalSessionManager::default().into(),
+        StreamableHttpServerConfig::default()
+            .enforce_origin_validation()
+            .with_json_response(true),
+    );
+    axum::Router::new().route_service("/mcp", service)
 }

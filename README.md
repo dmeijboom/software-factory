@@ -31,16 +31,23 @@ Use the same `--review-host` (`AGENTS_REVIEW_HOST`), `--port` (`AGENTS_PORT`), a
 
 ## Connect Pi in a ticket workspace
 
-Build the binary once with `nix build`. From the target Git worktree, register it in that project's trusted Pi config:
+Run one reusable MCP server from the `agents` repository in a second terminal:
 
 ```sh
-app=/absolute/path/to/agents
-pi mcp add --local plan_review -- "$app/result/bin/agents" mcp --db "$app/.agents/plans.sqlite3"
-pi mcp list
-pi --prompt-template "$app/pi/prompts"
+nix run . -- mcp-http --review-host dev-01.brain.hive
 ```
 
-For NetBird, append `--review-host dev-01.brain.hive` to the `pi mcp add` command above (after `mcp`). Reload Pi after changing the MCP config.
+Omit `--review-host` if the browser also runs on the server. Use the same `--db`, `--port`, and `--review-host` as the web process. The MCP listener is separate: `127.0.0.1:8402` by default, configurable via `--mcp-port` or `AGENTS_MCP_PORT`. It is unauthenticated and loopback-only even when the web UI is reachable over NetBird. Run Pi on the same host, or privately SSH-forward this port; submitted worktrees must be on the MCP server host.
+
+Register it once in Pi, then start Pi normally in any Git worktree:
+
+```sh
+pi mcp add plan_review --url http://127.0.0.1:8402/mcp
+pi mcp list
+pi --prompt-template /absolute/path/to/agents/pi/prompts
+```
+
+If a trusted project already has a local `plan_review` entry, use `pi mcp remove --local plan_review` from that project so the global HTTP entry can take effect. Reload Pi after changing the MCP config. The old `agents mcp` stdio command still works for project-local setups.
 
 Use `/plan-start <ticket>` to submit and stop. Open the link Pi returns and approve the plan or request changes. Use `/plan-resume <ticket>` in the **same Git worktree** after reviewing. Changes requested produce a new pending version; a current approval allows implementation. Expand **Cancel plan** in the decision card to cancel the current plan, even after approval. Cancellation is final and preserves the previous decision. Pi won’t resume a cancelled plan, but cancellation won’t stop or undo work already underway. Start Pi with the same prompts in a new Herdr session if needed. The ticket workspace still needs its usual Kaneo and GitHub setup.
 
@@ -50,7 +57,7 @@ Plans are bound to a Git worktree, branch (or detached HEAD), and exact base com
 
 ## Browse plans
 
-The home page lists the latest version per ticket. Search by ticket, repository, board, or contributor, and filter by repository, Kaneo board, and decision. Pi snapshots ticket and board metadata when it submits; existing plans without metadata remain readable. Each new version requires the model ID used for the plan. The run summary shows the actual harness and release version (with icons for pi.dev, Claude Code, and Codex CLI), the model, and the requester. Pi prompts pass the version from `pi --version`. Other clients can pass `harness: {name, version}`; when omitted, only recognized native clients may supply the fallback identity. MCP bridge names and versions are stored separately and shown as **MCP client**, not as the harness. Pi also submits its session ID and reasoning level when available. The model comes from the client’s selected model, not from inference about an upstream router. The requester’s `user.name` and `user.email` come from Git config in the MCP process’s worktree, so run Pi within the submitting worktree and configure both values before submitting. The run summary is read-only. Older plans show only what was recorded. Review and cancellation names are editable, prefilled from the web server’s Git config. The app does not verify identities; anyone with access to it can review or cancel plans.
+The home page lists the latest version per ticket. Search by ticket, repository, board, or contributor, and filter by repository, Kaneo board, and decision. Pi snapshots ticket and board metadata when it submits; existing plans without metadata remain readable. Each new version requires the model ID used for the plan. The run summary shows the actual harness and release version (with icons for pi.dev, Claude Code, and Codex CLI), the model, and the requester. Pi prompts pass the version from `pi --version`. Other clients can pass `harness: {name, version}`; when omitted, only recognized native clients may supply the fallback identity. MCP bridge names and versions are stored separately and shown as **MCP client**, not as the harness. Pi also submits its session ID and reasoning level when available. The model comes from the client’s selected model, not from inference about an upstream router. The requester’s `user.name` and `user.email` come from Git config in the submitted worktree. HTTP resolves it on the server host; stdio also requires the MCP process to have been launched in that worktree. The run summary is read-only. Older plans show only what was recorded. Review and cancellation names are editable, prefilled from the web server’s Git config. The app does not verify identities; anyone with access to it can review or cancel plans.
 
 Plan bodies render Markdown and fenced `mermaid` diagrams. Raw HTML is displayed as text, external images are blocked, and an invalid diagram stays visible as source. Mermaid (12.4.1) is bundled locally and loaded only when a plan contains a diagram. See `src/assets/mermaid.LICENSE`.
 
