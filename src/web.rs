@@ -9,11 +9,22 @@ use axum::{
 use maud::{DOCTYPE, Markup, html};
 use serde::Deserialize;
 
-use crate::store::{self, Decision, Error, Store, Version};
+use crate::{
+    markdown,
+    store::{self, Decision, Error, REVIEW_STATES, Store, Version},
+};
 
 pub fn router(store: Store, allowed_hosts: Vec<String>) -> Router {
     Router::new()
-        .route("/", get(home))
+        .route("/", get(crate::directory::home))
+        .route(
+            "/assets/mermaid.js",
+            get(async || js(include_str!("assets/mermaid.min.js"))),
+        )
+        .route(
+            "/assets/diagrams.js",
+            get(async || js(include_str!("assets/diagrams.js"))),
+        )
         .route(
             "/assets/basecoat.css",
             get(async || css(include_str!("assets/basecoat-vega.min.css"))),
@@ -53,7 +64,7 @@ async fn review_browser(
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut response = next.run(request).await;
-    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
+    response.headers_mut().entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(
         "default-src 'none'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     ));
     response
@@ -66,7 +77,14 @@ fn css(content: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], content)
 }
 
-fn layout(title: &str, content: Markup) -> Html<String> {
+fn js(content: &'static str) -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        content,
+    )
+}
+
+pub fn layout(title: &str, content: Markup, diagrams: bool) -> Html<String> {
     Html(
         html! {
             (DOCTYPE)
@@ -77,6 +95,10 @@ fn layout(title: &str, content: Markup) -> Html<String> {
                     title { (title) " · Plan review" }
                     link rel="stylesheet" href="/assets/basecoat.css";
                     link rel="stylesheet" href="/assets/review.css";
+                    @if diagrams {
+                        script src="/assets/mermaid.js" defer {}
+                        script src="/assets/diagrams.js" defer {}
+                    }
                 }
                 body {
                     header.site-header {
@@ -95,45 +117,57 @@ fn layout(title: &str, content: Markup) -> Html<String> {
     )
 }
 
-async fn home() -> Html<String> {
-    layout(
-        "Home",
-        html! {
-            section.card.notice {
-                header {
-                    h1 { "Review a plan" }
-                    p { "Open the review link Pi returns when it submits a plan." }
-                }
-            }
-        },
-    )
-}
-
-async fn review(State(db): State<Store>, Path(id): Path<i64>) -> Result<Html<String>, WebError> {
+async fn review(State(db): State<Store>, Path(id): Path<i64>) -> Result<Response, WebError> {
     let version = db.run(move |conn| store::get(conn, id)).await?;
-    Ok(render_review(&version))
+    let (plan, diagrams) = markdown::render(&version.plan);
+    let mut response = render_review(&version, plan, diagrams).into_response();
+    if diagrams {
+        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        ));
+    }
+    Ok(response)
 }
 
-fn render_review(version: &Version) -> Html<String> {
+fn render_review(version: &Version, plan: Markup, diagrams: bool) -> Html<String> {
     let current = version.version == version.current_version;
     let pending = current && version.decision == Decision::Pending;
-    let (status, variant) = match version.decision {
-        Decision::Pending if !current => ("Superseded", "outline"),
-        Decision::Pending => ("Pending review", "secondary"),
-        Decision::Approved => ("Approved", "primary"),
-        Decision::ChangesRequested { .. } => ("Changes requested", "outline"),
+    let (_, status, variant) = match version.decision {
+        Decision::Pending if !current => ("", "Superseded", "outline"),
+        Decision::Pending => REVIEW_STATES[0],
+        Decision::Approved => REVIEW_STATES[1],
+        Decision::ChangesRequested { .. } => REVIEW_STATES[2],
     };
+    let key = version
+        .kaneo
+        .ticket_key
+        .as_deref()
+        .unwrap_or(&version.ticket_id);
+    let title = version.kaneo.title.as_deref().unwrap_or(key);
     let path = format!("/reviews/{}", version.version);
     layout(
-        &version.ticket_id,
+        title,
         html! {
             header.review-header {
                 div.review-title {
-                    h1 { (version.ticket_id) }
+                    h1 { (title) }
                     span.badge data-variant=(variant) { (status) }
                     span.badge data-variant="outline" { "Version " (version.number) }
                 }
-                p.review-meta { (version.workspace.repo) " · JJ " code { (version.workspace.change_id) } }
+                p.review-meta {
+                    @if let Some(url) = version.kaneo.url.as_deref().filter(|url| store::http_url(url)) {
+                        a href=(url) { (key) } " · "
+                    } @else if key != title {
+                        (key) " · "
+                    }
+                    (version.workspace.repo)
+                    @if let Some(board) = version.kaneo.board_name.as_ref().or(version.kaneo.board_id.as_ref()) { " · " (board) }
+                    " · JJ " code { (version.workspace.change_id) }
+                }
+                p.review-meta {
+                    "Submitted by " (version.submitted_by.as_deref().unwrap_or("unknown"))
+                    @if let Some(reviewer) = &version.reviewed_by { " · Reviewed by " (reviewer) }
+                }
             }
             @if !current {
                 section.card.notice aria-label="Older version" {
@@ -148,7 +182,7 @@ fn render_review(version: &Version) -> Html<String> {
             div.review-grid {
                 article.card aria-labelledby="plan" {
                     header { h2 id="plan" { "Implementation plan" } }
-                    div.plan-text { (version.plan) }
+                    div.plan-markdown { (plan) }
                 }
                 @if let Decision::ChangesRequested { feedback } = &version.decision {
                     article.card.review-aside aria-labelledby="feedback" {
@@ -162,47 +196,70 @@ fn render_review(version: &Version) -> Html<String> {
                             h2 id="decision" { "Your decision" }
                             p { "Approval applies only to this version." }
                         }
-                        div.decision-actions {
-                            form method="post" action=(format!("{path}/approve")) {
-                                button.btn type="submit" { "Approve version " (version.number) }
+                        form.decision-actions method="post" action=(format!("{path}/approve")) {
+                            div {
+                                label.label for="reviewer" { "Your Git name" }
+                                input.input id="reviewer" name="reviewer" required maxlength="120" autocomplete="name";
                             }
-                            form method="post" action=(format!("{path}/changes")) {
+                            div {
                                 label.label for="feedback" { "What should change?" }
-                                textarea.textarea id="feedback" name="feedback" rows="4" required maxlength="4096" {}
-                                button.btn type="submit" data-variant="outline" { "Request changes" }
+                                textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" aria-describedby="feedback-help" {}
+                                p.review-meta id="feedback-help" { "Required when requesting changes." }
+                            }
+                            div.review-buttons {
+                                button.btn type="submit" { "Approve version " (version.number) }
+                                button.btn type="submit" formaction=(format!("{path}/changes")) data-variant="outline" { "Request changes" }
                             }
                         }
                     }
                 }
             }
         },
+        diagrams,
     )
 }
 
-async fn approve(State(db): State<Store>, Path(id): Path<i64>) -> Result<Redirect, WebError> {
-    record(db, id, Decision::Approved).await
+#[derive(Deserialize)]
+struct ReviewForm {
+    reviewer: String,
+    #[serde(default)]
+    feedback: String,
 }
 
-#[derive(Deserialize)]
-struct Feedback {
-    feedback: String,
+async fn approve(
+    State(db): State<Store>,
+    Path(id): Path<i64>,
+    Form(form): Form<ReviewForm>,
+) -> Result<Redirect, WebError> {
+    record(db, id, Decision::Approved, form.reviewer).await
 }
 
 async fn request_changes(
     State(db): State<Store>,
     Path(id): Path<i64>,
-    Form(form): Form<Feedback>,
+    Form(form): Form<ReviewForm>,
 ) -> Result<Redirect, WebError> {
-    record(db, id, Decision::request_changes(&form.feedback)?).await
+    record(
+        db,
+        id,
+        Decision::request_changes(&form.feedback)?,
+        form.reviewer,
+    )
+    .await
 }
 
-async fn record(db: Store, id: i64, decision: Decision) -> Result<Redirect, WebError> {
-    db.run(move |conn| store::decide(conn, id, decision))
+async fn record(
+    db: Store,
+    id: i64,
+    decision: Decision,
+    reviewer: String,
+) -> Result<Redirect, WebError> {
+    db.run(move |conn| store::decide(conn, id, decision, &reviewer))
         .await?;
     Ok(Redirect::to(&format!("/reviews/{id}")))
 }
 
-struct WebError(Error);
+pub struct WebError(Error);
 
 impl From<Error> for WebError {
     fn from(error: Error) -> Self {
@@ -236,6 +293,7 @@ impl IntoResponse for WebError {
                         }
                     }
                 },
+                false,
             ),
         )
             .into_response()

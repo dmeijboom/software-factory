@@ -82,21 +82,55 @@ main.shell {
   line-height: 1.75;
 }
 
-.decision-actions > form + form {
-  margin-top: 1rem;
-  padding-top: 1rem;
-  border-top: 1px solid var(--border);
-}
-
-.decision-actions .btn {
-  width: 100%;
-}
-
-.decision-actions .textarea {
-  margin-block: .5rem .75rem;
-}
-
 .notice .card-action {
   position: static;
   justify-self: start;
+}
+
+.plan-markdown {
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+
+.plan-markdown > * + * {
+  margin-top: .9rem;
+}
+
+.plan-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-weight: 650;
+}
+
+.plan-markdown :is(h1, h2) { font-size: 1.25rem; }
+.plan-markdown :is(h3, h4) { font-size: 1.0625rem; }
+.plan-markdown :is(ul, ol) { padding-inline-start: 1.5rem; }
+.plan-markdown ul { list-style: disc; }
+.plan-markdown ol { list-style: decimal; }
+.plan-markdown a, .review-meta a, .directory-list a:hover { text-decoration: underline; }
+.plan-markdown code { font-size: .875em; }
+.plan-markdown :not(pre) > code, .plan-markdown pre {
+  border-radius: var(--radius);
+  background: var(--muted);
+}
+.plan-markdown :not(pre) > code { padding: .15em .3em; }
+.plan-markdown pre { padding: .75rem 1rem; overflow-x: auto; }
+.plan-markdown blockquote { border-inline-start: .2rem solid var(--border); padding-inline-start: 1rem; }
+.plan-markdown table { display: block; overflow-x: auto; }
+.plan-markdown :is(td, th) { padding: .35rem .65rem; border: 1px solid var(--border); }
+.plan-markdown hr { border-color: var(--border); }
+.plan-diagram { overflow-x: auto; }
+.plan-diagram img { max-width: 100%; margin-inline: auto; }
+
+.decision-actions, .review-buttons, .directory-list, .directory-filters {
+  display: grid;
+  gap: .75rem;
+}
+
+.decision-actions :is(.input, .textarea) { margin-top: .375rem; }
+.decision-actions .textarea { margin-bottom: .125rem; }
+.directory-filters { align-items: end; margin-bottom: 1.25rem; }
+.directory-filters .select { min-width: 0; width: 100%; }
+.directory-list li { overflow-wrap: anywhere; }
+
+@media (min-width: 52rem) {
+  .directory-filters { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)) auto; }
 }

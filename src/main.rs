@@ -1,3 +1,5 @@
+mod directory;
+mod markdown;
 mod mcp;
 mod store;
 mod web;

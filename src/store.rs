@@ -30,11 +30,27 @@ pub struct Workspace {
     pub change_id: String,
 }
 
+#[derive(Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+pub struct Kaneo {
+    /// Human-readable ticket key, e.g. ENG-42.
+    pub ticket_key: Option<String>,
+    pub title: Option<String>,
+    /// HTTP(S) URL to the Kaneo ticket, if known.
+    pub url: Option<String>,
+    /// Stable Kaneo project ID for the board.
+    pub board_id: Option<String>,
+    pub board_name: Option<String>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Submission {
     /// Stable Kaneo ticket ID.
     pub ticket_id: String,
     pub workspace: Workspace,
+    #[serde(default)]
+    pub kaneo: Kaneo,
+    /// Git user.name from the submitting workspace (not verified).
+    pub submitted_by: Option<String>,
     /// The complete plan to review, including acceptance criteria and checks.
     pub plan: String,
     /// Latest version ID for a revision; omit for the first submission.
@@ -72,6 +88,9 @@ pub struct Version {
     pub current_version: i64,
     pub ticket_id: String,
     pub workspace: Workspace,
+    pub kaneo: Kaneo,
+    pub submitted_by: Option<String>,
+    pub reviewed_by: Option<String>,
     pub plan: String,
     pub decision: Decision,
     pub submitted_at: String,
@@ -87,7 +106,17 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let store = Self(path);
-        store.connect()?.execute_batch(include_str!("schema.sql"))?;
+        let mut conn = store.connect()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        match tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
+            0 => {
+                tx.execute_batch(include_str!("schema.sql"))?;
+                tx.execute_batch(include_str!("metadata.sql"))?;
+            }
+            1 => {}
+            version => anyhow::bail!("Unsupported plan database version {version}"),
+        }
+        tx.commit()?;
         Ok(store)
     }
 
@@ -128,6 +157,27 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
         return Err(Error::Invalid("Workspace root must be an absolute path."));
     }
 
+    for value in [
+        &input.kaneo.ticket_key,
+        &input.kaneo.title,
+        &input.kaneo.url,
+        &input.kaneo.board_id,
+        &input.kaneo.board_name,
+        &input.submitted_by,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if value.trim().is_empty() || value.len() > 4096 {
+            return Err(Error::Invalid(
+                "Metadata must be nonempty and at most 4,096 bytes.",
+            ));
+        }
+    }
+    if input.kaneo.url.as_deref().is_some_and(|url| !http_url(url)) {
+        return Err(Error::Invalid("Kaneo URL must be an absolute HTTP(S) URL."));
+    }
+
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = match latest(&tx, &input.ticket_id) {
         Ok(version) => Some(version),
@@ -147,7 +197,11 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
         ).optional()?;
         if let Some((id, previous)) = existing {
             let version = get(&tx, id)?;
-            return if version.plan == input.plan && previous == input.expected_version {
+            return if version.plan == input.plan
+                && previous == input.expected_version
+                && version.kaneo == input.kaneo
+                && version.submitted_by == input.submitted_by
+            {
                 Ok(version)
             } else {
                 Err(Error::Conflict(
@@ -174,14 +228,21 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
     }
     let number = current.map_or(1, |plan| plan.number + 1);
     let id = tx.query_row(
-        "INSERT INTO versions (ticket_id, number, plan, idempotency_key, previous_version)
-         VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+        "INSERT INTO versions (ticket_id, number, plan, idempotency_key, previous_version,
+           ticket_key, ticket_title, ticket_url, board_id, board_name, submitted_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING id",
         params![
             input.ticket_id,
             number,
             input.plan,
             input.idempotency_key,
-            input.expected_version
+            input.expected_version,
+            input.kaneo.ticket_key,
+            input.kaneo.title,
+            input.kaneo.url,
+            input.kaneo.board_id,
+            input.kaneo.board_name,
+            input.submitted_by,
         ],
         |row| row.get(0),
     )?;
@@ -190,7 +251,14 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
     Ok(version)
 }
 
-pub fn decide(conn: &mut Connection, id: i64, decision: Decision) -> Result<()> {
+pub fn decide(conn: &mut Connection, id: i64, decision: Decision, reviewer: &str) -> Result<()> {
+    let reviewer = reviewer.trim();
+    if reviewer.is_empty()
+        || reviewer.chars().count() > 120
+        || reviewer.chars().any(char::is_control)
+    {
+        return Err(Error::Invalid("Enter your Git name (1–120 characters)."));
+    }
     let (state, feedback) = match decision {
         Decision::Approved => ("approved", None),
         Decision::ChangesRequested { feedback } => ("changes_requested", Some(feedback)),
@@ -204,8 +272,9 @@ pub fn decide(conn: &mut Connection, id: i64, decision: Decision) -> Result<()> 
         ));
     }
     tx.execute(
-        "UPDATE versions SET state = ?1, feedback = ?2, decided_at = CURRENT_TIMESTAMP WHERE id = ?3",
-        params![state, feedback, id],
+        "UPDATE versions SET state = ?1, feedback = ?2, reviewed_by = ?3,
+          decided_at = CURRENT_TIMESTAMP WHERE id = ?4",
+        params![state, feedback, reviewer, id],
     )?;
     tx.commit()?;
     Ok(())
@@ -229,7 +298,8 @@ pub fn latest(conn: &Connection, ticket: &str) -> Result<Version> {
 
 const SELECT: &str = "SELECT v.id, v.number,
     (SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1),
-    t.id, t.repo, t.root, t.change_id, v.plan, v.state, v.feedback, v.submitted_at, v.decided_at
+    t.id, t.repo, t.root, t.change_id, v.plan, v.state, v.feedback, v.submitted_at, v.decided_at,
+    v.ticket_key, v.ticket_title, v.ticket_url, v.board_id, v.board_name, v.submitted_by, v.reviewed_by
     FROM versions v JOIN tickets t ON v.ticket_id = t.id";
 
 fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
@@ -252,9 +322,73 @@ fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
             root: row.get(5)?,
             change_id: row.get(6)?,
         },
+        kaneo: Kaneo {
+            ticket_key: row.get(12)?,
+            title: row.get(13)?,
+            url: row.get(14)?,
+            board_id: row.get(15)?,
+            board_name: row.get(16)?,
+        },
+        submitted_by: row.get(17)?,
+        reviewed_by: row.get(18)?,
         plan: row.get(7)?,
         decision,
         submitted_at: row.get(10)?,
         decided_at: row.get(11)?,
     })
+}
+
+pub fn http_url(url: &str) -> bool {
+    url.parse::<axum::http::Uri>().is_ok_and(|uri| {
+        matches!(uri.scheme_str(), Some("http" | "https"))
+            && uri
+                .authority()
+                .is_some_and(|authority| !authority.as_str().contains('@'))
+    })
+}
+
+pub const REVIEW_STATES: [(&str, &str, &str); 3] = [
+    ("pending", "Pending review", "secondary"),
+    ("approved", "Approved", "primary"),
+    ("changes_requested", "Changes requested", "outline"),
+];
+
+pub struct PlanSummary {
+    pub version: i64,
+    pub number: i64,
+    pub ticket_id: String,
+    pub ticket_key: Option<String>,
+    pub title: Option<String>,
+    pub repo: String,
+    pub board_id: Option<String>,
+    pub board_name: Option<String>,
+    pub state: String,
+    pub submitted_by: Option<String>,
+    pub reviewed_by: Option<String>,
+}
+
+pub fn directory(conn: &Connection) -> Result<Vec<PlanSummary>> {
+    let mut statement = conn.prepare(
+        "SELECT v.id, v.number, t.id, v.ticket_key, v.ticket_title, t.repo,
+           v.board_id, v.board_name, v.state, v.submitted_by, v.reviewed_by
+         FROM tickets t JOIN versions v ON v.id = (
+           SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1
+         ) ORDER BY v.id DESC",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(PlanSummary {
+            version: row.get(0)?,
+            number: row.get(1)?,
+            ticket_id: row.get(2)?,
+            ticket_key: row.get(3)?,
+            title: row.get(4)?,
+            repo: row.get(5)?,
+            board_id: row.get(6)?,
+            board_name: row.get(7)?,
+            state: row.get(8)?,
+            submitted_by: row.get(9)?,
+            reviewed_by: row.get(10)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }

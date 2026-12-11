@@ -1,0 +1,139 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use axum::{
+    extract::{Query, State},
+    response::Html,
+};
+use maud::html;
+use serde::Deserialize;
+
+use crate::{
+    store::{self, REVIEW_STATES, Store},
+    web::{WebError, layout},
+};
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Filters {
+    q: String,
+    repo: String,
+    board: String,
+    state: String,
+}
+
+pub async fn home(
+    State(db): State<Store>,
+    Query(filters): Query<Filters>,
+) -> Result<Html<String>, WebError> {
+    let mut plans = db.run(|conn| store::directory(conn)).await?;
+    let mut boards = BTreeMap::new();
+    let mut repos = BTreeSet::new();
+    for plan in &plans {
+        repos.insert(plan.repo.clone());
+        if let Some(id) = &plan.board_id {
+            boards
+                .entry(id.clone())
+                .or_insert_with(|| plan.board_name.as_ref().unwrap_or(id).clone());
+        }
+    }
+    let query = filters.q.trim().to_lowercase();
+    let has_plans = !plans.is_empty();
+    plans.retain(|plan| {
+        (filters.repo.is_empty() || plan.repo == filters.repo)
+            && (filters.board.is_empty() || plan.board_id.as_deref() == Some(&filters.board))
+            && (filters.state.is_empty() || plan.state == filters.state)
+            && (query.is_empty()
+                || [
+                    Some(plan.ticket_id.as_str()),
+                    plan.ticket_key.as_deref(),
+                    plan.title.as_deref(),
+                    Some(plan.repo.as_str()),
+                    plan.board_name.as_deref(),
+                    plan.submitted_by.as_deref(),
+                    plan.reviewed_by.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|text| text.to_lowercase().contains(&query)))
+    });
+    Ok(layout(
+        "Plans",
+        html! {
+            header.review-header {
+                div.review-title { h1 { "Plans" } }
+                p.review-meta { "Browse the latest version of each implementation plan." }
+            }
+            @if has_plans {
+                form.directory-filters method="get" action="/" aria-label="Filter plans" {
+                    div.field {
+                        label.label for="q" { "Search" }
+                        input.input id="q" name="q" type="search" value=(filters.q) placeholder="Ticket, repository, or person";
+                    }
+                    div.field {
+                        label.label for="repo" { "Repository" }
+                        select.select id="repo" name="repo" {
+                            option value="" { "All repositories" }
+                            @for repo in repos {
+                                option selected[repo == filters.repo] value=(repo) { (repo) }
+                            }
+                        }
+                    }
+                    div.field {
+                        label.label for="board" { "Kaneo board" }
+                        select.select id="board" name="board" {
+                            option value="" { "All boards" }
+                            @for (id, name) in boards {
+                                option selected[id == filters.board] value=(id) { (name) }
+                            }
+                        }
+                    }
+                    div.field {
+                        label.label for="state" { "Status" }
+                        select.select id="state" name="state" {
+                            option value="" { "All statuses" }
+                            @for (state, label, _) in REVIEW_STATES {
+                                option selected[state == filters.state] value=(state) { (label) }
+                            }
+                        }
+                    }
+                    button.btn type="submit" { "Filter" }
+                }
+            }
+            @if plans.is_empty() {
+                section.card.notice {
+                    header {
+                        @if has_plans {
+                            h2 { "No plans match these filters" }
+                            p { a href="/" { "Clear filters" } }
+                        } @else {
+                            h2 { "No plans yet" }
+                            p { "Submit a plan from Pi to start a review." }
+                        }
+                    }
+                }
+            } @else {
+                ul.directory-list {
+                    @for plan in plans {
+                        @let key = plan.ticket_key.as_deref().unwrap_or(&plan.ticket_id);
+                        @let title = plan.title.as_deref().unwrap_or(key);
+                        @let (_, state, variant) = REVIEW_STATES.iter().find(|(value, _, _)| *value == plan.state).copied().unwrap_or(("", "Unknown", "outline"));
+                        li.card data-size="sm" {
+                            header {
+                                h2 { a href=(format!("/reviews/{}", plan.version)) { (title) } }
+                                p { (key) " · " (plan.repo) @if let Some(board) = plan.board_name.as_ref().or(plan.board_id.as_ref()) { " · " (board) } }
+                                div.card-action {
+                                    span.badge data-variant=(variant) { (state) }
+                                }
+                            }
+                            footer.review-meta {
+                                "Version " (plan.number) " · Submitted by " (plan.submitted_by.as_deref().unwrap_or("unknown"))
+                                @if let Some(reviewer) = &plan.reviewed_by { " · Reviewed by " (reviewer) }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        false,
+    ))
+}

@@ -46,6 +46,12 @@ Use `/plan-start <ticket>` to submit and stop. Open the link Pi returns and appr
 
 The MCP server exposes only `submit_plan` and `get_plan_status`. Submissions are idempotent and revisions must name the current version. Old links remain readable but cannot record a decision.
 
+## Browse plans
+
+The home page lists the latest version per ticket. Search by ticket, repository, board, or contributor, and filter by repository, Kaneo board, and decision. Pi snapshots ticket and board metadata when it submits; existing plans without metadata remain readable. Submitter names come from Git config. Reviewers type their Git name in the form. Neither name is verified; this is still a local directory, not an authenticated team deployment.
+
+Plan bodies render Markdown and fenced `mermaid` diagrams. Raw HTML is displayed as text, external images are blocked, and an invalid diagram stays visible as source. Mermaid (12.4.1) is bundled locally and loaded only when a plan contains a diagram. See `src/assets/mermaid.LICENSE`.
+
 ## Checks
 
 ```sh
@@ -53,4 +59,4 @@ nix flake check
 nix develop -c cargo clippy --locked --all-targets -- -D warnings
 ```
 
-The review page bundles [Basecoat’s Vega stylesheet](https://basecoatui.com/installation/) (1.4.5) locally. No frontend build, JavaScript, or runtime CDN is needed. See `src/assets/basecoat.LICENSE` and `src/assets/tailwind.LICENSE`.
+The review page bundles [Basecoat’s Vega stylesheet](https://basecoatui.com/installation/) (1.4.5) locally. No frontend build or runtime CDN is needed. See `src/assets/basecoat.LICENSE` and `src/assets/tailwind.LICENSE`.

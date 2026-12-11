@@ -8,6 +8,7 @@ anyhow = "1"
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 maud = "0.27"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rmcp = { version = "3.13", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 schemars = "1"

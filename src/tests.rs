@@ -5,7 +5,7 @@ use axum::{
 use tower::ServiceExt;
 
 use crate::{
-    store::{self, Decision, Error, Store, Submission, Workspace},
+    store::{self, Decision, Error, Kaneo, Store, Submission, Workspace},
     web,
 };
 
@@ -17,6 +17,14 @@ fn submission(key: &str, previous: Option<i64>, plan: &str) -> Submission {
             root: "/work/agents".into(),
             change_id: "sytxtxlzylxmwyvrvqywwmzszslyosrq".into(),
         },
+        kaneo: Kaneo {
+            ticket_key: Some("ENG-42".into()),
+            title: Some("Ship the review directory".into()),
+            url: Some("https://kaneo.example/eng/42".into()),
+            board_id: Some("board-eng".into()),
+            board_name: Some("Engineering".into()),
+        },
+        submitted_by: Some("Plan Author".into()),
         plan: plan.into(),
         expected_version: previous,
         idempotency_key: key.into(),
@@ -31,7 +39,7 @@ async fn persistence_retries_and_stale_writes() -> anyhow::Result<()> {
     let (first, second) = db
         .run(|conn| {
             let v1 = store::submit(conn, submission("first", None, "Initial plan"))?;
-            store::decide(conn, v1.version, Decision::Approved)?;
+            store::decide(conn, v1.version, Decision::Approved, "First Reviewer")?;
             let v2 = store::submit(conn, submission("second", Some(v1.version), "Revised plan"))?;
             assert_eq!(v2.decision, Decision::Pending);
             assert_eq!(v2.number, 2);
@@ -61,7 +69,9 @@ async fn persistence_retries_and_stale_writes() -> anyhow::Result<()> {
     drop(db);
     Store::open(path)?
         .run(move |conn| {
-            assert_eq!(store::get(conn, first)?.decision, Decision::Approved);
+            let first = store::get(conn, first)?;
+            assert_eq!(first.decision, Decision::Approved);
+            assert_eq!(first.reviewed_by.as_deref(), Some("First Reviewer"));
             let current = store::latest(conn, "ticket-1")?;
             assert_eq!(
                 (current.version, current.decision),
@@ -95,6 +105,38 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
         req.body(Body::from(body))
     };
     let origin = Some("http://dev-01.brain.hive:8401");
+    db.run(|conn| {
+        let mut other = submission("other", None, "Another plan");
+        other.ticket_id = "ticket-2".into();
+        other.workspace.repo = "example/other".into();
+        other.kaneo.title = Some("Other ticket".into());
+        other.kaneo.board_id = Some("board-ops".into());
+        other.kaneo.board_name = Some("Operations".into());
+        store::submit(conn, other)
+    })
+    .await?;
+    for (query, expected, excluded) in [
+        ("", "Other ticket", "No plans"),
+        (
+            "?q=ship&repo=example%2Fagents&board=board-eng&state=pending",
+            "Ship the review directory",
+            "Other ticket",
+        ),
+        (
+            "?state=approved",
+            "No plans match",
+            "Ship the review directory",
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(req("GET", &format!("/{query}"), host, None, "")?)
+            .await?;
+        let body = to_bytes(response.into_body(), 262_144).await?;
+        let body = std::str::from_utf8(&body)?;
+        assert!(body.contains(expected), "{query}: {expected}");
+        assert!(!body.contains(excluded), "{query}: {excluded}");
+    }
     let response = app
         .clone()
         .oneshot(req("GET", &root, host, None, "")?)
@@ -118,14 +160,31 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
             .await?;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
+    let missing_reviewer = app
+        .clone()
+        .oneshot(req("POST", &approve, host, origin, "reviewer=")?)
+        .await?;
+    assert_eq!(missing_reviewer.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let blank = app
         .clone()
-        .oneshot(req("POST", &changes, host, origin, "feedback=++")?)
+        .oneshot(req(
+            "POST",
+            &changes,
+            host,
+            origin,
+            "reviewer=Reviewer&feedback=++",
+        )?)
         .await?;
     assert_eq!(blank.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let response = app
         .clone()
-        .oneshot(req("POST", &changes, host, origin, "feedback=Add+tests")?)
+        .oneshot(req(
+            "POST",
+            &changes,
+            host,
+            origin,
+            "reviewer=Reviewer&feedback=Add+tests",
+        )?)
         .await?;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let second = db
@@ -145,7 +204,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
         .await?;
     let stale = app
         .clone()
-        .oneshot(req("POST", &approve, host, origin, "")?)
+        .oneshot(req("POST", &approve, host, origin, "reviewer=Reviewer")?)
         .await?;
     assert_eq!(stale.status(), StatusCode::CONFLICT);
     let old_page = app
@@ -158,13 +217,70 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(body.contains("Open current version"));
     let approve_v2 = format!("/reviews/{}/approve", second.version);
     let response = app
-        .oneshot(req("POST", &approve_v2, host, origin, "")?)
+        .oneshot(req(
+            "POST",
+            &approve_v2,
+            host,
+            origin,
+            "reviewer=Another+Reviewer",
+        )?)
         .await?;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let latest = db.run(|conn| store::latest(conn, "ticket-1")).await?;
+    assert_eq!(latest.reviewed_by.as_deref(), Some("Another Reviewer"));
     assert_eq!(
         (latest.version, latest.decision),
         (second.version, Decision::Approved)
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn migrates_existing_plan_database() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("legacy.db");
+    {
+        let conn = rusqlite::Connection::open(&path)?;
+        conn.execute_batch(include_str!("schema.sql"))?;
+        conn.execute_batch(
+            "INSERT INTO tickets VALUES ('legacy', 'example/legacy', '/legacy', 'change');
+            INSERT INTO versions (ticket_id, number, plan, idempotency_key, state, decided_at)
+            VALUES ('legacy', 1, 'Original plan', 'original', 'approved', CURRENT_TIMESTAMP);",
+        )?;
+    }
+    Store::open(path.clone())?
+        .run(|conn| {
+            let version = store::latest(conn, "legacy")?;
+            assert_eq!(version.plan, "Original plan");
+            assert_eq!(version.decision, Decision::Approved);
+            assert_eq!(version.kaneo, Kaneo::default());
+            assert!(version.reviewed_by.is_none());
+            assert_eq!(store::directory(conn)?.len(), 1);
+            Ok(())
+        })
+        .await?;
+    Store::open(path)?;
+    Ok(())
+}
+
+#[test]
+fn renders_markdown_and_detects_diagrams_without_enabling_raw_html() {
+    let source = "## Checks\n\n- [x] Compile **first**\n\n| Task | Result |\n| --- | --- |\n| Build | OK |\n\n<script>alert(1)</script>\n\n[Unsafe](javascript:alert%281%29) and [docs](https://example.com).\n\n```mermaid\nflowchart TD\nA --> B\n```";
+    let (page, diagrams) = crate::markdown::render(source);
+    let page = page.into_string();
+    assert!(diagrams);
+    for expected in [
+        "<h2>Checks</h2>",
+        "type=\"checkbox\"",
+        "<strong>first</strong>",
+        "<table>",
+        "&lt;script&gt;",
+        "href=\"#\"",
+        "href=\"https://example.com\"",
+        "class=\"language-mermaid\"",
+    ] {
+        assert!(page.contains(expected), "{expected} missing from {page}");
+    }
+    assert!(!page.contains("<script>"));
+    assert!(!crate::markdown::render("Plain text").1);
 }
