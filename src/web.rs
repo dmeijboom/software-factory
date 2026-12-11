@@ -1,3 +1,5 @@
+mod changes;
+
 use axum::{
     Form, Router,
     extract::{Extension, Path, Request, State},
@@ -37,6 +39,12 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
         .route("/reviews/{version}/approve", post(approve))
         .route("/reviews/{version}/changes", post(request_changes))
         .route("/reviews/{version}/cancel", post(cancel))
+        .route("/revisions/{revision}", get(changes::review))
+        .route("/revisions/{revision}/approve", post(changes::approve))
+        .route(
+            "/revisions/{revision}/changes",
+            post(changes::request_changes),
+        )
         .layer(middleware::from_fn_with_state(
             allowed_hosts,
             review_browser,
@@ -87,6 +95,10 @@ fn js(content: &'static str) -> impl IntoResponse {
 }
 
 pub fn layout(title: &str, content: Markup, diagrams: bool) -> Html<String> {
+    review_layout(title, content, diagrams, "Plan review")
+}
+
+fn review_layout(title: &str, content: Markup, diagrams: bool, label: &str) -> Html<String> {
     Html(
         html! {
             (DOCTYPE)
@@ -109,7 +121,7 @@ pub fn layout(title: &str, content: Markup, diagrams: bool) -> Html<String> {
                                 span.wordmark-icon aria-hidden="true" { "SF" }
                                 "Software Factory"
                             }
-                            span.badge data-variant="outline" { "Plan review" }
+                            span.badge data-variant="outline" { (label) }
                         }
                     }
                     main.shell { (content) }
@@ -146,17 +158,25 @@ async fn review(
     Path(id): Path<i64>,
     Extension(reviewer): Extension<Option<String>>,
 ) -> Result<Response, WebError> {
-    let (version, history) = db
+    let (version, history, latest_revision) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let version = store::get(&tx, id)?;
             let history = store::history(&tx, &version.ticket_id)?;
-            Ok((version, history))
+            let latest_revision = crate::revisions::latest_id(&tx, &version.ticket_id)?;
+            Ok((version, history, latest_revision))
         })
         .await?;
     let (plan, diagrams) = markdown::render(&version.plan);
-    let mut response =
-        render_review(&version, &history, plan, diagrams, reviewer.as_deref()).into_response();
+    let mut response = render_review(
+        &version,
+        &history,
+        latest_revision,
+        plan,
+        diagrams,
+        reviewer.as_deref(),
+    )
+    .into_response();
     if diagrams {
         response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
             "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -168,6 +188,7 @@ async fn review(
 fn render_review(
     version: &Version,
     history: &[store::VersionEntry],
+    latest_revision: Option<i64>,
     plan: Markup,
     diagrams: bool,
     reviewer: Option<&str>,
@@ -219,6 +240,9 @@ fn render_review(
                     @if let Some(board) = version.kaneo.board_name.as_ref().or(version.kaneo.board_id.as_ref()) { span { (board) } }
                     @if let Some(branch) = &version.workspace.branch { code { (branch) } }
                     @if let Some(commit) = git_commit { code title=(commit) { (commit.get(..8).unwrap_or(commit)) } }
+                    @if let Some(revision) = latest_revision {
+                        a href=(format!("/revisions/{revision}")) { "Review change" }
+                    }
                 }
             }
             (run_trace(version))

@@ -140,3 +140,58 @@ pub fn repository(value: &str) -> Repository {
         github_checkout: false,
     }
 }
+
+pub fn review_diff(root: &str, base: &str, head: &str) -> Result<String, &'static str> {
+    use std::{io::Read, process::Stdio};
+
+    const MAX_DIFF: u64 = 512 * 1024;
+    if ![base, head]
+        .into_iter()
+        .all(|sha| matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err("The revision does not have valid Git snapshot IDs.");
+    }
+    let unavailable = "The reviewed Git snapshots could not be read from the recorded worktree.";
+    let mut child = Command::new("git")
+        .current_dir(root)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args([
+            "--no-pager",
+            "--no-replace-objects",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--patch",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--ignore-submodules=none",
+            base,
+            head,
+            "--",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| unavailable)?;
+    let mut bytes = Vec::new();
+    let read = child.stdout.take().ok_or(unavailable).and_then(|stdout| {
+        stdout
+            .take(MAX_DIFF + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| unavailable)
+    });
+    if read.is_err() || bytes.len() as u64 > MAX_DIFF {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|_| unavailable)?;
+    read?;
+    if bytes.len() as u64 > MAX_DIFF {
+        return Err("The diff is larger than 512 KiB and cannot be reviewed here.");
+    }
+    if !status.success() {
+        return Err(unavailable);
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| "The diff contains text that cannot be displayed as UTF-8.")
+}

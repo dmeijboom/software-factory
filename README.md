@@ -65,6 +65,12 @@ The home page lists the latest version per ticket. Search by ticket, repository,
 
 Plan bodies render Markdown and fenced `mermaid` diagrams. Raw HTML is displayed as text, external images are blocked, and an invalid diagram stays visible as source. Mermaid (12.4.1) is bundled locally and loaded only when a plan contains a diagram. See `src/assets/mermaid.LICENSE`.
 
+## Review changes locally
+
+Once a ticket has a recorded revision, open **Review change** from its plan page. The change review shows the Git diff between the recorded base and head, any submitted check results, and revision history. Only the latest pending revision of the current approved plan can receive a decision. Approval requires a readable, non-empty diff.
+
+This interface reviews recorded revisions; it does not yet submit snapshots, retain their Git objects, or open PRs. The web server reads the diff from the recorded worktree on its host. Keep it private: anyone with access to this unauthenticated server can read the diffs and record decisions.
+
 ## Checks
 
 ```sh

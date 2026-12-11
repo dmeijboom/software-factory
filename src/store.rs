@@ -438,7 +438,7 @@ pub fn decide(conn: &mut Connection, id: i64, decision: Decision, reviewer: &str
     Ok(())
 }
 
-fn validate_actor(reviewer: &str) -> Result<&str> {
+pub(crate) fn validate_actor(reviewer: &str) -> Result<&str> {
     let reviewer = reviewer.trim();
     if reviewer.is_empty()
         || reviewer.chars().count() > 120

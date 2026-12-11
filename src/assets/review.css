@@ -286,3 +286,24 @@ main.shell {
 }
 
 .cancel-confirmation .textarea { min-height: 4.5rem; }
+
+.change-diff {
+  min-width: 0;
+  display: grid;
+  gap: .75rem;
+}
+
+.diff-lines {
+  overflow-x: auto;
+  border-radius: var(--radius);
+  background: var(--muted);
+  padding: .75rem;
+  font-size: .8125rem;
+  line-height: 1.55;
+  tab-size: 4;
+}
+
+.diff-lines span { display: block; width: max-content; min-width: 100%; min-height: 1.55em; }
+.diff-lines span[data-tone="addition"] { background: light-dark(#dff4e3, #193c28); }
+.diff-lines span[data-tone="deletion"] { background: light-dark(#ffe5e5, #502524); }
+.diff-lines span[data-tone="hunk"] { color: var(--muted-foreground); }

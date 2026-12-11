@@ -714,3 +714,87 @@ async fn revision_migration_preserves_existing_plans() -> anyhow::Result<()> {
 fn is_constraint_error(result: rusqlite::Result<usize>) -> bool {
     matches!(result, Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation))
 }
+
+#[tokio::test]
+async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("plans.db"))?;
+    let plan = db
+        .run(|conn| {
+            let plan = submit(conn, submission("first", None, "Initial plan"))?;
+            store::decide(conn, plan.version, Decision::Approved, "Reviewer")?;
+            conn.execute(
+                "INSERT INTO changes (id, ticket_id) VALUES (1, ?1)",
+                [&plan.ticket_id],
+            )?;
+            for number in [1, 2] {
+                conn.execute(
+                    "INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key,
+                  target_branch, target_sha, base_sha, head_sha, checks_json)
+                 VALUES (1, ?1, ?2, ?1, 'main', ?3, ?3, 'unreadable', '[\"<check>\"]')",
+                    rusqlite::params![number, plan.version, plan.workspace.commit],
+                )?;
+            }
+            Ok(plan)
+        })
+        .await?;
+    let host = "127.0.0.1:8401";
+    let app = web::router(db.clone(), vec![host.into()], Some("Git Reviewer".into()));
+    let request = |path: &str, feedback: Option<&str>, origin: &str| {
+        Request::builder()
+            .method(if feedback.is_some() { "POST" } else { "GET" })
+            .uri(path)
+            .header("host", host)
+            .header("origin", origin)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(feedback.unwrap_or_default().to_owned()))
+    };
+    let origin = "http://127.0.0.1:8401";
+    for (path, expected, excluded) in [
+        (
+            format!("/reviews/{}", plan.version),
+            "href=\"/revisions/2\"",
+            "href=\"/revisions/1\"",
+        ),
+        (
+            "/revisions/1".into(),
+            "This revision is read-only",
+            "Approve revision 1",
+        ),
+        ("/revisions/2".into(), "&lt;check&gt;", "<check>"),
+    ] {
+        let response = app.clone().oneshot(request(&path, None, origin)?).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 262_144).await?;
+        let body = std::str::from_utf8(&body)?;
+        assert!(body.contains(expected), "{path}: {expected}");
+        assert!(!body.contains(excluded), "{path}: {excluded}");
+    }
+    let feedback = Some("reviewer=Git+Reviewer&feedback=Please+resubmit");
+    for (path, origin, status) in [
+        (
+            "/revisions/2/changes",
+            "http://foreign.test",
+            StatusCode::FORBIDDEN,
+        ),
+        ("/revisions/1/changes", origin, StatusCode::CONFLICT),
+        ("/revisions/2/approve", origin, StatusCode::CONFLICT),
+        ("/revisions/2/changes", origin, StatusCode::SEE_OTHER),
+        ("/revisions/2/changes", origin, StatusCode::CONFLICT),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request(path, feedback, origin)?)
+            .await?;
+        assert_eq!(response.status(), status, "{path}");
+    }
+    db.run(|conn| {
+        let revision = crate::revisions::get(conn, 2)?;
+        assert_eq!(revision.feedback.as_deref(), Some("Please resubmit"));
+        assert_eq!(revision.reviewed_by.as_deref(), Some("Git Reviewer"));
+        assert_eq!(revision.history[0].state, "changes_requested");
+        Ok(())
+    })
+    .await?;
+    Ok(())
+}
