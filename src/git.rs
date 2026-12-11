@@ -16,6 +16,41 @@ pub fn reviewer_name() -> Option<String> {
     Some(name.to_owned())
 }
 
+pub fn requester(root: &str) -> Result<crate::store::GitIdentity, crate::store::Error> {
+    use crate::store::Error;
+    let read = |key| {
+        let output = Command::new("git")
+            .args(["config", "--get", key])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let value = String::from_utf8(output.stdout).ok()?;
+        let value = value.trim();
+        (!value.is_empty() && value.len() <= 320 && !value.chars().any(char::is_control))
+            .then(|| value.to_owned())
+    };
+    let output = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|_| Error::Invalid("Could not read the submitting Git worktree."))?;
+    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim_end() != root {
+        return Err(Error::Invalid(
+            "The MCP server must run in the submitting Git worktree.",
+        ));
+    }
+    let name = read("user.name").ok_or(Error::Invalid(
+        "Set Git user.name in the submitting worktree.",
+    ))?;
+    let email = read("user.email")
+        .filter(|email| !email.chars().any(char::is_whitespace) && email.contains('@'))
+        .ok_or(Error::Invalid(
+            "Set Git user.email in the submitting worktree.",
+        ))?;
+    Ok(crate::store::GitIdentity { name, email })
+}
+
 pub struct Repository {
     pub name: String,
     pub github_url: Option<String>,

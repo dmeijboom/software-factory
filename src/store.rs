@@ -44,6 +44,25 @@ pub struct Kaneo {
     pub board_name: Option<String>,
 }
 
+#[derive(Debug, Eq, JsonSchema, PartialEq, Serialize)]
+pub struct GitIdentity {
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Debug, Eq, JsonSchema, PartialEq, Serialize)]
+pub struct Agent {
+    pub name: String,
+    pub version: String,
+    pub model: Option<String>,
+}
+
+pub struct Attribution {
+    pub requester: GitIdentity,
+    pub agent_name: String,
+    pub agent_version: String,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Submission {
     /// Stable Kaneo ticket ID.
@@ -51,8 +70,8 @@ pub struct Submission {
     pub workspace: Workspace,
     #[serde(default)]
     pub kaneo: Kaneo,
-    /// Git user.name from the submitting workspace (not verified).
-    pub submitted_by: Option<String>,
+    /// Active agent model (provider/model), if the client knows it.
+    pub agent_model: Option<String>,
     /// The complete plan to review, including acceptance criteria and checks.
     pub plan: String,
     /// Latest version ID for a revision; omit for the first submission.
@@ -66,7 +85,14 @@ pub struct Submission {
 pub enum Decision {
     Pending,
     Approved,
-    ChangesRequested { feedback: String },
+    ChangesRequested {
+        feedback: String,
+    },
+    Cancelled {
+        by: String,
+        at: String,
+        reason: Option<String>,
+    },
 }
 
 impl Decision {
@@ -92,9 +118,12 @@ pub struct Version {
     pub workspace: Workspace,
     pub kaneo: Kaneo,
     pub submitted_by: Option<String>,
+    pub requester: Option<GitIdentity>,
+    pub agent: Option<Agent>,
     pub reviewed_by: Option<String>,
     pub plan: String,
     pub decision: Decision,
+    pub previous_decision: Option<Decision>,
     pub submitted_at: String,
     pub decided_at: Option<String>,
 }
@@ -110,15 +139,20 @@ impl Store {
         let store = Self(path);
         let mut conn = store.connect()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
-            0 => {
-                tx.execute_batch(include_str!("schema.sql"))?;
-                tx.execute_batch(include_str!("metadata.sql"))?;
-                tx.execute_batch(include_str!("git.sql"))?;
-            }
-            1 => tx.execute_batch(include_str!("git.sql"))?,
-            2 => {}
-            version => anyhow::bail!("Unsupported plan database version {version}"),
+        let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+        let migrations = [
+            include_str!("metadata.sql"),
+            include_str!("git.sql"),
+            include_str!("trace.sql"),
+        ];
+        if !(0..=migrations.len() as i64).contains(&version) {
+            anyhow::bail!("Unsupported plan database version {version}");
+        }
+        if version == 0 {
+            tx.execute_batch(include_str!("schema.sql"))?;
+        }
+        for migration in migrations.iter().skip(version as usize) {
+            tx.execute_batch(migration)?;
         }
         tx.commit()?;
         Ok(store)
@@ -140,7 +174,11 @@ impl Store {
     }
 }
 
-pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
+pub fn submit(
+    conn: &mut Connection,
+    input: Submission,
+    attribution: Attribution,
+) -> Result<Version> {
     for value in [
         &input.ticket_id,
         &input.workspace.repo,
@@ -178,7 +216,7 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
         &input.kaneo.url,
         &input.kaneo.board_id,
         &input.kaneo.board_name,
-        &input.submitted_by,
+        &input.agent_model,
         &input.workspace.branch,
     ]
     .into_iter()
@@ -219,7 +257,11 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
                 && previous == input.expected_version
                 && version.workspace == input.workspace
                 && version.kaneo == input.kaneo
-                && version.submitted_by == input.submitted_by
+                && version
+                    .agent
+                    .as_ref()
+                    .and_then(|agent| agent.model.as_ref())
+                    == input.agent_model.as_ref()
             {
                 Ok(version)
             } else {
@@ -228,6 +270,14 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
                 ))
             };
         }
+    }
+    if current
+        .as_ref()
+        .is_some_and(|plan| matches!(plan.decision, Decision::Cancelled { .. }))
+    {
+        return Err(Error::Conflict(
+            "This plan was cancelled and cannot be revised.",
+        ));
     }
     if current.as_ref().map(|plan| plan.version) != input.expected_version {
         return Err(Error::Conflict(
@@ -243,8 +293,9 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
     let number = current.map_or(1, |plan| plan.number + 1);
     let id = tx.query_row(
         "INSERT INTO versions (ticket_id, number, plan, idempotency_key, previous_version,
-           ticket_key, ticket_title, ticket_url, board_id, board_name, submitted_by, git_commit, git_branch)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) RETURNING id",
+           ticket_key, ticket_title, ticket_url, board_id, board_name, git_commit, git_branch,
+           requester_name, requester_email, agent_name, agent_version, agent_model)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) RETURNING id",
         params![
             input.ticket_id,
             number,
@@ -256,9 +307,13 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
             input.kaneo.url,
             input.kaneo.board_id,
             input.kaneo.board_name,
-            input.submitted_by,
             commit,
             input.workspace.branch,
+            attribution.requester.name,
+            attribution.requester.email,
+            attribution.agent_name,
+            attribution.agent_version,
+            input.agent_model,
         ],
         |row| row.get(0),
     )?;
@@ -268,17 +323,13 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
 }
 
 pub fn decide(conn: &mut Connection, id: i64, decision: Decision, reviewer: &str) -> Result<()> {
-    let reviewer = reviewer.trim();
-    if reviewer.is_empty()
-        || reviewer.chars().count() > 120
-        || reviewer.chars().any(char::is_control)
-    {
-        return Err(Error::Invalid("Enter your Git name (1–120 characters)."));
-    }
+    let reviewer = validate_actor(reviewer)?;
     let (state, feedback) = match decision {
         Decision::Approved => ("approved", None),
         Decision::ChangesRequested { feedback } => ("changes_requested", Some(feedback)),
-        Decision::Pending => return Err(Error::Invalid("Pending is not a review decision.")),
+        Decision::Pending | Decision::Cancelled { .. } => {
+            return Err(Error::Invalid("Expected approval or requested changes."));
+        }
     };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version = get(&tx, id)?;
@@ -301,6 +352,41 @@ pub fn decide(conn: &mut Connection, id: i64, decision: Decision, reviewer: &str
     Ok(())
 }
 
+fn validate_actor(reviewer: &str) -> Result<&str> {
+    let reviewer = reviewer.trim();
+    if reviewer.is_empty()
+        || reviewer.chars().count() > 120
+        || reviewer.chars().any(char::is_control)
+    {
+        return Err(Error::Invalid("Enter your Git name (1–120 characters)."));
+    }
+    Ok(reviewer)
+}
+
+pub fn cancel(conn: &mut Connection, id: i64, actor: &str, reason: &str) -> Result<()> {
+    let actor = validate_actor(actor)?;
+    let reason = reason.trim();
+    if reason.len() > 4096 {
+        return Err(Error::Invalid(
+            "Cancellation reason must be at most 4,096 bytes.",
+        ));
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version = get(&tx, id)?;
+    if version.current_version != id || matches!(version.decision, Decision::Cancelled { .. }) {
+        return Err(Error::Conflict(
+            "Only the current, uncancelled plan can be cancelled.",
+        ));
+    }
+    tx.execute(
+        "UPDATE versions SET cancelled_at = CURRENT_TIMESTAMP, cancelled_by = ?1,
+          cancellation_reason = NULLIF(?2, '') WHERE id = ?3",
+        params![actor, reason, id],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn get(conn: &Connection, id: i64) -> Result<Version> {
     conn.query_row(&format!("{SELECT} WHERE v.id = ?1"), [id], version_from_row)
         .optional()?
@@ -315,7 +401,8 @@ pub struct VersionEntry {
 
 pub fn history(conn: &Connection, ticket: &str) -> Result<Vec<VersionEntry>> {
     let mut statement = conn.prepare(
-        "SELECT id, number, state FROM versions WHERE ticket_id = ?1 ORDER BY number DESC",
+        "SELECT id, number, CASE WHEN cancelled_at IS NOT NULL THEN 'cancelled' ELSE state END
+         FROM versions WHERE ticket_id = ?1 ORDER BY number DESC",
     )?;
     let rows = statement.query_map([ticket], |row| {
         Ok(VersionEntry {
@@ -340,18 +427,31 @@ pub fn latest(conn: &Connection, ticket: &str) -> Result<Version> {
 const SELECT: &str = "SELECT v.id, v.number,
     (SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1),
     t.id, t.repo, t.root, v.git_commit, v.plan, v.state, v.feedback, v.submitted_at, v.decided_at,
-    v.ticket_key, v.ticket_title, v.ticket_url, v.board_id, v.board_name, v.submitted_by, v.reviewed_by, v.git_branch
+    v.ticket_key, v.ticket_title, v.ticket_url, v.board_id, v.board_name, v.submitted_by, v.reviewed_by, v.git_branch,
+    v.requester_name, v.requester_email, v.agent_name, v.agent_version, v.agent_model,
+    v.cancelled_at, v.cancelled_by, v.cancellation_reason
     FROM versions v JOIN tickets t ON v.ticket_id = t.id";
 
 fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
     let state: String = row.get(8)?;
-    let decision = match state.as_str() {
+    let review = match state.as_str() {
         "pending" => Decision::Pending,
         "approved" => Decision::Approved,
         "changes_requested" => Decision::ChangesRequested {
             feedback: row.get(9)?,
         },
         _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    let (decision, previous_decision) = match row.get::<_, Option<String>>(25)? {
+        Some(at) => (
+            Decision::Cancelled {
+                at,
+                by: row.get(26)?,
+                reason: row.get(27)?,
+            },
+            Some(review),
+        ),
+        None => (review, None),
     };
     Ok(Version {
         version: row.get(0)?,
@@ -372,9 +472,25 @@ fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
             board_name: row.get(16)?,
         },
         submitted_by: row.get(17)?,
+        requester: match row.get::<_, Option<String>>(20)? {
+            Some(name) => Some(GitIdentity {
+                name,
+                email: row.get(21)?,
+            }),
+            None => None,
+        },
+        agent: match row.get::<_, Option<String>>(22)? {
+            Some(name) => Some(Agent {
+                name,
+                version: row.get(23)?,
+                model: row.get(24)?,
+            }),
+            None => None,
+        },
         reviewed_by: row.get(18)?,
         plan: row.get(7)?,
         decision,
+        previous_decision,
         submitted_at: row.get(10)?,
         decided_at: row.get(11)?,
     })
@@ -389,10 +505,11 @@ pub fn http_url(url: &str) -> bool {
     })
 }
 
-pub const REVIEW_STATES: [(&str, &str, &str); 3] = [
+pub const REVIEW_STATES: [(&str, &str, &str); 4] = [
     ("pending", "Pending review", "secondary"),
     ("approved", "Approved", "primary"),
     ("changes_requested", "Changes requested", "outline"),
+    ("cancelled", "Cancelled", "destructive"),
 ];
 
 pub struct PlanSummary {
@@ -405,14 +522,16 @@ pub struct PlanSummary {
     pub board_id: Option<String>,
     pub board_name: Option<String>,
     pub state: String,
-    pub submitted_by: Option<String>,
+    pub requester: Option<String>,
+    pub agent: Option<String>,
     pub reviewed_by: Option<String>,
 }
 
 pub fn directory(conn: &Connection) -> Result<Vec<PlanSummary>> {
     let mut statement = conn.prepare(
         "SELECT v.id, v.number, t.id, v.ticket_key, v.ticket_title, t.repo,
-           v.board_id, v.board_name, v.state, v.submitted_by, v.reviewed_by
+           v.board_id, v.board_name, CASE WHEN v.cancelled_at IS NOT NULL THEN 'cancelled' ELSE v.state END,
+           COALESCE(v.requester_name, v.submitted_by), v.agent_name, v.reviewed_by
          FROM tickets t JOIN versions v ON v.id = (
            SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1
          ) ORDER BY v.id DESC",
@@ -428,8 +547,9 @@ pub fn directory(conn: &Connection) -> Result<Vec<PlanSummary>> {
             board_id: row.get(6)?,
             board_name: row.get(7)?,
             state: row.get(8)?,
-            submitted_by: row.get(9)?,
-            reviewed_by: row.get(10)?,
+            requester: row.get(9)?,
+            agent: row.get(10)?,
+            reviewed_by: row.get(11)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

@@ -36,6 +36,7 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
         .route("/reviews/{version}", get(review))
         .route("/reviews/{version}/approve", post(approve))
         .route("/reviews/{version}/changes", post(request_changes))
+        .route("/reviews/{version}/cancel", post(cancel))
         .layer(middleware::from_fn_with_state(
             allowed_hosts,
             review_browser,
@@ -172,11 +173,17 @@ fn render_review(
 ) -> Html<String> {
     let current = version.version == version.current_version;
     let pending = current && version.decision == Decision::Pending;
+    let cancellable = current && !matches!(version.decision, Decision::Cancelled { .. });
+    let review = version
+        .previous_decision
+        .as_ref()
+        .unwrap_or(&version.decision);
     let (_, status, variant) = match version.decision {
         Decision::Pending if !current => ("", "Superseded", "outline"),
         Decision::Pending => REVIEW_STATES[0],
         Decision::Approved => REVIEW_STATES[1],
         Decision::ChangesRequested { .. } => REVIEW_STATES[2],
+        Decision::Cancelled { .. } => REVIEW_STATES[3],
     };
     let key = version
         .kaneo
@@ -213,8 +220,20 @@ fn render_review(
                     @if let Some(commit) = git_commit { code title=(commit) { (commit.get(..8).unwrap_or(commit)) } }
                 }
                 p.review-meta {
-                    "Submitted by " (version.submitted_by.as_deref().unwrap_or("unknown"))
+                    "Requested by "
+                    @if let Some(requester) = &version.requester {
+                        (requester.name) " (" (requester.email) ")"
+                    } @else {
+                        (version.submitted_by.as_deref().unwrap_or("unknown")) " (legacy)"
+                    }
                     @if let Some(reviewer) = &version.reviewed_by { " · Reviewed by " (reviewer) }
+                }
+                p.review-meta {
+                    "Created by "
+                    @if let Some(agent) = &version.agent {
+                        (agent.name) " " (agent.version)
+                        @if let Some(model) = &agent.model { " · " (model) }
+                    } @else { "Unknown agent (legacy)" }
                 }
             }
             @if !current {
@@ -232,9 +251,24 @@ fn render_review(
                     header { h2 id="plan" { "Implementation plan" } }
                     div.plan-markdown { (plan) }
                 }
-                @if history.len() > 1 || pending || matches!(version.decision, Decision::ChangesRequested { .. }) {
+                @if history.len() > 1 || cancellable || !matches!(review, Decision::Pending) || matches!(version.decision, Decision::Cancelled { .. }) {
                     div.review-aside.review-sidebar {
-                        @if let Decision::ChangesRequested { feedback } = &version.decision {
+                        @if let Decision::Cancelled { by, at, reason } = &version.decision {
+                            section.card aria-labelledby="cancelled" {
+                                header {
+                                    h2 id="cancelled" { "Plan cancelled" }
+                                    p { "Cancelled by " (by) " · " (at) " UTC" }
+                                }
+                                @if reason.is_some() || !matches!(review, Decision::Pending) {
+                                    div {
+                                        @if let Some(reason) = reason { p.plan-text { (reason) } }
+                                        @if matches!(review, Decision::Approved) { p.review-meta { "Previously approved" } }
+                                        @if matches!(review, Decision::ChangesRequested { .. }) { p.review-meta { "Changes were previously requested" } }
+                                    }
+                                }
+                            }
+                        }
+                        @if let Decision::ChangesRequested { feedback } = review {
                             article.card aria-labelledby="feedback" {
                                 header { h2 id="feedback" { "Reviewer feedback" } }
                                 div.plan-text { (feedback) }
@@ -275,6 +309,25 @@ fn render_review(
                         }
                         @if history.len() > 1 {
                             (version_history(version, history))
+                        }
+                        @if cancellable {
+                            details.card.cancel-panel {
+                                summary { "Cancel plan" }
+                                div {
+                                    form.decision-actions method="post" action=(format!("{path}/cancel")) {
+                                        p.review-meta { "This ends the plan and invalidates any approval. It won’t undo work already started." }
+                                        div.field {
+                                            label.label for="cancelled-by" { "Cancelling as" }
+                                            input.input id="cancelled-by" name="actor" required maxlength="120" autocomplete="name" value=(reviewer.unwrap_or_default());
+                                        }
+                                        div.field {
+                                            label.label for="cancel-reason" { "Reason (optional)" }
+                                            textarea.textarea id="cancel-reason" name="reason" rows="3" maxlength="1024" {}
+                                        }
+                                        button.btn type="submit" data-variant="destructive" { "Confirm cancellation" }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -342,6 +395,23 @@ async fn request_changes(
         form.reviewer,
     )
     .await
+}
+
+#[derive(Deserialize)]
+struct CancellationForm {
+    actor: String,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn cancel(
+    State(db): State<Store>,
+    Path(id): Path<i64>,
+    Form(form): Form<CancellationForm>,
+) -> Result<Redirect, WebError> {
+    db.run(move |conn| store::cancel(conn, id, &form.actor, &form.reason))
+        .await?;
+    Ok(Redirect::to(&format!("/reviews/{id}")))
 }
 
 async fn record(

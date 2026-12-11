@@ -201,3 +201,9 @@ main.shell {
 .version-list small { margin-inline-start: .5rem; }
 .version-list a { text-decoration: underline; text-underline-offset: .15em; }
 .version-list [aria-current] { font-weight: 600; }
+
+.cancel-panel > summary {
+  cursor: pointer;
+  padding-inline: var(--card-padding-inline, 1.5rem);
+  font-weight: 500;
+}

@@ -5,12 +5,13 @@ use rmcp::{
         wrapper::{Json, Parameters},
     },
     model::{ErrorData, ServerCapabilities, ServerConfig},
+    service::{RequestContext, RoleServer},
     tool, tool_handler, tool_router,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::store::{self, Error, Store, Submission, Version};
+use crate::store::{self, Attribution, Error, Store, Submission, Version};
 
 #[derive(Clone)]
 struct Server {
@@ -48,10 +49,26 @@ impl Server {
     async fn submit_plan(
         &self,
         Parameters(input): Parameters<Submission>,
+        context: RequestContext<RoleServer>,
     ) -> Result<Json<PlanStatus>, ErrorData> {
+        let peer = context
+            .peer
+            .peer_info()
+            .ok_or_else(|| ErrorData::internal_error("Missing MCP client identity", None))?;
         let plan = self
             .store
-            .run(move |conn| store::submit(conn, input))
+            .run(move |conn| {
+                let requester = crate::git::requester(&input.workspace.root)?;
+                store::submit(
+                    conn,
+                    input,
+                    Attribution {
+                        requester,
+                        agent_name: peer.client_info.name.clone(),
+                        agent_version: peer.client_info.version.clone(),
+                    },
+                )
+            })
             .await
             .map_err(tool_error)?;
         Ok(Json(self.status(plan)))

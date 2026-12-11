@@ -5,7 +5,7 @@ use axum::{
 use tower::ServiceExt;
 
 use crate::{
-    store::{self, Decision, Error, Kaneo, Store, Submission, Workspace},
+    store::{self, Attribution, Decision, Error, GitIdentity, Kaneo, Store, Submission, Workspace},
     web,
 };
 
@@ -25,11 +25,26 @@ fn submission(key: &str, previous: Option<i64>, plan: &str) -> Submission {
             board_id: Some("board-eng".into()),
             board_name: Some("Engineering".into()),
         },
-        submitted_by: Some("Plan Author".into()),
+        agent_model: Some("test/model".into()),
         plan: plan.into(),
         expected_version: previous,
         idempotency_key: key.into(),
     }
+}
+
+fn submit(conn: &mut rusqlite::Connection, input: Submission) -> Result<store::Version, Error> {
+    store::submit(
+        conn,
+        input,
+        Attribution {
+            requester: GitIdentity {
+                name: "Plan Requester".into(),
+                email: "requester@example.test".into(),
+            },
+            agent_name: "Pi".into(),
+            agent_version: "1.6.0".into(),
+        },
+    )
 }
 
 #[tokio::test]
@@ -39,38 +54,35 @@ async fn persistence_retries_and_stale_writes() -> anyhow::Result<()> {
     let db = Store::open(path.clone())?;
     let (first, second) = db
         .run(|conn| {
-            let v1 = store::submit(conn, submission("first", None, "Initial plan"))?;
+            let v1 = submit(conn, submission("first", None, "Initial plan"))?;
             store::decide(conn, v1.version, Decision::Approved, "First Reviewer")?;
             let mut revision = submission("second", Some(v1.version), "Revised plan");
             revision.workspace.commit = Some("eccb6f3a681d0f9f09a90e9422d0b77c4122c028".into());
-            let v2 = store::submit(conn, revision)?;
+            let v2 = submit(conn, revision)?;
             assert_ne!(v1.workspace.commit, v2.workspace.commit);
             let mut wrong_base = submission("second", Some(v1.version), "Revised plan");
             wrong_base.workspace.branch = Some("different-branch".into());
-            assert!(matches!(
-                store::submit(conn, wrong_base),
-                Err(Error::Conflict(_))
-            ));
+            assert!(matches!(submit(conn, wrong_base), Err(Error::Conflict(_))));
             assert_eq!(v2.decision, Decision::Pending);
             assert_eq!(v2.number, 2);
 
-            let retry = store::submit(conn, submission("first", None, "Initial plan"))?;
+            let retry = submit(conn, submission("first", None, "Initial plan"))?;
             assert_eq!(
                 (retry.version, retry.current_version),
                 (v1.version, v2.version)
             );
             assert!(matches!(
-                store::submit(conn, submission("first", None, "Different payload")),
+                submit(conn, submission("first", None, "Different payload")),
                 Err(Error::Conflict(_))
             ));
             assert!(matches!(
-                store::submit(conn, submission("stale", Some(v1.version), "Stale plan")),
+                submit(conn, submission("stale", Some(v1.version), "Stale plan")),
                 Err(Error::Conflict(_))
             ));
             let mut wrong_workspace = submission("wrong", Some(v2.version), "Wrong workspace");
             wrong_workspace.workspace.root = "/another/workspace".into();
             assert!(matches!(
-                store::submit(conn, wrong_workspace),
+                submit(conn, wrong_workspace),
                 Err(Error::Conflict(_))
             ));
             Ok((v1.version, v2.version))
@@ -104,7 +116,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
         Some("Configured Git Name".into()),
     );
     let first = db
-        .run(|conn| store::submit(conn, submission("first", None, "<script>test</script>")))
+        .run(|conn| submit(conn, submission("first", None, "<script>test</script>")))
         .await?;
     let root = format!("/reviews/{}", first.version);
     let req = |method: &str, path: &str, host: &str, origin: Option<&str>, body: &'static str| {
@@ -126,7 +138,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
         other.kaneo.title = Some("Other ticket".into());
         other.kaneo.board_id = Some("board-ops".into());
         other.kaneo.board_name = Some("Operations".into());
-        store::submit(conn, other)
+        submit(conn, other)
     })
     .await?;
     for (query, expected, excluded) in [
@@ -162,6 +174,9 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(body.contains("Approve version 1"));
     assert!(body.contains("https://github.com/example/agents"));
     assert!(body.contains("value=\"Configured Git Name\""));
+    assert!(body.contains("Requested by Plan Requester (requester@example.test)"));
+    assert!(body.contains("Created by Pi 1.6.0 · test/model"));
+    assert!(!body.contains("name=\"requester\""));
     assert!(body.contains("work/plan-review"));
     assert!(body.contains("56f741d3"));
     assert!(!body.contains("/work/agents"));
@@ -216,7 +231,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
                     feedback: "Add tests".into()
                 }
             );
-            store::submit(
+            submit(
                 conn,
                 submission("second", Some(v1.version), "Add unit tests"),
             )
@@ -253,6 +268,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(!body.contains("Other ticket"));
     let approve_v2 = format!("/reviews/{}/approve", second.version);
     let response = app
+        .clone()
         .oneshot(req(
             "POST",
             &approve_v2,
@@ -268,6 +284,64 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
         (latest.version, latest.decision),
         (second.version, Decision::Approved)
     );
+    let cancel_v2 = format!("/reviews/{}/cancel", second.version);
+    for (url, source, expected) in [
+        (cancel_v2.as_str(), None, StatusCode::FORBIDDEN),
+        ("/reviews/1/cancel", origin, StatusCode::CONFLICT),
+        (cancel_v2.as_str(), origin, StatusCode::SEE_OTHER),
+        (cancel_v2.as_str(), origin, StatusCode::CONFLICT),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(req(
+                "POST",
+                url,
+                host,
+                source,
+                "actor=Review+Owner&reason=No+longer+needed",
+            )?)
+            .await?;
+        assert_eq!(response.status(), expected);
+    }
+    let body = app
+        .clone()
+        .oneshot(req(
+            "GET",
+            &format!("/reviews/{}", second.version),
+            host,
+            None,
+            "",
+        )?)
+        .await?
+        .into_body();
+    let body = to_bytes(body, 262_144).await?;
+    let body = std::str::from_utf8(&body)?;
+    assert!(body.contains("Plan cancelled"));
+    assert!(body.contains("Previously approved"));
+    assert!(body.contains("No longer needed"));
+    assert!(!body.contains("Confirm cancellation"));
+    let body = app
+        .oneshot(req("GET", "/?state=cancelled", host, None, "")?)
+        .await?
+        .into_body();
+    let body = to_bytes(body, 262_144).await?;
+    assert!(std::str::from_utf8(&body)?.contains("Ship the review directory"));
+    db.run(move |conn| {
+        let latest = store::latest(conn, "ticket-1")?;
+        assert_eq!(latest.previous_decision, Some(Decision::Approved));
+        assert!(matches!(latest.decision, Decision::Cancelled { .. }));
+        assert!(matches!(
+            submit(conn, submission("third", Some(second.version), "New plan")),
+            Err(Error::Conflict(_))
+        ));
+        let retry = submit(
+            conn,
+            submission("second", Some(first.version), "Add unit tests"),
+        )?;
+        assert!(matches!(retry.decision, Decision::Cancelled { .. }));
+        Ok(())
+    })
+    .await?;
     Ok(())
 }
 
@@ -291,12 +365,15 @@ async fn migrates_existing_plan_database() -> anyhow::Result<()> {
             assert_eq!(version.decision, Decision::Approved);
             assert_eq!(version.kaneo, Kaneo::default());
             assert!(version.reviewed_by.is_none());
+            assert!(version.requester.is_none());
+            assert!(version.agent.is_none());
+            assert!(version.previous_decision.is_none());
             assert!(version.workspace.commit.is_none());
             let mut revision = submission("git-revision", Some(version.version), "Git plan");
             revision.ticket_id = "legacy".into();
             revision.workspace.repo = "example/legacy".into();
             revision.workspace.root = "/legacy".into();
-            let updated = store::submit(conn, revision)?;
+            let updated = submit(conn, revision)?;
             assert!(updated.workspace.commit.is_some());
             assert_eq!(updated.decision, Decision::Pending);
             assert_eq!(store::directory(conn)?.len(), 1);
