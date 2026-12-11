@@ -358,7 +358,7 @@ fn decision_card(
                 }
             }
             div {
-                form.decision-actions method="post" action=(format!("{path}/approve")) {
+                form.decision-actions method="post" action=(format!("{path}/changes")) {
                     @if pending {
                         (reviewer_field(reviewer))
                         div.field {
@@ -366,8 +366,8 @@ fn decision_card(
                             textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" placeholder="Required when requesting changes" {}
                         }
                         div.review-buttons {
-                            button.btn type="submit" disabled[!git_bound] { "Approve version " (number) }
-                            button.btn type="submit" formaction=(format!("{path}/changes")) data-variant="outline" { "Request changes" }
+                            button.btn type="submit" { "Request changes" }
+                            button.btn type="submit" formaction=(format!("{path}/approve")) data-variant="outline" disabled[!git_bound] { "Approve version " (number) }
                         }
                     }
                     details.cancel-panel {

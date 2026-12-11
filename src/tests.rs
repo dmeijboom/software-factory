@@ -209,7 +209,12 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     let (decision_form, _) = body
         .split_once("</form>")
         .ok_or_else(|| anyhow::anyhow!("Missing decision form"))?;
-    assert!(decision_form.contains("Request changes"));
+    assert!(decision_form.contains(&format!("action=\"{root}/changes\"")));
+    assert!(decision_form.contains(&format!("formaction=\"{root}/approve\"")));
+    assert!(matches!(
+        (decision_form.find("Request changes"), decision_form.find("Approve version 1")),
+        (Some(changes), Some(approve)) if changes < approve
+    ));
     assert!(decision_form.contains("Confirm cancellation"));
     assert!(decision_form.contains("data-variant=\"destructive\""));
     assert!(!body.contains("name=\"requester\""));
