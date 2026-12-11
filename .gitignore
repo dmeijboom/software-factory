@@ -1,5 +1,10 @@
-.devenv
-
-/target/
 /.agents/
+/.devenv/
+/.direnv/
+/.pi/mcp.json
+/.venv/
+/.env
+/.env.local
 /result
+/result-*
+/target/
