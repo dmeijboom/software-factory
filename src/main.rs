@@ -1,3 +1,92 @@
-fn main() {
-    println!("Hello, world!");
+mod mcp;
+mod store;
+mod web;
+
+use std::{net::Ipv4Addr, path::PathBuf};
+
+use anyhow::Context;
+use clap::{Parser, Subcommand};
+use tokio::net::TcpListener;
+
+#[derive(Parser)]
+#[command(about = "Local plan review for Pi and JJ workspaces")]
+struct Args {
+    #[arg(
+        long,
+        global = true,
+        env = "AGENTS_DB",
+        default_value = ".agents/plans.sqlite3"
+    )]
+    db: PathBuf,
+    #[arg(long, global = true, env = "AGENTS_PORT", default_value_t = 8401, value_parser = clap::value_parser!(u16).range(1..))]
+    port: u16,
+    /// IPv4 address to bind the review server to.
+    #[arg(long, global = true, env = "AGENTS_BIND", default_value = "127.0.0.1")]
+    bind: Ipv4Addr,
+    /// Browser hostname for review links and allowed requests (without a port).
+    #[arg(long, global = true, env = "AGENTS_REVIEW_HOST", value_parser = parse_review_host)]
+    review_host: Option<String>,
+    #[command(subcommand)]
+    command: Option<Command>,
 }
+
+#[derive(Subcommand)]
+enum Command {
+    /// Start the review server (the default).
+    Web,
+    /// Start the MCP server over standard input/output.
+    Mcp,
+}
+
+fn parse_review_host(host: &str) -> Result<String, &'static str> {
+    if host.is_empty()
+        || host == "0.0.0.0"
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+    {
+        return Err("expected a hostname or IPv4 address without a scheme or port");
+    }
+    Ok(host.to_ascii_lowercase())
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    let command = args.command.unwrap_or(Command::Web);
+    if matches!(command, Command::Web) && !args.bind.is_loopback() && args.review_host.is_none() {
+        anyhow::bail!("set --review-host when binding outside loopback");
+    }
+    let authority = |host: &str| match args.port {
+        80 => host.to_owned(),
+        port => format!("{host}:{port}"),
+    };
+    let review_authority = authority(args.review_host.as_deref().unwrap_or("127.0.0.1"));
+    let base_url = format!("http://{review_authority}");
+    let store = store::Store::open(args.db.clone())
+        .with_context(|| format!("opening database {}", args.db.display()))?;
+    match command {
+        Command::Web => {
+            let listener = TcpListener::bind((args.bind, args.port))
+                .await
+                .context("binding review server")?;
+            let mut allowed_hosts = vec![review_authority];
+            if args.review_host.is_none() {
+                allowed_hosts.push(authority("localhost"));
+            }
+            if !args.bind.is_loopback() {
+                eprintln!("Warning: the review server has no authentication.");
+            }
+            eprintln!(
+                "Plan review listening on {}:{}; review URL: {base_url}",
+                args.bind, args.port
+            );
+            axum::serve(listener, web::router(store, allowed_hosts)).await?;
+        }
+        Command::Mcp => mcp::serve(store, base_url).await?,
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

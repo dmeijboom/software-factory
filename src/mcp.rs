@@ -1,0 +1,107 @@
+use rmcp::{
+    ServerHandler, ServiceExt,
+    handler::server::{
+        router::tool::ToolRouter,
+        wrapper::{Json, Parameters},
+    },
+    model::{ErrorData, ServerCapabilities, ServerConfig},
+    tool, tool_handler, tool_router,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::store::{self, Error, Store, Submission, Version};
+
+#[derive(Clone)]
+struct Server {
+    store: Store,
+    base_url: String,
+    tool_router: ToolRouter<Self>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Ticket {
+    /// Stable Kaneo ticket ID.
+    ticket_id: String,
+}
+
+#[derive(JsonSchema, Serialize)]
+struct PlanStatus {
+    #[serde(flatten)]
+    plan: Version,
+    review_url: String,
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions("Submit plans for human review and read decisions. Do not implement without checking the current approved version and its JJ workspace.")
+    }
+}
+
+#[tool_router]
+impl Server {
+    #[tool(
+        description = "Save an immutable plan version for a Kaneo ticket. The new version needs browser review. Returns the version and its review URL."
+    )]
+    async fn submit_plan(
+        &self,
+        Parameters(input): Parameters<Submission>,
+    ) -> Result<Json<PlanStatus>, ErrorData> {
+        let plan = self
+            .store
+            .run(move |conn| store::submit(conn, input))
+            .await
+            .map_err(tool_error)?;
+        Ok(Json(self.status(plan)))
+    }
+
+    #[tool(
+        description = "Fetch the current plan version for a Kaneo ticket, with its saved contents, JJ workspace, and reviewer decision or feedback."
+    )]
+    async fn get_plan_status(
+        &self,
+        Parameters(input): Parameters<Ticket>,
+    ) -> Result<Json<PlanStatus>, ErrorData> {
+        let plan = self
+            .store
+            .run(move |conn| store::latest(conn, &input.ticket_id))
+            .await
+            .map_err(tool_error)?;
+        Ok(Json(self.status(plan)))
+    }
+
+    fn status(&self, plan: Version) -> PlanStatus {
+        PlanStatus {
+            review_url: format!("{}/reviews/{}", self.base_url, plan.version),
+            plan,
+        }
+    }
+}
+
+fn tool_error(error: Error) -> ErrorData {
+    match error {
+        Error::Invalid(_) | Error::Conflict(_) | Error::NotFound => {
+            ErrorData::invalid_params(error.to_string(), None)
+        }
+        Error::Database(_) | Error::Task(_) => {
+            eprintln!("{error}");
+            ErrorData::internal_error("Could not read or write the plan store", None)
+        }
+    }
+}
+
+pub async fn serve(store: Store, base_url: String) -> anyhow::Result<()> {
+    let server = Server {
+        store,
+        base_url,
+        tool_router: Server::tool_router(),
+    };
+    server
+        .serve(rmcp::transport::stdio())
+        .await?
+        .waiting()
+        .await?;
+    Ok(())
+}

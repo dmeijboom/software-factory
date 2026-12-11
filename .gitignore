@@ -1,3 +1,5 @@
 .devenv
 
 /target/
+/.agents/
+/result

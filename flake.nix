@@ -1,5 +1,5 @@
 {
-  description = "Agents Rust CLI";
+  description = "Local plan review for Pi and JJ workspaces";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -50,6 +50,8 @@
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
+            nativeBuildInputs = [ pkgs.pkg-config ];
+            buildInputs = [ pkgs.sqlite ];
             meta.mainProgram = manifest.package.name;
           };
         }

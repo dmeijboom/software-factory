@@ -1,0 +1,56 @@
+# Local plan review
+
+Pi drafts a plan for a Kaneo ticket, a human reviews that exact version in a browser, and Pi resumes manually in the same JJ workspace. `agents` serves the review UI with Axum and Basecoat, and exposes two MCP tools over stdio. Both processes use the same SQLite file.
+
+## Start the review server
+
+From this repository:
+
+```sh
+nix run .
+```
+
+By default this binds only to `127.0.0.1:8401` and stores plans in `.agents/plans.sqlite3`.
+
+### NetBird on dev-01
+
+To listen on all IPv4 interfaces, including NetBird:
+
+```sh
+nix run . -- --bind 0.0.0.0 --review-host dev-01.brain.hive
+```
+
+Open `http://dev-01.brain.hive:8401`. The app has no authentication. `0.0.0.0` also listens on the LAN, and the Host check is not access control. Prefer binding just the NetBird interface:
+
+```sh
+netbird_ip=$(getent ahostsv4 dev-01.brain.hive | awk 'NR == 1 {print $1}')
+nix run . -- --bind "$netbird_ip" --review-host dev-01.brain.hive
+```
+
+Use the same `--review-host` (`AGENTS_REVIEW_HOST`), `--port` (`AGENTS_PORT`), and `--db` (`AGENTS_DB`) for the web and MCP processes so Pi returns the right URL. `--bind` (`AGENTS_BIND`) only affects the web listener. Make the DB path absolute if Pi starts in another repo.
+
+## Connect Pi in a ticket workspace
+
+Build the binary once with `nix build`. From the target JJ workspace, register it in that project's trusted Pi config:
+
+```sh
+app=/absolute/path/to/agents
+pi mcp add --local plan_review -- "$app/result/bin/agents" mcp --db "$app/.agents/plans.sqlite3"
+pi mcp list
+pi --prompt-template "$app/pi/prompts"
+```
+
+For NetBird, append `--review-host dev-01.brain.hive` to the `pi mcp add` command above (after `mcp`). Reload Pi after changing the MCP config.
+
+Use `/plan-start <ticket>` to submit and stop. Open the link Pi returns and approve the plan or request changes. Use `/plan-resume <ticket>` in the **same JJ workspace** after reviewing. Changes requested produce a new pending version; a current approval allows implementation. Start Pi with the same prompts in a new Herdr session if needed. The ticket workspace still needs its usual Kaneo and GitHub setup.
+
+The MCP server exposes only `submit_plan` and `get_plan_status`. Submissions are idempotent and revisions must name the current version. Old links remain readable but cannot record a decision.
+
+## Checks
+
+```sh
+nix flake check
+nix develop -c cargo clippy --locked --all-targets -- -D warnings
+```
+
+The review page bundles [Basecoat’s Vega stylesheet](https://basecoatui.com/installation/) (1.4.5) locally. No frontend build, JavaScript, or runtime CDN is needed. See `src/assets/basecoat.LICENSE` and `src/assets/tailwind.LICENSE`.

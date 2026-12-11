@@ -1,0 +1,102 @@
+body {
+  min-height: 100vh;
+  background: color-mix(in srgb, var(--muted) 55%, var(--background));
+}
+
+.shell {
+  width: min(72rem, calc(100% - 2rem));
+  margin-inline: auto;
+}
+
+.site-header {
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: .625rem;
+  min-height: 3.75rem;
+  font-size: .9375rem;
+  font-weight: 600;
+}
+
+.wordmark-icon {
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--radius);
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+
+main.shell {
+  padding-block: clamp(1.75rem, 5vw, 3.5rem);
+}
+
+.review-header,
+.notice {
+  margin-bottom: 1.5rem;
+}
+
+.review-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  margin-bottom: .5rem;
+}
+
+.review-title h1 {
+  margin-inline-end: .375rem;
+  font-size: clamp(1.625rem, 4vw, 2.25rem);
+  font-weight: 650;
+  letter-spacing: -.035em;
+  overflow-wrap: anywhere;
+}
+
+.review-meta {
+  color: var(--muted-foreground);
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+
+.review-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 1.25rem;
+}
+
+@media (min-width: 52rem) {
+  .review-grid:has(.review-aside) {
+    grid-template-columns: minmax(0, 1fr) minmax(17rem, 20rem);
+  }
+}
+
+.plan-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.75;
+}
+
+.decision-actions > form + form {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.decision-actions .btn {
+  width: 100%;
+}
+
+.decision-actions .textarea {
+  margin-block: .5rem .75rem;
+}
+
+.notice .card-action {
+  position: static;
+  justify-self: start;
+}
