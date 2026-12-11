@@ -94,7 +94,7 @@ pub fn layout(title: &str, content: Markup, diagrams: bool) -> Html<String> {
                 head {
                     meta charset="utf-8";
                     meta name="viewport" content="width=device-width, initial-scale=1";
-                    title { (title) " · Plan review" }
+                    title { (title) " · Software Factory" }
                     link rel="stylesheet" href="/assets/basecoat.css";
                     link rel="stylesheet" href="/assets/review.css";
                     @if diagrams {
@@ -104,11 +104,12 @@ pub fn layout(title: &str, content: Markup, diagrams: bool) -> Html<String> {
                 }
                 body {
                     header.site-header {
-                        nav.shell aria-label="Main" {
+                        nav.shell.site-nav aria-label="Main" {
                             a.wordmark href="/" {
-                                span.wordmark-icon aria-hidden="true" { "✓" }
-                                "Plan review"
+                                span.wordmark-icon aria-hidden="true" { "SF" }
+                                "Software Factory"
                             }
+                            span.badge data-variant="outline" { "Plan review" }
                         }
                     }
                     main.shell { (content) }

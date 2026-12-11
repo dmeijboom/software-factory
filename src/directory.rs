@@ -66,7 +66,7 @@ pub async fn home(
                 .any(|text| text.to_lowercase().contains(&query)))
     });
     Ok(layout(
-        "Plans",
+        "Plan review",
         html! {
             header.review-header {
                 div.review-title { h1 { "Plans" } }

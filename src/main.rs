@@ -13,7 +13,7 @@ use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 
 #[derive(Parser)]
-#[command(about = "Local plan review for Pi and Git worktrees")]
+#[command(about = "Software Factory — plan review for Pi and Git worktrees")]
 struct Args {
     #[arg(
         long,
@@ -87,7 +87,7 @@ async fn main() -> anyhow::Result<()> {
                 eprintln!("Warning: the review server has no authentication.");
             }
             eprintln!(
-                "Plan review listening on {}:{}; review URL: {base_url}",
+                "Software Factory listening on {}:{}; review URL: {base_url}",
                 args.bind, args.port
             );
             axum::serve(

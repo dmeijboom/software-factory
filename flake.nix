@@ -1,5 +1,5 @@
 {
-  description = "Local plan review for Pi and Git worktrees";
+  description = "Software Factory — plan review for Pi and Git worktrees";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -37,8 +37,9 @@
             rustc = toolchain;
           };
         in
-        {
-          default = rustPlatform.buildRustPackage {
+        rec {
+          default = software-factory;
+          software-factory = rustPlatform.buildRustPackage {
             pname = manifest.package.name;
             inherit (manifest.package) version;
             src = pkgs.lib.fileset.toSource {
@@ -53,7 +54,8 @@
             nativeBuildInputs = [ pkgs.pkg-config pkgs.makeBinaryWrapper ];
             buildInputs = [ pkgs.sqlite ];
             postFixup = ''
-              wrapProgram "$out/bin/agents" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
+              wrapProgram "$out/bin/${manifest.package.name}" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
+              ln -s ${manifest.package.name} "$out/bin/agents"
             '';
             meta.mainProgram = manifest.package.name;
           };

@@ -1,6 +1,8 @@
-# Local plan review
+# Software Factory
 
-Pi drafts a plan for a Kaneo ticket, a human reviews that exact version in a browser, and Pi resumes manually in the same Git worktree. `agents` serves the review UI with Axum and Basecoat, and exposes two MCP tools over stdio. Both processes use the same SQLite file.
+Software Factory coordinates agent-assisted development in Git worktrees. **Plan Review** is the first workflow: Pi drafts a plan from a Kaneo ticket, a human reviews that exact version, and Pi resumes manually in the same worktree.
+
+The `software-factory` binary serves the web UI and the `plan_review` MCP tools. Both processes share one SQLite database. Existing checkouts, MCP registrations, `AGENTS_*` settings, and `.agents/plans.sqlite3` are unchanged by the rename.
 
 ## Start the review server
 
@@ -31,7 +33,7 @@ Use the same `--review-host` (`AGENTS_REVIEW_HOST`), `--port` (`AGENTS_PORT`), a
 
 ## Connect Pi in a ticket workspace
 
-Run one reusable MCP server from the `agents` repository in a second terminal:
+From this checkout, run one reusable MCP server in a second terminal:
 
 ```sh
 nix run . -- mcp-http --review-host dev-01.brain.hive
@@ -44,10 +46,10 @@ Register it once in Pi, then start Pi normally in any Git worktree:
 ```sh
 pi mcp add plan_review --url http://127.0.0.1:8402/mcp
 pi mcp list
-pi --prompt-template /absolute/path/to/agents/pi/prompts
+pi --prompt-template /absolute/path/to/checkout/pi/prompts
 ```
 
-If a trusted project already has a local `plan_review` entry, use `pi mcp remove --local plan_review` from that project so the global HTTP entry can take effect. Reload Pi after changing the MCP config. The old `agents mcp` stdio command still works for project-local setups.
+If a trusted project already has a local `plan_review` entry, use `pi mcp remove --local plan_review` from that project so the global HTTP entry can take effect. Reload Pi after changing the MCP config. For stdio, use `software-factory mcp`. Nix also keeps `bin/agents` as an alias for old stdio configurations.
 
 Use `/plan-start <ticket>` to submit and stop. Open the link Pi returns and approve the plan or request changes. Use `/plan-resume <ticket>` in the **same Git worktree** after reviewing. Changes requested produce a new pending version; a current approval allows implementation. Expand **Cancel plan** in the decision card to cancel the current plan, even after approval. Cancellation is final and preserves the previous decision. Pi won’t resume a cancelled plan, but cancellation won’t stop or undo work already underway. Start Pi with the same prompts in a new Herdr session if needed. The ticket workspace still needs its usual Kaneo and GitHub setup.
 

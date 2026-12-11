@@ -189,6 +189,8 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 262_144).await?;
     let body = std::str::from_utf8(&body)?;
+    assert!(body.contains("· Software Factory</title>"));
+    assert!(body.contains(">Plan review</span>"));
     assert!(body.contains("&lt;script&gt;test&lt;/script&gt;"));
     assert!(body.contains("Approve version 1"));
     assert!(body.contains("https://github.com/example/agents"));

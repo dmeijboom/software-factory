@@ -13,6 +13,12 @@ body {
   background: var(--background);
 }
 
+.site-nav {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+}
+
 .wordmark {
   display: inline-flex;
   align-items: center;
@@ -27,6 +33,7 @@ body {
   place-items: center;
   width: 1.75rem;
   height: 1.75rem;
+  font-size: .6875rem;
   border-radius: var(--radius);
   color: var(--primary-foreground);
   background: var(--primary);
