@@ -551,6 +551,57 @@ fn requires_harness_identity_when_peer_is_a_bridge() {
 }
 
 #[tokio::test]
+async fn review_wait_observes_browser_decisions_and_rejects_stale_versions() -> anyhow::Result<()> {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("plans.db");
+    let db = Store::open(path.clone())?;
+    let web_db = Store::open(path)?;
+    let host = "localhost:8401";
+    let app = web::router(web_db.clone(), vec![host.into()], None);
+    let first = db
+        .run(|conn| submit(conn, submission("first", None, "Initial plan")))
+        .await?;
+    let poll = |version, duration| db.wait_for_review("ticket-1".into(), version, duration);
+    let short = Duration::from_millis(20);
+    assert!(!poll(first.version, short).await?);
+
+    let wait = poll(first.version, Duration::from_secs(3));
+    tokio::pin!(wait);
+    assert!(tokio::time::timeout(short, &mut wait).await.is_err());
+    let response = app
+        .oneshot(
+            Request::post(format!("/reviews/{}/changes", first.version))
+                .header("host", host)
+                .header("origin", format!("http://{host}"))
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from("reviewer=Reviewer&feedback=Add+tests"))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(wait.await?);
+
+    let second = web_db
+        .run(move |conn| {
+            let version = submit(conn, submission("second", Some(first.version), "Add tests"))?;
+            store::decide(conn, version.version, Decision::Approved, "Reviewer")?;
+            Ok(version.version)
+        })
+        .await?;
+    assert!(matches!(
+        poll(first.version, short).await,
+        Err(Error::Conflict(_))
+    ));
+    assert!(poll(second, short).await?);
+    web_db
+        .run(move |conn| store::cancel(conn, second, "Reviewer", "No longer needed"))
+        .await?;
+    assert!(poll(second, short).await?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn http_mcp_rejects_foreign_hosts_and_browser_origins() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Store::open(dir.path().join("plans.db"))?;

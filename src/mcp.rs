@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use rmcp::{
     ServerHandler, ServiceExt,
     handler::server::{
@@ -31,6 +33,21 @@ struct Server {
 struct Ticket {
     /// Stable Kaneo ticket ID.
     ticket_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReviewWait {
+    /// Stable Kaneo ticket ID.
+    ticket_id: String,
+    /// Exact current version ID to wait for (not its display number).
+    version: i64,
+}
+
+#[derive(JsonSchema, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum ReviewWaitStatus {
+    Pending,
+    Decided,
 }
 
 #[derive(JsonSchema, Serialize)]
@@ -104,6 +121,26 @@ impl Server {
             .await
             .map_err(tool_error)?;
         Ok(Json(self.status(plan)))
+    }
+
+    #[tool(
+        description = "Wait up to 20 seconds for a browser decision on the exact current plan version. Repeat on pending; on decided, fetch get_plan_status for the decision. Errors if a newer version superseded this one."
+    )]
+    async fn wait_for_review(
+        &self,
+        Parameters(input): Parameters<ReviewWait>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<ReviewWaitStatus>, ErrorData> {
+        let decided = tokio::select! {
+            biased;
+            _ = context.ct.cancelled() => return Err(ErrorData::internal_error("Review wait interrupted", None)),
+            result = self.store.wait_for_review(input.ticket_id, input.version, Duration::from_secs(20)) => result.map_err(tool_error)?,
+        };
+        Ok(Json(if decided {
+            ReviewWaitStatus::Decided
+        } else {
+            ReviewWaitStatus::Pending
+        }))
     }
 
     fn status(&self, plan: Version) -> PlanStatus {

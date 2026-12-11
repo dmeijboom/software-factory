@@ -190,6 +190,37 @@ impl Store {
         let store = self.clone();
         tokio::task::spawn_blocking(move || operation(&mut store.connect()?)).await?
     }
+
+    pub async fn wait_for_review(
+        &self,
+        ticket_id: String,
+        version: i64,
+        wait: Duration,
+    ) -> Result<bool> {
+        let deadline = tokio::time::Instant::now() + wait;
+        let ticket_id = std::sync::Arc::<str>::from(ticket_id);
+        loop {
+            let id = ticket_id.clone();
+            let decided = self
+                .run(move |conn| {
+                    let current = latest(conn, &id)?;
+                    if current.version != version {
+                        return Err(Error::Conflict(
+                            "Plan version changed while waiting for review.",
+                        ));
+                    }
+                    Ok(current.decision != Decision::Pending)
+                })
+                .await?;
+            if decided || tokio::time::Instant::now() >= deadline {
+                return Ok(decided);
+            }
+            tokio::time::sleep_until(
+                deadline.min(tokio::time::Instant::now() + Duration::from_secs(1)),
+            )
+            .await;
+        }
+    }
 }
 
 pub fn submit(
