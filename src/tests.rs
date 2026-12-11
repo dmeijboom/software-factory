@@ -174,8 +174,16 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(body.contains("Approve version 1"));
     assert!(body.contains("https://github.com/example/agents"));
     assert!(body.contains("value=\"Configured Git Name\""));
-    assert!(body.contains("Requested by Plan Requester (requester@example.test)"));
-    assert!(body.contains("Created by Pi 1.6.0 · test/model"));
+    assert!(body.contains("<summary>Attribution</summary>"));
+    assert!(body.contains("<dt>Requester</dt><dd>Plan Requester<span class=\"review-meta\">requester@example.test</span>"));
+    assert!(body.contains("<dt>Agent</dt><dd>Pi 1.6.0"));
+    assert_eq!(body.matches("name=\"reviewer\"").count(), 1);
+    let (decision_form, _) = body
+        .split_once("</form>")
+        .ok_or_else(|| anyhow::anyhow!("Missing decision form"))?;
+    assert!(decision_form.contains("Request changes"));
+    assert!(decision_form.contains("Confirm cancellation"));
+    assert!(decision_form.contains("data-variant=\"destructive\""));
     assert!(!body.contains("name=\"requester\""));
     assert!(body.contains("work/plan-review"));
     assert!(body.contains("56f741d3"));
@@ -298,7 +306,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
                 url,
                 host,
                 source,
-                "actor=Review+Owner&reason=No+longer+needed",
+                "reviewer=Review+Owner&reason=No+longer+needed",
             )?)
             .await?;
         assert_eq!(response.status(), expected);
@@ -358,6 +366,11 @@ async fn migrates_existing_plan_database() -> anyhow::Result<()> {
             VALUES ('legacy', 1, 'Original plan', 'original', 'approved', CURRENT_TIMESTAMP);",
         )?;
     }
+    {
+        let conn = rusqlite::Connection::open(&path)?;
+        conn.execute_batch(include_str!("metadata.sql"))?;
+        conn.execute("UPDATE versions SET submitted_by = 'Old Submitter'", [])?;
+    }
     Store::open(path.clone())?
         .run(|conn| {
             let version = store::latest(conn, "legacy")?;
@@ -380,7 +393,20 @@ async fn migrates_existing_plan_database() -> anyhow::Result<()> {
             Ok(())
         })
         .await?;
-    Store::open(path)?;
+    let app = web::router(Store::open(path)?, vec!["localhost:8401".into()], None);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/reviews/1")
+                .header("host", "localhost:8401")
+                .body(Body::empty())?,
+        )
+        .await?;
+    let body = to_bytes(response.into_body(), 262_144).await?;
+    let body = std::str::from_utf8(&body)?;
+    assert!(body.contains("<dt>Submitted by</dt><dd>Old Submitter</dd>"));
+    assert!(!body.contains("Unknown agent"));
+    assert!(!body.contains("(legacy)"));
     Ok(())
 }
 

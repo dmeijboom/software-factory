@@ -219,22 +219,7 @@ fn render_review(
                     @if let Some(branch) = &version.workspace.branch { code { (branch) } }
                     @if let Some(commit) = git_commit { code title=(commit) { (commit.get(..8).unwrap_or(commit)) } }
                 }
-                p.review-meta {
-                    "Requested by "
-                    @if let Some(requester) = &version.requester {
-                        (requester.name) " (" (requester.email) ")"
-                    } @else {
-                        (version.submitted_by.as_deref().unwrap_or("unknown")) " (legacy)"
-                    }
-                    @if let Some(reviewer) = &version.reviewed_by { " · Reviewed by " (reviewer) }
-                }
-                p.review-meta {
-                    "Created by "
-                    @if let Some(agent) = &version.agent {
-                        (agent.name) " " (agent.version)
-                        @if let Some(model) = &agent.model { " · " (model) }
-                    } @else { "Unknown agent (legacy)" }
-                }
+                (attribution(version))
             }
             @if !current {
                 section.card.notice aria-label="Older version" {
@@ -274,60 +259,11 @@ fn render_review(
                                 div.plan-text { (feedback) }
                             }
                         }
-                        @if pending {
-                            article.card aria-labelledby="decision" {
-                                header {
-                                    h2 id="decision" { "Your decision" }
-                                    @if git_commit.is_some() {
-                                        p { "Approval applies only to this version." }
-                                    } @else {
-                                        p { "This plan predates Git tracking. Request a Git-based revision to approve it." }
-                                    }
-                                }
-                                div {
-                                    form.decision-actions method="post" action=(format!("{path}/approve")) {
-                                        div.field {
-                                            label.label for="reviewer" { "Your Git name" }
-                                            input.input id="reviewer" name="reviewer" required maxlength="120" autocomplete="name" value=(reviewer.unwrap_or_default()) aria-describedby="reviewer-help";
-                                            p.review-meta id="reviewer-help" {
-                                                @if reviewer.is_some() { "From the server’s Git config. Edit if needed." }
-                                                @else { "Use the name from your Git config." }
-                                            }
-                                        }
-                                        div.field {
-                                            label.label for="feedback" { "What should change?" }
-                                            textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" aria-describedby="feedback-help" {}
-                                            p.review-meta id="feedback-help" { "Required when requesting changes." }
-                                        }
-                                        div.review-buttons {
-                                            button.btn type="submit" disabled[git_commit.is_none()] { "Approve version " (version.number) }
-                                            button.btn type="submit" formaction=(format!("{path}/changes")) data-variant="outline" { "Request changes" }
-                                        }
-                                    }
-                                }
-                            }
+                        @if cancellable {
+                            (decision_card(&path, version.number, pending, git_commit.is_some(), reviewer))
                         }
                         @if history.len() > 1 {
                             (version_history(version, history))
-                        }
-                        @if cancellable {
-                            details.card.cancel-panel {
-                                summary { "Cancel plan" }
-                                div {
-                                    form.decision-actions method="post" action=(format!("{path}/cancel")) {
-                                        p.review-meta { "This ends the plan and invalidates any approval. It won’t undo work already started." }
-                                        div.field {
-                                            label.label for="cancelled-by" { "Cancelling as" }
-                                            input.input id="cancelled-by" name="actor" required maxlength="120" autocomplete="name" value=(reviewer.unwrap_or_default());
-                                        }
-                                        div.field {
-                                            label.label for="cancel-reason" { "Reason (optional)" }
-                                            textarea.textarea id="cancel-reason" name="reason" rows="3" maxlength="1024" {}
-                                        }
-                                        button.btn type="submit" data-variant="destructive" { "Confirm cancellation" }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -335,6 +271,91 @@ fn render_review(
         },
         diagrams,
     )
+}
+
+fn attribution(version: &Version) -> Markup {
+    html! {
+        @if version.requester.is_some() || version.agent.is_some() || version.submitted_by.is_some() || version.reviewed_by.is_some() {
+            details.attribution {
+                summary { "Attribution" }
+                dl {
+                    @if let Some(requester) = &version.requester {
+                        dt { "Requester" }
+                        dd { (requester.name) span.review-meta { (requester.email) } }
+                    } @else if let Some(submitter) = &version.submitted_by {
+                        dt { "Submitted by" }
+                        dd { (submitter) }
+                    }
+                    @if let Some(agent) = &version.agent {
+                        dt { "Agent" }
+                        dd {
+                            (agent.name) " " (agent.version)
+                            @if let Some(model) = &agent.model { span.review-meta { (model) } }
+                        }
+                    }
+                    @if let Some(reviewer) = &version.reviewed_by {
+                        dt { "Reviewer" }
+                        dd { (reviewer) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn reviewer_field(reviewer: Option<&str>) -> Markup {
+    html! {
+        div.field {
+            label.label for="reviewer" { "Your Git name" }
+            input.input id="reviewer" name="reviewer" required maxlength="120" autocomplete="name" value=(reviewer.unwrap_or_default());
+        }
+    }
+}
+
+fn decision_card(
+    path: &str,
+    number: i64,
+    pending: bool,
+    git_bound: bool,
+    reviewer: Option<&str>,
+) -> Markup {
+    html! {
+        article.card aria-labelledby="decision" {
+            header {
+                h2 id="decision" { @if pending { "Your decision" } @else { "Review actions" } }
+                @if pending && !git_bound {
+                    p { "Submit a Git-based revision to enable approval." }
+                }
+            }
+            div {
+                form.decision-actions method="post" action=(format!("{path}/approve")) {
+                    @if pending {
+                        (reviewer_field(reviewer))
+                        div.field {
+                            label.label for="feedback" { "Feedback" }
+                            textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" placeholder="Required when requesting changes" {}
+                        }
+                        div.review-buttons {
+                            button.btn type="submit" disabled[!git_bound] { "Approve version " (number) }
+                            button.btn type="submit" formaction=(format!("{path}/changes")) data-variant="outline" { "Request changes" }
+                        }
+                    }
+                    details.cancel-panel {
+                        summary { "Cancel plan" }
+                        div.cancel-confirmation {
+                            p.review-meta { "Cancellation is final. It revokes approval but won’t undo work already started." }
+                            @if !pending { (reviewer_field(reviewer)) }
+                            div.field {
+                                label.label for="cancel-reason" { "Reason (optional)" }
+                                textarea.textarea id="cancel-reason" name="reason" rows="3" maxlength="1024" {}
+                            }
+                            button.btn type="submit" formaction=(format!("{path}/cancel")) data-variant="destructive" { "Confirm cancellation" }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn version_history(version: &Version, history: &[store::VersionEntry]) -> Markup {
@@ -399,7 +420,7 @@ async fn request_changes(
 
 #[derive(Deserialize)]
 struct CancellationForm {
-    actor: String,
+    reviewer: String,
     #[serde(default)]
     reason: String,
 }
@@ -409,7 +430,7 @@ async fn cancel(
     Path(id): Path<i64>,
     Form(form): Form<CancellationForm>,
 ) -> Result<Redirect, WebError> {
-    db.run(move |conn| store::cancel(conn, id, &form.actor, &form.reason))
+    db.run(move |conn| store::cancel(conn, id, &form.reviewer, &form.reason))
         .await?;
     Ok(Redirect::to(&format!("/reviews/{id}")))
 }

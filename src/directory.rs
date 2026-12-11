@@ -57,7 +57,7 @@ pub async fn home(
                     plan.title.as_deref(),
                     Some(repo.name.as_str()),
                     plan.board_name.as_deref(),
-                    plan.requester.as_deref(),
+                    plan.requester.as_deref().or(plan.submitted_by.as_deref()),
                     plan.reviewed_by.as_deref(),
                     plan.agent.as_deref(),
                 ]
@@ -139,7 +139,9 @@ pub async fn home(
                                 }
                             }
                             footer.review-meta {
-                                "Version " (plan.number) " · Requested by " (plan.requester.as_deref().unwrap_or("unknown"))
+                                "Version " (plan.number)
+                                @if let Some(requester) = &plan.requester { " · Requested by " (requester) }
+                                @else if let Some(submitter) = &plan.submitted_by { " · Submitted by " (submitter) }
                                 @if let Some(agent) = &plan.agent { " · Agent: " (agent) }
                                 @if let Some(reviewer) = &plan.reviewed_by { " · Reviewed by " (reviewer) }
                             }

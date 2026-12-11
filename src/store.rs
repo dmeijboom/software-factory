@@ -523,6 +523,7 @@ pub struct PlanSummary {
     pub board_name: Option<String>,
     pub state: String,
     pub requester: Option<String>,
+    pub submitted_by: Option<String>,
     pub agent: Option<String>,
     pub reviewed_by: Option<String>,
 }
@@ -531,7 +532,7 @@ pub fn directory(conn: &Connection) -> Result<Vec<PlanSummary>> {
     let mut statement = conn.prepare(
         "SELECT v.id, v.number, t.id, v.ticket_key, v.ticket_title, t.repo,
            v.board_id, v.board_name, CASE WHEN v.cancelled_at IS NOT NULL THEN 'cancelled' ELSE v.state END,
-           COALESCE(v.requester_name, v.submitted_by), v.agent_name, v.reviewed_by
+           v.requester_name, v.submitted_by, v.agent_name, v.reviewed_by
          FROM tickets t JOIN versions v ON v.id = (
            SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1
          ) ORDER BY v.id DESC",
@@ -548,8 +549,9 @@ pub fn directory(conn: &Connection) -> Result<Vec<PlanSummary>> {
             board_name: row.get(7)?,
             state: row.get(8)?,
             requester: row.get(9)?,
-            agent: row.get(10)?,
-            reviewed_by: row.get(11)?,
+            submitted_by: row.get(10)?,
+            agent: row.get(11)?,
+            reviewed_by: row.get(12)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

@@ -202,8 +202,54 @@ main.shell {
 .version-list a { text-decoration: underline; text-underline-offset: .15em; }
 .version-list [aria-current] { font-weight: 600; }
 
+.attribution {
+  width: fit-content;
+  max-width: 100%;
+  margin-top: .5rem;
+  font-size: .875rem;
+}
+
+.attribution > summary {
+  cursor: pointer;
+  color: var(--muted-foreground);
+}
+
+.attribution dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: .5rem 1rem;
+  margin-top: .5rem;
+  padding: .75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+  overflow-wrap: anywhere;
+}
+
+.attribution dt { font-weight: 500; }
+.attribution dd > span { display: block; }
+
+.cancel-panel {
+  border-top: 1px solid var(--border);
+  padding-top: .75rem;
+}
+
+.cancel-panel:only-child {
+  border: 0;
+  padding-top: 0;
+}
+
 .cancel-panel > summary {
   cursor: pointer;
-  padding-inline: var(--card-padding-inline, 1.5rem);
-  font-weight: 500;
+  color: var(--destructive);
+  font-size: .875rem;
+  font-weight: 600;
 }
+
+.cancel-confirmation {
+  display: grid;
+  gap: .75rem;
+  margin-top: .75rem;
+}
+
+.cancel-confirmation .textarea { min-height: 4.5rem; }
