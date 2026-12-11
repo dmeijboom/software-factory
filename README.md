@@ -44,9 +44,9 @@ For NetBird, append `--review-host dev-01.brain.hive` to the `pi mcp add` comman
 
 Use `/plan-start <ticket>` to submit and stop. Open the link Pi returns and approve the plan or request changes. Use `/plan-resume <ticket>` in the **same Git worktree** after reviewing. Changes requested produce a new pending version; a current approval allows implementation. Start Pi with the same prompts in a new Herdr session if needed. The ticket workspace still needs its usual Kaneo and GitHub setup.
 
-The MCP server exposes only `submit_plan` and `get_plan_status`. Submissions are idempotent and revisions must name the current version. Old links remain readable but cannot record a decision.
+The MCP server exposes only `submit_plan` and `get_plan_status`. Submissions are idempotent and revisions must name the current version. Use Version history on a review page to open older versions. They remain readable but cannot record a decision.
 
-Plans are bound to a Git worktree, branch (or detached HEAD), and exact base commit. Existing plans created before Git tracking stay readable, but `/plan-resume` must submit a Git-based revision before implementation. The review UI displays short repository names and links GitHub remotes as `org/repo`.
+Plans are bound to a Git worktree, branch (or detached HEAD), and exact base commit. Existing plans created before Git tracking stay readable, but `/plan-resume` must submit a Git-based revision before implementation. The review UI displays short repository names and links GitHub remotes as `org/repo`. Checkouts under `github.com/org/repo` also show the GitHub icon, but aren’t linked if no remote is configured.
 
 ## Browse plans
 

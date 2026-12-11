@@ -119,11 +119,19 @@ pub fn layout(title: &str, content: Markup, diagrams: bool) -> Html<String> {
 }
 
 pub fn repository_link(repo: &crate::git::Repository) -> Markup {
+    let icon = html! {
+        @if repo.github_checkout {
+            span.repository-icon aria-hidden="true" { (PreEscaped(include_str!("assets/github.svg"))) }
+        }
+    };
     html! {
         @if let Some(url) = &repo.github_url {
             a.repository-link href=(url) {
-                span.repository-icon aria-hidden="true" { (PreEscaped(include_str!("assets/github.svg"))) }
-                (repo.name) span.visually-hidden { " on GitHub" }
+                (icon) (repo.name) span.visually-hidden { " on GitHub" }
+            }
+        } @else if repo.github_checkout {
+            span.repository-label title="GitHub checkout path; no remote configured" {
+                (icon) (repo.name)
             }
         } @else {
             span { (repo.name) }
@@ -136,9 +144,17 @@ async fn review(
     Path(id): Path<i64>,
     Extension(reviewer): Extension<Option<String>>,
 ) -> Result<Response, WebError> {
-    let version = db.run(move |conn| store::get(conn, id)).await?;
+    let (version, history) = db
+        .run(move |conn| {
+            let tx = conn.transaction()?;
+            let version = store::get(&tx, id)?;
+            let history = store::history(&tx, &version.ticket_id)?;
+            Ok((version, history))
+        })
+        .await?;
     let (plan, diagrams) = markdown::render(&version.plan);
-    let mut response = render_review(&version, plan, diagrams, reviewer.as_deref()).into_response();
+    let mut response =
+        render_review(&version, &history, plan, diagrams, reviewer.as_deref()).into_response();
     if diagrams {
         response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
             "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -149,6 +165,7 @@ async fn review(
 
 fn render_review(
     version: &Version,
+    history: &[store::VersionEntry],
     plan: Markup,
     diagrams: bool,
     reviewer: Option<&str>,
@@ -215,42 +232,49 @@ fn render_review(
                     header { h2 id="plan" { "Implementation plan" } }
                     div.plan-markdown { (plan) }
                 }
-                @if let Decision::ChangesRequested { feedback } = &version.decision {
-                    article.card.review-aside aria-labelledby="feedback" {
-                        header { h2 id="feedback" { "Reviewer feedback" } }
-                        div.plan-text { (feedback) }
-                    }
-                }
-                @if pending {
-                    article.card.review-aside aria-labelledby="decision" {
-                        header {
-                            h2 id="decision" { "Your decision" }
-                            @if git_commit.is_some() {
-                                p { "Approval applies only to this version." }
-                            } @else {
-                                p { "This plan predates Git tracking. Request a Git-based revision to approve it." }
+                @if history.len() > 1 || pending || matches!(version.decision, Decision::ChangesRequested { .. }) {
+                    div.review-aside.review-sidebar {
+                        @if let Decision::ChangesRequested { feedback } = &version.decision {
+                            article.card aria-labelledby="feedback" {
+                                header { h2 id="feedback" { "Reviewer feedback" } }
+                                div.plan-text { (feedback) }
                             }
                         }
-                        div {
-                            form.decision-actions method="post" action=(format!("{path}/approve")) {
-                                div.field {
-                                    label.label for="reviewer" { "Your Git name" }
-                                    input.input id="reviewer" name="reviewer" required maxlength="120" autocomplete="name" value=(reviewer.unwrap_or_default()) aria-describedby="reviewer-help";
-                                    p.review-meta id="reviewer-help" {
-                                        @if reviewer.is_some() { "From the server’s Git config. Edit if needed." }
-                                        @else { "Use the name from your Git config." }
+                        @if pending {
+                            article.card aria-labelledby="decision" {
+                                header {
+                                    h2 id="decision" { "Your decision" }
+                                    @if git_commit.is_some() {
+                                        p { "Approval applies only to this version." }
+                                    } @else {
+                                        p { "This plan predates Git tracking. Request a Git-based revision to approve it." }
                                     }
                                 }
-                                div.field {
-                                    label.label for="feedback" { "What should change?" }
-                                    textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" aria-describedby="feedback-help" {}
-                                    p.review-meta id="feedback-help" { "Required when requesting changes." }
-                                }
-                                div.review-buttons {
-                                    button.btn type="submit" disabled[git_commit.is_none()] { "Approve version " (version.number) }
-                                    button.btn type="submit" formaction=(format!("{path}/changes")) data-variant="outline" { "Request changes" }
+                                div {
+                                    form.decision-actions method="post" action=(format!("{path}/approve")) {
+                                        div.field {
+                                            label.label for="reviewer" { "Your Git name" }
+                                            input.input id="reviewer" name="reviewer" required maxlength="120" autocomplete="name" value=(reviewer.unwrap_or_default()) aria-describedby="reviewer-help";
+                                            p.review-meta id="reviewer-help" {
+                                                @if reviewer.is_some() { "From the server’s Git config. Edit if needed." }
+                                                @else { "Use the name from your Git config." }
+                                            }
+                                        }
+                                        div.field {
+                                            label.label for="feedback" { "What should change?" }
+                                            textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" aria-describedby="feedback-help" {}
+                                            p.review-meta id="feedback-help" { "Required when requesting changes." }
+                                        }
+                                        div.review-buttons {
+                                            button.btn type="submit" disabled[git_commit.is_none()] { "Approve version " (version.number) }
+                                            button.btn type="submit" formaction=(format!("{path}/changes")) data-variant="outline" { "Request changes" }
+                                        }
+                                    }
                                 }
                             }
+                        }
+                        @if history.len() > 1 {
+                            (version_history(version, history))
                         }
                     }
                 }
@@ -258,6 +282,37 @@ fn render_review(
         },
         diagrams,
     )
+}
+
+fn version_history(version: &Version, history: &[store::VersionEntry]) -> Markup {
+    html! {
+        nav.card aria-labelledby="version-history" {
+            header { h2 id="version-history" { "Version history" } }
+            div {
+                ol.version-list {
+                    @for entry in history {
+                        @let latest = entry.id == version.current_version;
+                        @let (_, label, variant) = if entry.state == "pending" && !latest {
+                            ("", "Superseded", "outline")
+                        } else {
+                            REVIEW_STATES.iter().find(|(state, _, _)| *state == entry.state).copied().unwrap_or(("", "Unknown", "outline"))
+                        };
+                        li {
+                            div {
+                                @if entry.id == version.version {
+                                    span aria-current="page" { "Version " (entry.number) }
+                                } @else {
+                                    a href=(format!("/reviews/{}", entry.id)) { "Version " (entry.number) }
+                                }
+                                @if latest { small.review-meta { "Latest" } }
+                            }
+                            span.badge data-variant=(variant) { (label) }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]

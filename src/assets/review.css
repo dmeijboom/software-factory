@@ -175,3 +175,29 @@ main.shell {
 }
 
 .decision-actions .textarea { min-height: 6rem; resize: vertical; }
+
+.repository-label {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+}
+
+.review-sidebar {
+  display: grid;
+  gap: 1.25rem;
+  min-width: 0;
+}
+
+.version-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .25rem .75rem;
+  padding-block: .5rem;
+}
+
+.version-list li + li { border-top: 1px solid var(--border); }
+.version-list small { margin-inline-start: .5rem; }
+.version-list a { text-decoration: underline; text-underline-offset: .15em; }
+.version-list [aria-current] { font-weight: 600; }

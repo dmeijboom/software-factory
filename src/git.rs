@@ -19,6 +19,7 @@ pub fn reviewer_name() -> Option<String> {
 pub struct Repository {
     pub name: String,
     pub github_url: Option<String>,
+    pub github_checkout: bool,
 }
 
 pub fn repository(value: &str) -> Repository {
@@ -65,7 +66,12 @@ pub fn repository(value: &str) -> Repository {
         let github_url = remote
             .filter(|(github, _)| *github && parent.is_none())
             .map(|_| format!("https://github.com/{name}"));
-        return Repository { name, github_url };
+        let github_checkout = github_url.is_some() || local && parent == Some("github.com");
+        return Repository {
+            name,
+            github_url,
+            github_checkout,
+        };
     }
     Repository {
         name: if repo.is_empty() || repo.contains([':', '@', '?', '#']) {
@@ -74,5 +80,6 @@ pub fn repository(value: &str) -> Repository {
             repo.to_owned()
         },
         github_url: None,
+        github_checkout: false,
     }
 }

@@ -307,6 +307,26 @@ pub fn get(conn: &Connection, id: i64) -> Result<Version> {
         .ok_or(Error::NotFound)
 }
 
+pub struct VersionEntry {
+    pub id: i64,
+    pub number: i64,
+    pub state: String,
+}
+
+pub fn history(conn: &Connection, ticket: &str) -> Result<Vec<VersionEntry>> {
+    let mut statement = conn.prepare(
+        "SELECT id, number, state FROM versions WHERE ticket_id = ?1 ORDER BY number DESC",
+    )?;
+    let rows = statement.query_map([ticket], |row| {
+        Ok(VersionEntry {
+            id: row.get(0)?,
+            number: row.get(1)?,
+            state: row.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn latest(conn: &Connection, ticket: &str) -> Result<Version> {
     conn.query_row(
         &format!("{SELECT} WHERE v.ticket_id = ?1 ORDER BY v.number DESC LIMIT 1"),

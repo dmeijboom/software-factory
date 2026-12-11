@@ -235,6 +235,22 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     let body = std::str::from_utf8(&body)?;
     assert!(!body.contains("Approve version 1"));
     assert!(body.contains("Open current version"));
+    let current_page = app
+        .clone()
+        .oneshot(req(
+            "GET",
+            &format!("/reviews/{}", second.version),
+            host,
+            None,
+            "",
+        )?)
+        .await?;
+    let body = to_bytes(current_page.into_body(), 262_144).await?;
+    let body = std::str::from_utf8(&body)?;
+    assert!(body.contains("Version history"));
+    assert!(body.contains(&format!("href=\"{root}\">Version 1</a>")));
+    assert!(body.contains("aria-current=\"page\">Version 2"));
+    assert!(!body.contains("Other ticket"));
     let approve_v2 = format!("/reviews/{}/approve", second.version);
     let response = app
         .oneshot(req(
@@ -348,5 +364,13 @@ fn repository_labels_and_github_links() {
         assert_eq!(repo.name, name, "{input}");
         let expected = github.then(|| format!("https://github.com/{name}"));
         assert_eq!(repo.github_url, expected, "{input}");
+        let should_show_icon = github || input.starts_with("/home/user/github.com/");
+        let markup = crate::web::repository_link(&repo).into_string();
+        assert_eq!(
+            markup.contains("repository-icon"),
+            should_show_icon,
+            "{input}"
+        );
+        assert_eq!(markup.contains("href="), github, "{input}");
     }
 }
