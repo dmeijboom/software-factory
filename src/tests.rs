@@ -622,3 +622,95 @@ async fn http_mcp_rejects_foreign_hosts_and_browser_origins() -> anyhow::Result<
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn revision_migration_preserves_existing_plans() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("plans.db");
+    let mut legacy = rusqlite::Connection::open(&path)?;
+    for migration in [
+        include_str!("schema.sql"),
+        include_str!("metadata.sql"),
+        include_str!("git.sql"),
+        include_str!("trace.sql"),
+        include_str!("run.sql"),
+        include_str!("mcp_client.sql"),
+    ] {
+        legacy.execute_batch(migration)?;
+    }
+    let plan = submit(&mut legacy, submission("first", None, "Initial plan"))?;
+    store::decide(&mut legacy, plan.version, Decision::Approved, "Reviewer")?;
+    drop(legacy);
+
+    Store::open(path.clone())?
+        .run(move |conn| {
+            let saved = store::get(conn, plan.version)?;
+            assert_eq!(saved.plan, plan.plan);
+            assert_eq!(saved.decision, Decision::Approved);
+            conn.execute(
+                "INSERT INTO changes (ticket_id) VALUES (?1)",
+                [&plan.ticket_id],
+            )?;
+            let change_id = conn.last_insert_rowid();
+            assert!(is_constraint_error(conn.execute(
+                "INSERT INTO changes (ticket_id) VALUES (?1)",
+                [&plan.ticket_id],
+            )));
+
+            let insert_revision = |number: i64, plan_version: i64, key: &str| {
+                conn.execute(
+                    "INSERT INTO revisions
+                     (change_id, number, plan_version_id, idempotency_key, target_branch,
+                      target_sha, base_sha, head_sha)
+                     VALUES (?1, ?2, ?3, ?4, 'main', ?5, ?5, ?6)",
+                    rusqlite::params![
+                        change_id,
+                        number,
+                        plan_version,
+                        key,
+                        plan.workspace.commit,
+                        "eccb6f3a681d0f9f09a90e9422d0b77c4122c028"
+                    ],
+                )
+            };
+            insert_revision(1, plan.version, "first")?;
+            assert!(is_constraint_error(insert_revision(
+                1,
+                plan.version,
+                "duplicate-number"
+            )));
+            assert!(is_constraint_error(insert_revision(
+                2,
+                plan.version,
+                "first"
+            )));
+            assert!(is_constraint_error(insert_revision(2, 0, "missing-plan")));
+            assert!(is_constraint_error(
+                conn.execute("UPDATE revisions SET state = 'approved'", [])
+            ));
+            conn.execute(
+                "UPDATE revisions SET state = 'changes_requested', feedback = 'Add a test',
+                 reviewed_by = 'Reviewer', decided_at = CURRENT_TIMESTAMP WHERE number = 1",
+                [],
+            )?;
+            insert_revision(2, plan.version, "second")?;
+            Ok(())
+        })
+        .await?;
+
+    Store::open(path)?
+        .run(|conn| {
+            let mut query = conn.prepare("SELECT state FROM revisions ORDER BY number")?;
+            let states = query
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(states, ["changes_requested", "pending"]);
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+fn is_constraint_error(result: rusqlite::Result<usize>) -> bool {
+    matches!(result, Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation))
+}

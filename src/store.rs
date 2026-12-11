@@ -162,6 +162,7 @@ impl Store {
             include_str!("trace.sql"),
             include_str!("run.sql"),
             include_str!("mcp_client.sql"),
+            include_str!("revisions.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
