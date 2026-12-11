@@ -202,32 +202,58 @@ main.shell {
 .version-list a { text-decoration: underline; text-underline-offset: .15em; }
 .version-list [aria-current] { font-weight: 600; }
 
-.attribution {
-  width: fit-content;
-  max-width: 100%;
-  margin-top: .5rem;
-  font-size: .875rem;
-}
-
-.attribution > summary {
-  cursor: pointer;
-  color: var(--muted-foreground);
-}
-
-.attribution dl {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: .5rem 1rem;
-  margin-top: .5rem;
-  padding: .75rem 1rem;
+.run-trace {
+  margin-bottom: 1.5rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--background);
+  background: var(--card);
   overflow-wrap: anywhere;
 }
 
-.attribution dt { font-weight: 500; }
-.attribution dd > span { display: block; }
+.run-facts {
+  display: grid;
+  gap: .75rem 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  align-items: start;
+  padding: .875rem 1rem;
+}
+
+.run-facts dt {
+  color: var(--muted-foreground);
+  font-size: .75rem;
+  font-weight: 500;
+}
+
+.run-harness dd { display: flex; align-items: center; gap: .625rem; }
+.run-version { margin-inline-start: .4rem; color: var(--muted-foreground); font-size: .875em; }
+.run-email { display: block; }
+
+.harness-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius);
+  background: var(--muted);
+}
+
+.harness-icon svg { width: 1.125rem; height: 1.125rem; }
+
+.run-context {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem 1rem;
+  border-top: 1px solid var(--border);
+  padding: .5rem 1rem;
+  font-size: .75rem;
+}
+
+.run-context > div { display: flex; flex-wrap: wrap; gap: 0 .375rem; }
+.run-context dt { color: var(--muted-foreground); }
+.directory-harness { display: inline-flex; align-items: center; gap: .25rem; vertical-align: middle; }
+.directory-harness .harness-icon { width: 1rem; height: 1rem; background: none; }
+.directory-harness svg { width: .875rem; height: .875rem; }
 
 .cancel-panel {
   border-top: 1px solid var(--border);

@@ -55,6 +55,8 @@ pub struct Agent {
     pub name: String,
     pub version: String,
     pub model: Option<String>,
+    pub session_id: Option<String>,
+    pub reasoning: Option<String>,
 }
 
 pub struct Attribution {
@@ -70,8 +72,12 @@ pub struct Submission {
     pub workspace: Workspace,
     #[serde(default)]
     pub kaneo: Kaneo,
-    /// Active agent model (provider/model), if the client knows it.
-    pub agent_model: Option<String>,
+    /// Model ID used to generate this plan, preferably as provider/model.
+    pub agent_model: String,
+    /// Harness session or run ID, never a path or transcript.
+    pub agent_session_id: Option<String>,
+    /// Effective reasoning level for this run, if the harness reports it.
+    pub agent_reasoning: Option<String>,
     /// The complete plan to review, including acceptance criteria and checks.
     pub plan: String,
     /// Latest version ID for a revision; omit for the first submission.
@@ -144,6 +150,7 @@ impl Store {
             include_str!("metadata.sql"),
             include_str!("git.sql"),
             include_str!("trace.sql"),
+            include_str!("run.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -210,13 +217,41 @@ pub fn submit(
             "Workspace commit must be a full Git HEAD hash.",
         ))?;
 
+    let trace_field = |value: &str| {
+        !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+    };
+    if !trace_field(&input.agent_model) {
+        return Err(Error::Invalid(
+            "Record the model used to generate the plan.",
+        ));
+    }
+    if [&input.agent_session_id, &input.agent_reasoning]
+        .into_iter()
+        .flatten()
+        .any(|value| !trace_field(value))
+    {
+        return Err(Error::Invalid(
+            "Session ID and reasoning must be nonempty and at most 256 bytes.",
+        ));
+    }
+    if input
+        .agent_session_id
+        .as_deref()
+        .is_some_and(|id| id.contains(['/', '\\']))
+    {
+        return Err(Error::Invalid("Provide a harness session ID, not a path."));
+    }
+    if !trace_field(&attribution.agent_name) || !trace_field(&attribution.agent_version) {
+        return Err(Error::Invalid(
+            "The MCP client must identify its harness and version.",
+        ));
+    }
     for value in [
         &input.kaneo.ticket_key,
         &input.kaneo.title,
         &input.kaneo.url,
         &input.kaneo.board_id,
         &input.kaneo.board_name,
-        &input.agent_model,
         &input.workspace.branch,
     ]
     .into_iter()
@@ -257,12 +292,11 @@ pub fn submit(
                 && previous == input.expected_version
                 && version.workspace == input.workspace
                 && version.kaneo == input.kaneo
-                && version
-                    .agent
-                    .as_ref()
-                    .and_then(|agent| agent.model.as_ref())
-                    == input.agent_model.as_ref()
-            {
+                && version.agent.as_ref().is_some_and(|agent| {
+                    agent.model.as_ref() == Some(&input.agent_model)
+                        && agent.session_id == input.agent_session_id
+                        && agent.reasoning == input.agent_reasoning
+                }) {
                 Ok(version)
             } else {
                 Err(Error::Conflict(
@@ -294,8 +328,8 @@ pub fn submit(
     let id = tx.query_row(
         "INSERT INTO versions (ticket_id, number, plan, idempotency_key, previous_version,
            ticket_key, ticket_title, ticket_url, board_id, board_name, git_commit, git_branch,
-           requester_name, requester_email, agent_name, agent_version, agent_model)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) RETURNING id",
+           requester_name, requester_email, agent_name, agent_version, agent_model, agent_session_id, agent_reasoning)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19) RETURNING id",
         params![
             input.ticket_id,
             number,
@@ -314,6 +348,8 @@ pub fn submit(
             attribution.agent_name,
             attribution.agent_version,
             input.agent_model,
+            input.agent_session_id,
+            input.agent_reasoning,
         ],
         |row| row.get(0),
     )?;
@@ -429,7 +465,7 @@ const SELECT: &str = "SELECT v.id, v.number,
     t.id, t.repo, t.root, v.git_commit, v.plan, v.state, v.feedback, v.submitted_at, v.decided_at,
     v.ticket_key, v.ticket_title, v.ticket_url, v.board_id, v.board_name, v.submitted_by, v.reviewed_by, v.git_branch,
     v.requester_name, v.requester_email, v.agent_name, v.agent_version, v.agent_model,
-    v.cancelled_at, v.cancelled_by, v.cancellation_reason
+    v.cancelled_at, v.cancelled_by, v.cancellation_reason, v.agent_session_id, v.agent_reasoning
     FROM versions v JOIN tickets t ON v.ticket_id = t.id";
 
 fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
@@ -484,6 +520,8 @@ fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
                 name,
                 version: row.get(23)?,
                 model: row.get(24)?,
+                session_id: row.get(28)?,
+                reasoning: row.get(29)?,
             }),
             None => None,
         },

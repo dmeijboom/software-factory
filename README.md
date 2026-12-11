@@ -50,7 +50,7 @@ Plans are bound to a Git worktree, branch (or detached HEAD), and exact base com
 
 ## Browse plans
 
-The home page lists the latest version per ticket. Search by ticket, repository, board, or contributor, and filter by repository, Kaneo board, and decision. Pi snapshots ticket and board metadata when it submits; existing plans without metadata remain readable. New versions record the MCP client’s name and version plus the model when known. The requester’s `user.name` and `user.email` come from Git config in the MCP process’s worktree, so run Pi within the submitting worktree and configure both values before submitting. Open **Attribution** to see those details for a version. They aren’t editable in the review UI. Older plans show only the names they recorded. Review and cancellation names are editable, prefilled from the web server’s Git config. The app does not verify identities; anyone with access to it can review or cancel plans.
+The home page lists the latest version per ticket. Search by ticket, repository, board, or contributor, and filter by repository, Kaneo board, and decision. Pi snapshots ticket and board metadata when it submits; existing plans without metadata remain readable. Each new version requires the model ID used for the plan. The run summary shows the MCP client’s name and version (with icons for Pi, Claude Code, and Codex CLI), the model, and the requester. Pi also submits its session ID and reasoning level when available. The model comes from the client’s selected model, not from inference about an upstream router. The requester’s `user.name` and `user.email` come from Git config in the MCP process’s worktree, so run Pi within the submitting worktree and configure both values before submitting. The run summary is read-only. Older plans show only what was recorded. Review and cancellation names are editable, prefilled from the web server’s Git config. The app does not verify identities; anyone with access to it can review or cancel plans.
 
 Plan bodies render Markdown and fenced `mermaid` diagrams. Raw HTML is displayed as text, external images are blocked, and an invalid diagram stays visible as source. Mermaid (12.4.1) is bundled locally and loaded only when a plan contains a diagram. See `src/assets/mermaid.LICENSE`.
 
@@ -64,3 +64,5 @@ nix develop -c cargo clippy --locked --all-targets -- -D warnings
 The review page bundles [Basecoat’s Vega stylesheet](https://basecoatui.com/installation/) (1.4.5) locally. No frontend build or runtime CDN is needed. See `src/assets/basecoat.LICENSE` and `src/assets/tailwind.LICENSE`.
 
 The GitHub mark is from [Primer Octicons](https://primer.style/foundations/icons/) (see `src/assets/octicons.LICENSE`).
+
+Harness artwork is from [Lobe Icons](https://github.com/lobehub/lobe-icons) (`src/assets/lobe-icons.LICENSE`).

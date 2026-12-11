@@ -25,7 +25,9 @@ fn submission(key: &str, previous: Option<i64>, plan: &str) -> Submission {
             board_id: Some("board-eng".into()),
             board_name: Some("Engineering".into()),
         },
-        agent_model: Some("test/model".into()),
+        agent_model: "test/model".into(),
+        agent_session_id: Some("test-session".into()),
+        agent_reasoning: Some("high".into()),
         plan: plan.into(),
         expected_version: previous,
         idempotency_key: key.into(),
@@ -54,6 +56,15 @@ async fn persistence_retries_and_stale_writes() -> anyhow::Result<()> {
     let db = Store::open(path.clone())?;
     let (first, second) = db
         .run(|conn| {
+            let mut missing_model = submission("missing-model", None, "Initial plan");
+            missing_model.agent_model = " ".into();
+            assert!(matches!(
+                submit(conn, missing_model),
+                Err(Error::Invalid(_))
+            ));
+            let mut session_path = submission("session-path", None, "Initial plan");
+            session_path.agent_session_id = Some("/home/user/session.jsonl".into());
+            assert!(matches!(submit(conn, session_path), Err(Error::Invalid(_))));
             let v1 = submit(conn, submission("first", None, "Initial plan"))?;
             store::decide(conn, v1.version, Decision::Approved, "First Reviewer")?;
             let mut revision = submission("second", Some(v1.version), "Revised plan");
@@ -174,9 +185,15 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(body.contains("Approve version 1"));
     assert!(body.contains("https://github.com/example/agents"));
     assert!(body.contains("value=\"Configured Git Name\""));
-    assert!(body.contains("<summary>Attribution</summary>"));
-    assert!(body.contains("<dt>Requester</dt><dd>Plan Requester<span class=\"review-meta\">requester@example.test</span>"));
-    assert!(body.contains("<dt>Agent</dt><dd>Pi 1.6.0"));
+    assert!(body.contains("aria-label=\"Run provenance\""));
+    assert!(body.contains("<dt>Requester</dt><dd><strong>Plan Requester</strong>"));
+    assert!(body.contains("requester@example.test"));
+    assert!(body.contains("<dt>Harness</dt>"));
+    assert!(body.contains("data-harness=\"pi\""));
+    assert!(body.contains("<span class=\"run-version\">1.6.0</span>"));
+    assert!(body.contains("<dt>Model</dt><dd><code>test/model</code></dd>"));
+    assert!(body.contains("<dt>Reasoning</dt><dd>high</dd>"));
+    assert!(body.contains("<dt>Session</dt><dd><code>test-session</code></dd>"));
     assert_eq!(body.matches("name=\"reviewer\"").count(), 1);
     let (decision_form, _) = body
         .split_once("</form>")
@@ -475,5 +492,21 @@ fn repository_labels_and_github_links() {
             "{input}"
         );
         assert_eq!(markup.contains("href="), github, "{input}");
+    }
+}
+
+#[test]
+fn recognizes_harnesses_without_using_the_model_provider() {
+    for (client, name, kind) in [
+        ("pi", "Pi", "pi"),
+        ("claude-code", "Claude Code", "claude-code"),
+        ("codex-mcp-client", "Codex CLI", "codex"),
+        ("Other Harness", "Other Harness", "generic"),
+    ] {
+        let harness = crate::harness::Harness::from_client(client);
+        assert_eq!(harness.name, name);
+        let icon = harness.icon().into_string();
+        assert!(icon.contains(&format!("data-harness=\"{kind}\"")));
+        assert!(icon.contains("<svg"));
     }
 }

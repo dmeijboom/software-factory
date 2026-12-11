@@ -219,8 +219,8 @@ fn render_review(
                     @if let Some(branch) = &version.workspace.branch { code { (branch) } }
                     @if let Some(commit) = git_commit { code title=(commit) { (commit.get(..8).unwrap_or(commit)) } }
                 }
-                (attribution(version))
             }
+            (run_trace(version))
             @if !current {
                 section.card.notice aria-label="Older version" {
                     header {
@@ -273,29 +273,44 @@ fn render_review(
     )
 }
 
-fn attribution(version: &Version) -> Markup {
+fn run_trace(version: &Version) -> Markup {
     html! {
-        @if version.requester.is_some() || version.agent.is_some() || version.submitted_by.is_some() || version.reviewed_by.is_some() {
-            details.attribution {
-                summary { "Attribution" }
-                dl {
-                    @if let Some(requester) = &version.requester {
-                        dt { "Requester" }
-                        dd { (requester.name) span.review-meta { (requester.email) } }
-                    } @else if let Some(submitter) = &version.submitted_by {
-                        dt { "Submitted by" }
-                        dd { (submitter) }
-                    }
+        @if version.agent.is_some() || version.requester.is_some() || version.submitted_by.is_some() || version.reviewed_by.is_some() {
+            section.run-trace aria-label="Run provenance" {
+                dl.run-facts {
                     @if let Some(agent) = &version.agent {
-                        dt { "Agent" }
-                        dd {
-                            (agent.name) " " (agent.version)
-                            @if let Some(model) = &agent.model { span.review-meta { (model) } }
+                        @let harness = crate::harness::Harness::from_client(&agent.name);
+                        div.run-harness {
+                            dt { "Harness" }
+                            dd {
+                                (harness.icon())
+                                span { strong { (harness.name) } span.run-version { (agent.version) } }
+                            }
+                        }
+                        @if let Some(model) = &agent.model {
+                            div {
+                                dt { "Model" }
+                                dd { code { (model) } }
+                            }
                         }
                     }
+                    @if let Some(requester) = &version.requester {
+                        div {
+                            dt { "Requester" }
+                            dd { strong { (requester.name) } span.review-meta.run-email { (requester.email) } }
+                        }
+                    } @else if let Some(submitter) = &version.submitted_by {
+                        div { dt { "Submitted by" } dd { (submitter) } }
+                    }
                     @if let Some(reviewer) = &version.reviewed_by {
-                        dt { "Reviewer" }
-                        dd { (reviewer) }
+                        div { dt { "Reviewer" } dd { (reviewer) } }
+                    }
+                }
+                @if let Some(agent) = &version.agent {
+                    dl.run-context {
+                        div { dt { "Submitted" } dd { time datetime=(format!("{}Z", version.submitted_at.replace(' ', "T"))) { (version.submitted_at) " UTC" } } }
+                        @if let Some(reasoning) = &agent.reasoning { div { dt { "Reasoning" } dd { (reasoning) } } }
+                        @if let Some(session) = &agent.session_id { div { dt { "Session" } dd { code { (session) } } } }
                     }
                 }
             }

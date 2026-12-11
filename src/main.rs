@@ -1,5 +1,6 @@
 mod directory;
 mod git;
+mod harness;
 mod markdown;
 mod mcp;
 mod store;
