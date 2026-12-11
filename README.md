@@ -1,6 +1,6 @@
 # Local plan review
 
-Pi drafts a plan for a Kaneo ticket, a human reviews that exact version in a browser, and Pi resumes manually in the same JJ workspace. `agents` serves the review UI with Axum and Basecoat, and exposes two MCP tools over stdio. Both processes use the same SQLite file.
+Pi drafts a plan for a Kaneo ticket, a human reviews that exact version in a browser, and Pi resumes manually in the same Git worktree. `agents` serves the review UI with Axum and Basecoat, and exposes two MCP tools over stdio. Both processes use the same SQLite file.
 
 ## Start the review server
 
@@ -31,7 +31,7 @@ Use the same `--review-host` (`AGENTS_REVIEW_HOST`), `--port` (`AGENTS_PORT`), a
 
 ## Connect Pi in a ticket workspace
 
-Build the binary once with `nix build`. From the target JJ workspace, register it in that project's trusted Pi config:
+Build the binary once with `nix build`. From the target Git worktree, register it in that project's trusted Pi config:
 
 ```sh
 app=/absolute/path/to/agents
@@ -42,13 +42,15 @@ pi --prompt-template "$app/pi/prompts"
 
 For NetBird, append `--review-host dev-01.brain.hive` to the `pi mcp add` command above (after `mcp`). Reload Pi after changing the MCP config.
 
-Use `/plan-start <ticket>` to submit and stop. Open the link Pi returns and approve the plan or request changes. Use `/plan-resume <ticket>` in the **same JJ workspace** after reviewing. Changes requested produce a new pending version; a current approval allows implementation. Start Pi with the same prompts in a new Herdr session if needed. The ticket workspace still needs its usual Kaneo and GitHub setup.
+Use `/plan-start <ticket>` to submit and stop. Open the link Pi returns and approve the plan or request changes. Use `/plan-resume <ticket>` in the **same Git worktree** after reviewing. Changes requested produce a new pending version; a current approval allows implementation. Start Pi with the same prompts in a new Herdr session if needed. The ticket workspace still needs its usual Kaneo and GitHub setup.
 
 The MCP server exposes only `submit_plan` and `get_plan_status`. Submissions are idempotent and revisions must name the current version. Old links remain readable but cannot record a decision.
 
+Plans are bound to a Git worktree, branch (or detached HEAD), and exact base commit. Existing plans created before Git tracking stay readable, but `/plan-resume` must submit a Git-based revision before implementation. The review UI displays short repository names and links GitHub remotes as `org/repo`.
+
 ## Browse plans
 
-The home page lists the latest version per ticket. Search by ticket, repository, board, or contributor, and filter by repository, Kaneo board, and decision. Pi snapshots ticket and board metadata when it submits; existing plans without metadata remain readable. Submitter names come from Git config. Reviewers type their Git name in the form. Neither name is verified; this is still a local directory, not an authenticated team deployment.
+The home page lists the latest version per ticket. Search by ticket, repository, board, or contributor, and filter by repository, Kaneo board, and decision. Pi snapshots ticket and board metadata when it submits; existing plans without metadata remain readable. Submitter names come from Git config. The review form prefills the web server’s `git config --get user.name` when available. Change it if you’re reviewing from another machine or as a different person. Neither name is verified; this is still a local directory, not an authenticated team deployment.
 
 Plan bodies render Markdown and fenced `mermaid` diagrams. Raw HTML is displayed as text, external images are blocked, and an invalid diagram stays visible as source. Mermaid (12.4.1) is bundled locally and loaded only when a plan contains a diagram. See `src/assets/mermaid.LICENSE`.
 
@@ -60,3 +62,5 @@ nix develop -c cargo clippy --locked --all-targets -- -D warnings
 ```
 
 The review page bundles [Basecoat’s Vega stylesheet](https://basecoatui.com/installation/) (1.4.5) locally. No frontend build or runtime CDN is needed. See `src/assets/basecoat.LICENSE` and `src/assets/tailwind.LICENSE`.
+
+The GitHub mark is from [Primer Octicons](https://primer.style/foundations/icons/) (see `src/assets/octicons.LICENSE`).

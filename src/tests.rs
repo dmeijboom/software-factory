@@ -13,9 +13,10 @@ fn submission(key: &str, previous: Option<i64>, plan: &str) -> Submission {
     Submission {
         ticket_id: "ticket-1".into(),
         workspace: Workspace {
-            repo: "example/agents".into(),
+            repo: "git@github.com:example/agents.git".into(),
             root: "/work/agents".into(),
-            change_id: "sytxtxlzylxmwyvrvqywwmzszslyosrq".into(),
+            commit: Some("56f741d36a97bb614ac483a171df5202b3cfa3ec".into()),
+            branch: Some("work/plan-review".into()),
         },
         kaneo: Kaneo {
             ticket_key: Some("ENG-42".into()),
@@ -40,7 +41,16 @@ async fn persistence_retries_and_stale_writes() -> anyhow::Result<()> {
         .run(|conn| {
             let v1 = store::submit(conn, submission("first", None, "Initial plan"))?;
             store::decide(conn, v1.version, Decision::Approved, "First Reviewer")?;
-            let v2 = store::submit(conn, submission("second", Some(v1.version), "Revised plan"))?;
+            let mut revision = submission("second", Some(v1.version), "Revised plan");
+            revision.workspace.commit = Some("eccb6f3a681d0f9f09a90e9422d0b77c4122c028".into());
+            let v2 = store::submit(conn, revision)?;
+            assert_ne!(v1.workspace.commit, v2.workspace.commit);
+            let mut wrong_base = submission("second", Some(v1.version), "Revised plan");
+            wrong_base.workspace.branch = Some("different-branch".into());
+            assert!(matches!(
+                store::submit(conn, wrong_base),
+                Err(Error::Conflict(_))
+            ));
             assert_eq!(v2.decision, Decision::Pending);
             assert_eq!(v2.number, 2);
 
@@ -88,7 +98,11 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Store::open(dir.path().join("plans.db"))?;
     let host = "dev-01.brain.hive:8401";
-    let app = web::router(db.clone(), vec![host.into()]);
+    let app = web::router(
+        db.clone(),
+        vec![host.into()],
+        Some("Configured Git Name".into()),
+    );
     let first = db
         .run(|conn| store::submit(conn, submission("first", None, "<script>test</script>")))
         .await?;
@@ -146,6 +160,12 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     let body = std::str::from_utf8(&body)?;
     assert!(body.contains("&lt;script&gt;test&lt;/script&gt;"));
     assert!(body.contains("Approve version 1"));
+    assert!(body.contains("https://github.com/example/agents"));
+    assert!(body.contains("value=\"Configured Git Name\""));
+    assert!(body.contains("work/plan-review"));
+    assert!(body.contains("56f741d3"));
+    assert!(!body.contains("/work/agents"));
+    assert!(!body.contains("git@github.com:"));
 
     let approve = format!("{root}/approve");
     let changes = format!("{root}/changes");
@@ -255,6 +275,14 @@ async fn migrates_existing_plan_database() -> anyhow::Result<()> {
             assert_eq!(version.decision, Decision::Approved);
             assert_eq!(version.kaneo, Kaneo::default());
             assert!(version.reviewed_by.is_none());
+            assert!(version.workspace.commit.is_none());
+            let mut revision = submission("git-revision", Some(version.version), "Git plan");
+            revision.ticket_id = "legacy".into();
+            revision.workspace.repo = "example/legacy".into();
+            revision.workspace.root = "/legacy".into();
+            let updated = store::submit(conn, revision)?;
+            assert!(updated.workspace.commit.is_some());
+            assert_eq!(updated.decision, Decision::Pending);
             assert_eq!(store::directory(conn)?.len(), 1);
             Ok(())
         })
@@ -283,4 +311,42 @@ fn renders_markdown_and_detects_diagrams_without_enabling_raw_html() {
     }
     assert!(!page.contains("<script>"));
     assert!(!crate::markdown::render("Plain text").1);
+}
+
+#[test]
+fn repository_labels_and_github_links() {
+    for (input, name, github) in [
+        (
+            "https://github.com/owner/example.git",
+            "owner/example",
+            true,
+        ),
+        ("git@github.com:owner/example.git", "owner/example", true),
+        (
+            "ssh://git@github.com/owner/example.git/",
+            "owner/example",
+            true,
+        ),
+        (
+            "https://github.com.evil.test/owner/example.git",
+            "owner/example",
+            false,
+        ),
+        (
+            "https://github.com@evil.test/owner/example.git",
+            "owner/example",
+            false,
+        ),
+        (
+            "/home/user/github.com/owner/example",
+            "owner/example",
+            false,
+        ),
+        ("/home/user/work/example", "example", false),
+    ] {
+        let repo = crate::git::repository(input);
+        assert_eq!(repo.name, name, "{input}");
+        let expected = github.then(|| format!("https://github.com/{name}"));
+        assert_eq!(repo.github_url, expected, "{input}");
+    }
 }

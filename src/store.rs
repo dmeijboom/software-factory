@@ -24,10 +24,12 @@ type Result<T> = std::result::Result<T, Error>;
 pub struct Workspace {
     /// Stable repo identity, normally the origin URL (without credentials).
     pub repo: String,
-    /// Canonical absolute path of the JJ workspace root.
+    /// Canonical absolute path of the Git worktree root.
     pub root: String,
-    /// Full JJ change ID, not the commit ID or a shortened prefix.
-    pub change_id: String,
+    /// Full Git HEAD hash. Required for submission; null only on older versions.
+    pub commit: Option<String>,
+    /// Git branch name. Null when HEAD is detached.
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -112,8 +114,10 @@ impl Store {
             0 => {
                 tx.execute_batch(include_str!("schema.sql"))?;
                 tx.execute_batch(include_str!("metadata.sql"))?;
+                tx.execute_batch(include_str!("git.sql"))?;
             }
-            1 => {}
+            1 => tx.execute_batch(include_str!("git.sql"))?,
+            2 => {}
             version => anyhow::bail!("Unsupported plan database version {version}"),
         }
         tx.commit()?;
@@ -141,7 +145,6 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
         &input.ticket_id,
         &input.workspace.repo,
         &input.workspace.root,
-        &input.workspace.change_id,
         &input.idempotency_key,
     ] {
         if value.trim().is_empty() || value.len() > 4096 {
@@ -154,8 +157,20 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
         return Err(Error::Invalid("Plan must be between 1 and 65,536 bytes."));
     }
     if !std::path::Path::new(&input.workspace.root).is_absolute() {
-        return Err(Error::Invalid("Workspace root must be an absolute path."));
+        return Err(Error::Invalid(
+            "Git worktree root must be an absolute path.",
+        ));
     }
+    let commit = input
+        .workspace
+        .commit
+        .as_deref()
+        .filter(|commit| {
+            matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .ok_or(Error::Invalid(
+            "Workspace commit must be a full Git HEAD hash.",
+        ))?;
 
     for value in [
         &input.kaneo.ticket_key,
@@ -164,6 +179,7 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
         &input.kaneo.board_id,
         &input.kaneo.board_name,
         &input.submitted_by,
+        &input.workspace.branch,
     ]
     .into_iter()
     .flatten()
@@ -185,9 +201,11 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
         Err(error) => return Err(error),
     };
     if let Some(current) = &current {
-        if current.workspace != input.workspace {
+        if current.workspace.repo != input.workspace.repo
+            || current.workspace.root != input.workspace.root
+        {
             return Err(Error::Conflict(
-                "Ticket is bound to another repo or JJ workspace.",
+                "Ticket is bound to another repository or Git worktree.",
             ));
         }
         let existing = tx.query_row(
@@ -199,6 +217,7 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
             let version = get(&tx, id)?;
             return if version.plan == input.plan
                 && previous == input.expected_version
+                && version.workspace == input.workspace
                 && version.kaneo == input.kaneo
                 && version.submitted_by == input.submitted_by
             {
@@ -217,20 +236,15 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
     }
     if current.is_none() {
         tx.execute(
-            "INSERT INTO tickets (id, repo, root, change_id) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                input.ticket_id,
-                input.workspace.repo,
-                input.workspace.root,
-                input.workspace.change_id
-            ],
+            "INSERT INTO tickets (id, repo, root) VALUES (?1, ?2, ?3)",
+            params![input.ticket_id, input.workspace.repo, input.workspace.root],
         )?;
     }
     let number = current.map_or(1, |plan| plan.number + 1);
     let id = tx.query_row(
         "INSERT INTO versions (ticket_id, number, plan, idempotency_key, previous_version,
-           ticket_key, ticket_title, ticket_url, board_id, board_name, submitted_by)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING id",
+           ticket_key, ticket_title, ticket_url, board_id, board_name, submitted_by, git_commit, git_branch)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) RETURNING id",
         params![
             input.ticket_id,
             number,
@@ -243,6 +257,8 @@ pub fn submit(conn: &mut Connection, input: Submission) -> Result<Version> {
             input.kaneo.board_id,
             input.kaneo.board_name,
             input.submitted_by,
+            commit,
+            input.workspace.branch,
         ],
         |row| row.get(0),
     )?;
@@ -269,6 +285,11 @@ pub fn decide(conn: &mut Connection, id: i64, decision: Decision, reviewer: &str
     if version.current_version != id || version.decision != Decision::Pending {
         return Err(Error::Conflict(
             "This version is no longer current and pending.",
+        ));
+    }
+    if state == "approved" && version.workspace.commit.is_none() {
+        return Err(Error::Conflict(
+            "Submit a Git-based revision before approving this plan.",
         ));
     }
     tx.execute(
@@ -298,8 +319,8 @@ pub fn latest(conn: &Connection, ticket: &str) -> Result<Version> {
 
 const SELECT: &str = "SELECT v.id, v.number,
     (SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1),
-    t.id, t.repo, t.root, t.change_id, v.plan, v.state, v.feedback, v.submitted_at, v.decided_at,
-    v.ticket_key, v.ticket_title, v.ticket_url, v.board_id, v.board_name, v.submitted_by, v.reviewed_by
+    t.id, t.repo, t.root, v.git_commit, v.plan, v.state, v.feedback, v.submitted_at, v.decided_at,
+    v.ticket_key, v.ticket_title, v.ticket_url, v.board_id, v.board_name, v.submitted_by, v.reviewed_by, v.git_branch
     FROM versions v JOIN tickets t ON v.ticket_id = t.id";
 
 fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
@@ -320,7 +341,8 @@ fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
         workspace: Workspace {
             repo: row.get(4)?,
             root: row.get(5)?,
-            change_id: row.get(6)?,
+            commit: row.get(6)?,
+            branch: row.get(19)?,
         },
         kaneo: Kaneo {
             ticket_key: row.get(12)?,

@@ -1,4 +1,5 @@
 mod directory;
+mod git;
 mod markdown;
 mod mcp;
 mod store;
@@ -11,7 +12,7 @@ use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 
 #[derive(Parser)]
-#[command(about = "Local plan review for Pi and JJ workspaces")]
+#[command(about = "Local plan review for Pi and Git worktrees")]
 struct Args {
     #[arg(
         long,
@@ -83,7 +84,11 @@ async fn main() -> anyhow::Result<()> {
                 "Plan review listening on {}:{}; review URL: {base_url}",
                 args.bind, args.port
             );
-            axum::serve(listener, web::router(store, allowed_hosts)).await?;
+            axum::serve(
+                listener,
+                web::router(store, allowed_hosts, git::reviewer_name()),
+            )
+            .await?;
         }
         Command::Mcp => mcp::serve(store, base_url).await?,
     }

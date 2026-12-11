@@ -1,5 +1,5 @@
 {
-  description = "Local plan review for Pi and JJ workspaces";
+  description = "Local plan review for Pi and Git worktrees";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -50,8 +50,11 @@
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
-            nativeBuildInputs = [ pkgs.pkg-config ];
+            nativeBuildInputs = [ pkgs.pkg-config pkgs.makeBinaryWrapper ];
             buildInputs = [ pkgs.sqlite ];
+            postFixup = ''
+              wrapProgram "$out/bin/agents" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
+            '';
             meta.mainProgram = manifest.package.name;
           };
         }

@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::{
     store::{self, REVIEW_STATES, Store},
-    web::{WebError, layout},
+    web::{WebError, layout, repository_link},
 };
 
 #[derive(Default, Deserialize)]
@@ -25,11 +25,19 @@ pub async fn home(
     State(db): State<Store>,
     Query(filters): Query<Filters>,
 ) -> Result<Html<String>, WebError> {
-    let mut plans = db.run(|conn| store::directory(conn)).await?;
+    let mut plans: Vec<_> = db
+        .run(|conn| store::directory(conn))
+        .await?
+        .into_iter()
+        .map(|plan| {
+            let repo = crate::git::repository(&plan.repo);
+            (plan, repo)
+        })
+        .collect();
     let mut boards = BTreeMap::new();
     let mut repos = BTreeSet::new();
-    for plan in &plans {
-        repos.insert(plan.repo.clone());
+    for (plan, repo) in &plans {
+        repos.insert(repo.name.clone());
         if let Some(id) = &plan.board_id {
             boards
                 .entry(id.clone())
@@ -38,8 +46,8 @@ pub async fn home(
     }
     let query = filters.q.trim().to_lowercase();
     let has_plans = !plans.is_empty();
-    plans.retain(|plan| {
-        (filters.repo.is_empty() || plan.repo == filters.repo)
+    plans.retain(|(plan, repo)| {
+        (filters.repo.is_empty() || repo.name == filters.repo)
             && (filters.board.is_empty() || plan.board_id.as_deref() == Some(&filters.board))
             && (filters.state.is_empty() || plan.state == filters.state)
             && (query.is_empty()
@@ -47,7 +55,7 @@ pub async fn home(
                     Some(plan.ticket_id.as_str()),
                     plan.ticket_key.as_deref(),
                     plan.title.as_deref(),
-                    Some(plan.repo.as_str()),
+                    Some(repo.name.as_str()),
                     plan.board_name.as_deref(),
                     plan.submitted_by.as_deref(),
                     plan.reviewed_by.as_deref(),
@@ -113,14 +121,18 @@ pub async fn home(
                 }
             } @else {
                 ul.directory-list {
-                    @for plan in plans {
+                    @for (plan, repo) in plans {
                         @let key = plan.ticket_key.as_deref().unwrap_or(&plan.ticket_id);
                         @let title = plan.title.as_deref().unwrap_or(key);
                         @let (_, state, variant) = REVIEW_STATES.iter().find(|(value, _, _)| *value == plan.state).copied().unwrap_or(("", "Unknown", "outline"));
                         li.card data-size="sm" {
                             header {
                                 h2 { a href=(format!("/reviews/{}", plan.version)) { (title) } }
-                                p { (key) " · " (plan.repo) @if let Some(board) = plan.board_name.as_ref().or(plan.board_id.as_ref()) { " · " (board) } }
+                                div.review-meta.review-context {
+                                    span { (key) }
+                                    (repository_link(&repo))
+                                    @if let Some(board) = plan.board_name.as_ref().or(plan.board_id.as_ref()) { span { (board) } }
+                                }
                                 div.card-action {
                                     span.badge data-variant=(variant) { (state) }
                                 }

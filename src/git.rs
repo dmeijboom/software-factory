@@ -1,0 +1,78 @@
+use std::process::Command;
+
+pub fn reviewer_name() -> Option<String> {
+    let output = Command::new("git")
+        .args(["config", "--get", "user.name"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let name = String::from_utf8(output.stdout).ok()?;
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+pub struct Repository {
+    pub name: String,
+    pub github_url: Option<String>,
+}
+
+pub fn repository(value: &str) -> Repository {
+    let local = value.starts_with(['/', '.']) || value.starts_with("file://");
+    let remote = if local {
+        None
+    } else if let Some((scheme, rest)) = value.split_once("://") {
+        rest.split_once('/').map(|(authority, path)| {
+            let host = authority
+                .rsplit('@')
+                .next()
+                .unwrap_or_default()
+                .split(':')
+                .next()
+                .unwrap_or_default();
+            (
+                matches!(scheme, "http" | "https" | "ssh" | "git")
+                    && host.eq_ignore_ascii_case("github.com"),
+                path,
+            )
+        })
+    } else {
+        value.split_once(':').map(|(authority, path)| {
+            let host = authority.rsplit('@').next().unwrap_or_default();
+            (host.eq_ignore_ascii_case("github.com"), path)
+        })
+    };
+    let path = remote.map_or(value, |(_, path)| path);
+    let path = path.trim_end_matches('/').trim_end_matches(".git");
+    let mut parts = path.rsplit('/');
+    let repo = parts.next().unwrap_or_default();
+    let org = parts.next().unwrap_or_default();
+    let parent = parts.next();
+    let is_slug = |s: &str| {
+        !matches!(s, "" | "." | "..")
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    if is_slug(org)
+        && is_slug(repo)
+        && (remote.is_some() || !local && parent.is_none() || local && parent == Some("github.com"))
+    {
+        let name = format!("{org}/{repo}");
+        let github_url = remote
+            .filter(|(github, _)| *github && parent.is_none())
+            .map(|_| format!("https://github.com/{name}"));
+        return Repository { name, github_url };
+    }
+    Repository {
+        name: if repo.is_empty() || repo.contains([':', '@', '?', '#']) {
+            "Local repository".to_owned()
+        } else {
+            repo.to_owned()
+        },
+        github_url: None,
+    }
+}

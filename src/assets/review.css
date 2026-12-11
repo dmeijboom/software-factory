@@ -134,3 +134,44 @@ main.shell {
 @media (min-width: 52rem) {
   .directory-filters { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)) auto; }
 }
+
+.review-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem .75rem;
+}
+
+.review-context > :not(:first-child) {
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: .75rem;
+}
+
+.repository-link {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  color: var(--foreground);
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+
+.repository-icon { flex: none; }
+.repository-icon svg { fill: currentColor; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.decision-actions .input,
+.decision-actions .textarea {
+  width: 100%;
+  padding: .5rem .75rem;
+}
+
+.decision-actions .textarea { min-height: 6rem; resize: vertical; }

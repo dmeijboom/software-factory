@@ -36,7 +36,7 @@ struct PlanStatus {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Submit plans for human review and read decisions. Do not implement without checking the current approved version and its JJ workspace.")
+            .with_instructions("Submit plans for human review and read decisions. Do not implement without checking the current approved version and its Git worktree.")
     }
 }
 
@@ -58,7 +58,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Fetch the current plan version for a Kaneo ticket, with its saved contents, JJ workspace, and reviewer decision or feedback."
+        description = "Fetch the current plan version for a Kaneo ticket, with its saved contents, Git worktree, and reviewer decision or feedback."
     )]
     async fn get_plan_status(
         &self,

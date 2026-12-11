@@ -1,12 +1,12 @@
 use axum::{
     Form, Router,
-    extract::{Path, Request, State},
+    extract::{Extension, Path, Request, State},
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Markup, PreEscaped, html};
 use serde::Deserialize;
 
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
     store::{self, Decision, Error, REVIEW_STATES, Store, Version},
 };
 
-pub fn router(store: Store, allowed_hosts: Vec<String>) -> Router {
+pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>) -> Router {
     Router::new()
         .route("/", get(crate::directory::home))
         .route(
@@ -40,6 +40,7 @@ pub fn router(store: Store, allowed_hosts: Vec<String>) -> Router {
             allowed_hosts,
             review_browser,
         ))
+        .layer(Extension(reviewer))
         .with_state(store)
 }
 
@@ -117,10 +118,27 @@ pub fn layout(title: &str, content: Markup, diagrams: bool) -> Html<String> {
     )
 }
 
-async fn review(State(db): State<Store>, Path(id): Path<i64>) -> Result<Response, WebError> {
+pub fn repository_link(repo: &crate::git::Repository) -> Markup {
+    html! {
+        @if let Some(url) = &repo.github_url {
+            a.repository-link href=(url) {
+                span.repository-icon aria-hidden="true" { (PreEscaped(include_str!("assets/github.svg"))) }
+                (repo.name) span.visually-hidden { " on GitHub" }
+            }
+        } @else {
+            span { (repo.name) }
+        }
+    }
+}
+
+async fn review(
+    State(db): State<Store>,
+    Path(id): Path<i64>,
+    Extension(reviewer): Extension<Option<String>>,
+) -> Result<Response, WebError> {
     let version = db.run(move |conn| store::get(conn, id)).await?;
     let (plan, diagrams) = markdown::render(&version.plan);
-    let mut response = render_review(&version, plan, diagrams).into_response();
+    let mut response = render_review(&version, plan, diagrams, reviewer.as_deref()).into_response();
     if diagrams {
         response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
             "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -129,7 +147,12 @@ async fn review(State(db): State<Store>, Path(id): Path<i64>) -> Result<Response
     Ok(response)
 }
 
-fn render_review(version: &Version, plan: Markup, diagrams: bool) -> Html<String> {
+fn render_review(
+    version: &Version,
+    plan: Markup,
+    diagrams: bool,
+    reviewer: Option<&str>,
+) -> Html<String> {
     let current = version.version == version.current_version;
     let pending = current && version.decision == Decision::Pending;
     let (_, status, variant) = match version.decision {
@@ -143,7 +166,14 @@ fn render_review(version: &Version, plan: Markup, diagrams: bool) -> Html<String
         .ticket_key
         .as_deref()
         .unwrap_or(&version.ticket_id);
-    let title = version.kaneo.title.as_deref().unwrap_or(key);
+    let title = version
+        .kaneo
+        .title
+        .as_deref()
+        .or_else(|| version.plan.lines().next()?.trim().strip_prefix("# "))
+        .unwrap_or(key);
+    let repo = crate::git::repository(&version.workspace.repo);
+    let git_commit = version.workspace.commit.as_deref();
     let path = format!("/reviews/{}", version.version);
     layout(
         title,
@@ -154,15 +184,16 @@ fn render_review(version: &Version, plan: Markup, diagrams: bool) -> Html<String
                     span.badge data-variant=(variant) { (status) }
                     span.badge data-variant="outline" { "Version " (version.number) }
                 }
-                p.review-meta {
+                div.review-meta.review-context {
                     @if let Some(url) = version.kaneo.url.as_deref().filter(|url| store::http_url(url)) {
-                        a href=(url) { (key) } " · "
+                        a href=(url) { (key) }
                     } @else if key != title {
-                        (key) " · "
+                        span { (key) }
                     }
-                    (version.workspace.repo)
-                    @if let Some(board) = version.kaneo.board_name.as_ref().or(version.kaneo.board_id.as_ref()) { " · " (board) }
-                    " · JJ " code { (version.workspace.change_id) }
+                    (repository_link(&repo))
+                    @if let Some(board) = version.kaneo.board_name.as_ref().or(version.kaneo.board_id.as_ref()) { span { (board) } }
+                    @if let Some(branch) = &version.workspace.branch { code { (branch) } }
+                    @if let Some(commit) = git_commit { code title=(commit) { (commit.get(..8).unwrap_or(commit)) } }
                 }
                 p.review-meta {
                     "Submitted by " (version.submitted_by.as_deref().unwrap_or("unknown"))
@@ -194,21 +225,31 @@ fn render_review(version: &Version, plan: Markup, diagrams: bool) -> Html<String
                     article.card.review-aside aria-labelledby="decision" {
                         header {
                             h2 id="decision" { "Your decision" }
-                            p { "Approval applies only to this version." }
+                            @if git_commit.is_some() {
+                                p { "Approval applies only to this version." }
+                            } @else {
+                                p { "This plan predates Git tracking. Request a Git-based revision to approve it." }
+                            }
                         }
-                        form.decision-actions method="post" action=(format!("{path}/approve")) {
-                            div {
-                                label.label for="reviewer" { "Your Git name" }
-                                input.input id="reviewer" name="reviewer" required maxlength="120" autocomplete="name";
-                            }
-                            div {
-                                label.label for="feedback" { "What should change?" }
-                                textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" aria-describedby="feedback-help" {}
-                                p.review-meta id="feedback-help" { "Required when requesting changes." }
-                            }
-                            div.review-buttons {
-                                button.btn type="submit" { "Approve version " (version.number) }
-                                button.btn type="submit" formaction=(format!("{path}/changes")) data-variant="outline" { "Request changes" }
+                        div {
+                            form.decision-actions method="post" action=(format!("{path}/approve")) {
+                                div.field {
+                                    label.label for="reviewer" { "Your Git name" }
+                                    input.input id="reviewer" name="reviewer" required maxlength="120" autocomplete="name" value=(reviewer.unwrap_or_default()) aria-describedby="reviewer-help";
+                                    p.review-meta id="reviewer-help" {
+                                        @if reviewer.is_some() { "From the server’s Git config. Edit if needed." }
+                                        @else { "Use the name from your Git config." }
+                                    }
+                                }
+                                div.field {
+                                    label.label for="feedback" { "What should change?" }
+                                    textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" aria-describedby="feedback-help" {}
+                                    p.review-meta id="feedback-help" { "Required when requesting changes." }
+                                }
+                                div.review-buttons {
+                                    button.btn type="submit" disabled[git_commit.is_none()] { "Approve version " (version.number) }
+                                    button.btn type="submit" formaction=(format!("{path}/changes")) data-variant="outline" { "Request changes" }
+                                }
                             }
                         }
                     }
