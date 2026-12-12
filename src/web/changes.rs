@@ -247,17 +247,12 @@ fn render(
                         }
                     }
                     @if tab == Tab::Changes {
-                        section.card aria-labelledby="git-diff" {
-                            header { h2 id="git-diff" { "Git diff" } }
-                            div {
-                                @if let Some(patch) = &patch {
-                                    div.diff-body { (patch.render()) }
-                                } @else if let Err(message) = diff {
-                                    p role="status" { (message) }
-                                } @else {
-                                    p { "No changes between the recorded base and head." }
-                                }
-                            }
+                        @if let Some(patch) = &patch {
+                            div.diff-body { (patch.render()) }
+                        } @else if let Err(message) = diff {
+                            p.review-meta role="status" { (message) }
+                        } @else {
+                            p.review-meta { "No changes between the recorded base and head." }
                         }
                     } @else {
                         (check_results(&revision.checks))

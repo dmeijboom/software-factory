@@ -767,7 +767,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         ("/revisions/2?tab=checks".into(), "&lt;check&gt;", "<check>"),
         (
             "/revisions/2?tab=changes".into(),
-            "Git diff",
+            "The revision does not have valid Git snapshot IDs.",
             "Submitted checks",
         ),
     ] {

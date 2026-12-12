@@ -119,9 +119,9 @@ impl<'a> Patch<'a> {
                 }
             }
             @for (i, file) in self.files.iter().enumerate() {
-                section.diff-file id=(format!("file-{}", i + 1)) {
-                    header {
-                        h3 { (file.name) }
+                details.diff-file id=(format!("file-{}", i + 1)) open {
+                    summary {
+                        span.diff-file-name { (file.name) }
                         span.diff-counts { (counts(file.added, file.removed)) }
                     }
                     pre.diff-lines tabindex="0" aria-label=(format!("Diff for {}", file.name)) {
@@ -172,5 +172,7 @@ mod tests {
         assert!(html.contains("&lt;new&gt;"));
         assert!(html.contains("Binary files a/b and b/b differ"));
         assert!(html.contains("href=\"#file-3\""));
+        assert_eq!(html.matches("<details class=\"diff-file\"").count(), 3);
+        assert_eq!(html.matches(" open><summary>").count(), 3);
     }
 }
