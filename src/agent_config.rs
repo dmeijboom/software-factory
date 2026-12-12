@@ -89,30 +89,61 @@ struct Rule {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
-    pi: PathBuf,
-    pi_agent_dir: PathBuf,
+    pi: Option<PathBuf>,
+    pi_agent_dir: Option<PathBuf>,
     #[serde(default)]
     credential_env: Vec<String>,
+    #[serde(default)]
     agents: BTreeMap<String, Agent>,
+    #[serde(default)]
     workflows: Vec<Rule>,
 }
 
 pub const MAX_TIMEOUT: u32 = 600;
 
 impl Config {
-    pub fn load(path: &Path) -> anyhow::Result<Self> {
+    pub fn discover(explicit: Option<&Path>, home: Option<&Path>) -> anyhow::Result<Option<Self>> {
+        let path = match explicit {
+            Some(path) => path.to_path_buf(),
+            None => {
+                let Some(home) = home.filter(|home| home.is_absolute()) else {
+                    return Ok(None);
+                };
+                let path = home.join(".config/software-factory/factory.toml");
+                match fs::symlink_metadata(&path) {
+                    Ok(_) => path,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(error) => {
+                        return Err(error).with_context(|| format!("checking {}", path.display()));
+                    }
+                }
+            }
+        };
+        Self::load(&path).with_context(|| format!("loading agent config {}", path.display()))
+    }
+
+    fn load(path: &Path) -> anyhow::Result<Option<Self>> {
         ensure!(path.is_absolute(), "agent config path must be absolute");
         let path = path.canonicalize().context("resolving agent config")?;
         let dir = path
             .parent()
             .context("agent config needs a parent directory")?;
         let file: File = toml::from_str(&fs::read_to_string(&path)?)?;
+        if file.workflows.is_empty() {
+            return Ok(None);
+        }
+        let pi = file
+            .pi
+            .context("pi is required when workflows are configured")?;
+        let pi_agent_dir = file
+            .pi_agent_dir
+            .context("pi_agent_dir is required when workflows are configured")?;
         ensure!(
-            file.pi.is_absolute() && file.pi.is_file(),
+            pi.is_absolute() && pi.is_file(),
             "pi must be an absolute executable path"
         );
         ensure!(
-            file.pi_agent_dir.is_absolute() && file.pi_agent_dir.is_dir(),
+            pi_agent_dir.is_absolute() && pi_agent_dir.is_dir(),
             "pi_agent_dir must be an existing absolute directory"
         );
         ensure!(
@@ -222,11 +253,33 @@ impl Config {
                 adr_paths: rule.adr_paths,
             });
         }
-        Ok(Self {
-            pi: file.pi,
-            pi_agent_dir: file.pi_agent_dir,
+        Ok(Some(Self {
+            pi,
+            pi_agent_dir,
             credential_env: file.credential_env,
             workflows,
-        })
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovers_default_config_and_honors_explicit_override() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let default = home.path().join(".config/software-factory/factory.toml");
+        assert!(Config::discover(None, Some(home.path()))?.is_none());
+        assert!(Config::discover(Some(&default), Some(home.path())).is_err());
+        fs::create_dir_all(default.parent().context("missing config directory")?)?;
+        fs::write(&default, "# no workflows")?;
+        assert!(Config::discover(None, Some(home.path()))?.is_none());
+        fs::write(&default, "bad config")?;
+        assert!(Config::discover(None, Some(home.path())).is_err());
+        let other = home.path().join("other.toml");
+        fs::write(&other, "workflows = []")?;
+        assert!(Config::discover(Some(&other), Some(home.path()))?.is_none());
+        Ok(())
     }
 }

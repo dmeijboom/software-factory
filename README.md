@@ -4,6 +4,10 @@ Software Factory coordinates agent-assisted development in Git worktrees. **Plan
 
 The `software-factory` binary serves the web UI and the `plan_review` MCP tools. Both processes share one SQLite database. Existing checkouts, MCP registrations, `AGENTS_*` settings, and `.agents/plans.sqlite3` are unchanged by the rename.
 
+## Start all three services
+
+From this checkout, run `devenv up`. It builds Software Factory once and starts `factory-web` (port 8401), `factory-mcp` (port 8402), and `factory-worker` against the same `.agents/plans.sqlite3`. The worker stays idle if no workflows are configured. Stop any manually started instances first, or set `AGENTS_PORT` and `AGENTS_MCP_PORT` to free ports before running `devenv up`.
+
 ## Start the review server
 
 From this repository:
@@ -75,16 +79,13 @@ The Pi skill checks approval and the published head and target before letting th
 
 ## Run configured agents
 
-Agent runs are off by default. To enable them, copy [`examples/factory.toml`](examples/factory.toml) and [`examples/prompts/`](examples/prompts/) into a trusted server directory outside the reviewed checkouts, and edit the example paths and model. Configure an installed Pi with RPC support and give it a dedicated `pi_agent_dir`. Provider API keys explicitly listed under `credential_env` are forwarded from the web process environment; Pi can also use its dedicated auth configuration. Don’t point it at the implementer’s Pi profile.
+Software Factory automatically reads `~/.config/software-factory/factory.toml` at startup. Copy [`examples/factory.toml`](examples/factory.toml) and [`examples/prompts/`](examples/prompts/) into that directory, outside the reviewed checkouts, and edit the example paths and model. A config with workflow definitions enables agent runs automatically; a missing file or a config without workflows leaves them disabled. `--config /absolute/path/to/factory.toml` or `AGENTS_CONFIG` overrides the default location.
 
-Start Web and MCP with the same database and config, for example:
+Configure an installed Pi with RPC support and give it a dedicated `pi_agent_dir`. Provider API keys explicitly listed under `credential_env` are forwarded from the worker process environment; Pi can also use its dedicated auth configuration. Don’t point it at the implementer’s Pi profile.
 
-```sh
-nix run . -- --config /absolute/path/to/factory.toml
-nix run . -- mcp-http --config /absolute/path/to/factory.toml
-```
+With `devenv up`, the dedicated worker claims jobs. If you start Web and MCP manually, the web server runs the worker by default. To run it separately, start `software-factory web --no-worker` and `software-factory worker`. Use the same config and database for all processes.
 
-`AGENTS_CONFIG` can be used instead of `--config`. MCP enqueues runs transactionally when a new revision is submitted; the web process runs at most one at a time per database. Workflows match exact local Git repositories (including their linked worktrees), not remote URLs supplied in a plan. Each new run records the configured profile and prompt, and uses the revision's pinned diff, approved plan, and explicitly listed ADR files from the recorded target commit. Omit `adr_paths` if none are needed. A configured ADR that cannot be read is a run error. Restart both processes after config changes; queued runs keep their original profile and prompt.
+MCP enqueues runs transactionally when a new revision is submitted. The worker runs at most one at a time per database. Workflows match exact local Git repositories (including their linked worktrees), not remote URLs supplied in a plan. Each new run records the configured profile and prompt, and uses the revision's pinned diff, approved plan, and explicitly listed ADR files from the recorded target commit. Omit `adr_paths` if none are needed. A configured ADR that cannot be read is a run error. Restart the stack after config changes; queued runs keep their original profile and prompt.
 
 The worker starts a fresh, tool-free Pi RPC session in a temporary directory, with extensions, MCP, and project context disabled. The model receives the review inputs, so enable only repositories whose contents may be sent to that provider. This is not an OS sandbox; run the server with a suitably restricted account. The UI shows queued, running, completed, or errored runs in **Checks**. Refresh the tab to see updates. Results are advisory, and runs lost to a worker crash are marked errored once their lease expires rather than retried silently. There is no arbitrary prompt or manual launch endpoint.
 

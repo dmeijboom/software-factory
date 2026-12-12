@@ -955,7 +955,10 @@ IFS= read -r end || exit 0
     )?;
     fs::set_permissions(&pi, fs::Permissions::from_mode(0o700))?;
     fs::write(dir.path().join("review.md"), "Review the ADRs.")?;
-    let config_file = dir.path().join("factory.toml");
+    let config_dir = dir.path().join(".config/software-factory");
+    fs::create_dir_all(&config_dir)?;
+    fs::rename(dir.path().join("review.md"), config_dir.join("review.md"))?;
+    let config_file = config_dir.join("factory.toml");
     fs::write(
         &config_file,
         format!(
@@ -981,7 +984,8 @@ adr_paths = ["ADR.md"]
             root
         ),
     )?;
-    let config = Config::load(&config_file)?;
+    let config = Config::discover(None, Some(dir.path()))?
+        .ok_or_else(|| anyhow::anyhow!("default agent workflow should be active"))?;
     let db = Store::open(dir.path().join("plans.db"))?;
     let request = move |plan_version_id,
                         expected_revision,

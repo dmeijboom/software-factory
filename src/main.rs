@@ -33,7 +33,7 @@ struct Args {
     /// Browser hostname for review links and allowed requests (without a port).
     #[arg(long, global = true, env = "AGENTS_REVIEW_HOST", value_parser = parse_review_host)]
     review_host: Option<String>,
-    /// Trusted, absolute TOML config path. Required in both Web and MCP to enable agents.
+    /// Override the trusted config at ~/.config/software-factory/factory.toml.
     #[arg(long, global = true, env = "AGENTS_CONFIG")]
     config: Option<PathBuf>,
     #[command(subcommand)]
@@ -43,7 +43,13 @@ struct Args {
 #[derive(Subcommand)]
 enum Command {
     /// Start the review server (the default).
-    Web,
+    Web {
+        /// Run only the web server; use the worker subcommand in a separate process.
+        #[arg(long)]
+        no_worker: bool,
+    },
+    /// Run the agent worker independently of the web server.
+    Worker,
     /// Start the MCP server over standard input/output.
     Mcp,
     /// Start MCP over Streamable HTTP on loopback.
@@ -68,8 +74,11 @@ fn parse_review_host(host: &str) -> Result<String, &'static str> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    let command = args.command.unwrap_or(Command::Web);
-    if matches!(command, Command::Web) && !args.bind.is_loopback() && args.review_host.is_none() {
+    let command = args.command.unwrap_or(Command::Web { no_worker: false });
+    if matches!(command, Command::Web { .. })
+        && !args.bind.is_loopback()
+        && args.review_host.is_none()
+    {
         anyhow::bail!("set --review-host when binding outside loopback");
     }
     let authority = |host: &str| match args.port {
@@ -78,15 +87,12 @@ async fn main() -> anyhow::Result<()> {
     };
     let review_authority = authority(args.review_host.as_deref().unwrap_or("127.0.0.1"));
     let base_url = format!("http://{review_authority}");
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let config = agent_config::Config::discover(args.config.as_deref(), home.as_deref())?;
     let store = store::Store::open(args.db.clone())
         .with_context(|| format!("opening database {}", args.db.display()))?;
-    let config = args
-        .config
-        .as_deref()
-        .map(agent_config::Config::load)
-        .transpose()?;
     match command {
-        Command::Web => {
+        Command::Web { no_worker } => {
             let listener = TcpListener::bind((args.bind, args.port))
                 .await
                 .context("binding review server")?;
@@ -101,7 +107,9 @@ async fn main() -> anyhow::Result<()> {
                 "Software Factory listening on {}:{}; review URL: {base_url}",
                 args.bind, args.port
             );
-            let worker = config.map(|config| tokio::spawn(agent_runs::work(store.clone(), config)));
+            let worker = config
+                .filter(|_| !no_worker)
+                .map(|config| tokio::spawn(agent_runs::work(store.clone(), config)));
             let served = axum::serve(
                 listener,
                 web::router(store, allowed_hosts, git::reviewer_name()),
@@ -111,6 +119,17 @@ async fn main() -> anyhow::Result<()> {
                 worker.abort();
             }
             served?;
+        }
+        Command::Worker => {
+            if let Some(config) = config {
+                eprintln!("Software Factory agent worker running.");
+                agent_runs::work(store, config).await;
+            } else {
+                eprintln!(
+                    "Software Factory agent worker idle: no workflows configured. Restart after adding workflows."
+                );
+                std::future::pending::<()>().await;
+            }
         }
         Command::Mcp => mcp::serve_stdio(store, base_url, config).await?,
         Command::McpHttp { mcp_port } => {
