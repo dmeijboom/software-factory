@@ -1097,6 +1097,7 @@ dependencies = [
  "rusqlite",
  "schemars",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",

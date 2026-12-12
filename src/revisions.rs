@@ -28,9 +28,7 @@ impl Revision {
         self.history
             .first()
             .is_some_and(|entry| entry.id == id && entry.state == "pending")
-            && self.plan.version == self.plan.current_version
-            && self.plan.decision == Decision::Approved
-            && self.plan.workspace.commit.is_some()
+            && self.current_approved_plan()
     }
 
     pub fn diff(&self) -> Result<String, &'static str> {
@@ -149,4 +147,227 @@ pub fn decide(
     )?;
     tx.commit()?;
     Ok(())
+}
+
+#[derive(schemars::JsonSchema, serde::Deserialize)]
+pub struct Submission {
+    /// Stable Kaneo ticket ID.
+    pub ticket_id: String,
+    /// Exact current approved plan version ID, not its display number.
+    pub plan_version_id: i64,
+    /// Canonical Git worktree root from the approved plan.
+    pub worktree_root: String,
+    /// Full commit SHA of Git HEAD in the clean worktree.
+    pub head_sha: String,
+    /// Full local or remote-tracking ref for the intended PR target, e.g. refs/remotes/origin/main.
+    pub target_ref: String,
+    /// Latest revision ID for this ticket, omitted for the first submission.
+    pub expected_revision: Option<i64>,
+    /// Unique per submission. Reuse this key with the same payload on retry.
+    pub idempotency_key: String,
+    /// Commands run against this head and their results, including failed or skipped checks.
+    #[serde(default)]
+    pub checks: Vec<String>,
+}
+
+#[derive(schemars::JsonSchema, serde::Serialize)]
+pub struct Status {
+    pub revision_id: i64,
+    pub current_revision_id: i64,
+    pub number: i64,
+    pub plan_version_id: i64,
+    pub plan_current_and_approved: bool,
+    pub worktree_root: String,
+    pub head_sha: String,
+    pub base_sha: String,
+    pub target_ref: String,
+    pub target_sha: String,
+    pub decision: Decision,
+    pub reviewed_by: Option<String>,
+}
+
+impl Revision {
+    fn current_approved_plan(&self) -> bool {
+        self.plan.version == self.plan.current_version
+            && self.plan.decision == Decision::Approved
+            && self.plan.workspace.commit.is_some()
+    }
+}
+
+fn status(conn: &Connection, id: i64) -> Result<Status, Error> {
+    let revision = get(conn, id)?;
+    let latest = revision.history.first().ok_or(Error::NotFound)?;
+    let entry = revision
+        .history
+        .iter()
+        .find(|entry| entry.id == id)
+        .ok_or(Error::NotFound)?;
+    let decision = match entry.state.as_str() {
+        "approved" => Decision::Approved,
+        "changes_requested" => Decision::ChangesRequested {
+            feedback: revision
+                .feedback
+                .clone()
+                .ok_or(rusqlite::Error::InvalidQuery)?,
+        },
+        "pending" => Decision::Pending,
+        _ => return Err(rusqlite::Error::InvalidQuery.into()),
+    };
+    Ok(Status {
+        revision_id: id,
+        current_revision_id: latest.id,
+        number: entry.number,
+        plan_version_id: revision.plan.version,
+        plan_current_and_approved: revision.current_approved_plan(),
+        worktree_root: revision.plan.workspace.root,
+        head_sha: revision.head_sha,
+        base_sha: revision.base_sha,
+        target_ref: revision.target_branch,
+        target_sha: revision.target_sha,
+        decision,
+        reviewed_by: revision.reviewed_by,
+    })
+}
+
+pub fn latest_status(conn: &mut Connection, ticket: &str) -> Result<Option<Status>, Error> {
+    let tx = conn.transaction()?;
+    latest_id(&tx, ticket)?
+        .map(|id| status(&tx, id))
+        .transpose()
+}
+
+pub fn submit(
+    conn: &mut Connection,
+    input: Submission,
+    worktree: crate::git::RequesterWorktree,
+) -> Result<Status, Error> {
+    use crate::git;
+    if input.idempotency_key.trim().is_empty()
+        || input.idempotency_key.len() > 4096
+        || input.target_ref.len() > 4096
+        || input.worktree_root.len() > 4096
+        || !git::full_sha(&input.head_sha)
+        || input.checks.len() > 64
+        || input.checks.iter().any(|entry| entry.len() > 4096)
+    {
+        return Err(Error::Invalid(
+            "Supply a full Git head, a nonempty idempotency key and at most 64 checks of 4,096 bytes each.",
+        ));
+    }
+    let checks = serde_json::to_string(&input.checks)
+        .map_err(|_| Error::Invalid("Could not encode the check results."))?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let plan = store::latest(&tx, &input.ticket_id)?;
+    if input.plan_version_id != plan.version || plan.decision != Decision::Approved {
+        return Err(Error::Conflict(
+            "Only the current approved plan can receive a revision.",
+        ));
+    }
+    let plan_base = plan
+        .workspace
+        .commit
+        .as_deref()
+        .filter(|sha| git::full_sha(sha))
+        .ok_or(Error::Conflict("The approved plan has no Git base."))?;
+    let root = &plan.workspace.root;
+    if root != &input.worktree_root {
+        return Err(Error::Conflict(
+            "Submit from the approved plan’s Git worktree.",
+        ));
+    }
+    worktree.validate(root)?;
+    let retry = tx
+        .query_row(
+            "SELECT r.id, (r.plan_version_id = ?3 AND r.head_sha = ?4 AND r.target_branch = ?5
+                AND r.checks_json = ?6 AND r.number = COALESCE((SELECT prior.number + 1
+                    FROM revisions prior WHERE prior.id = ?7 AND prior.change_id = r.change_id),
+                    CASE WHEN ?7 IS NULL THEN 1 ELSE 0 END))
+         FROM revisions r JOIN changes c ON c.id = r.change_id
+         WHERE c.ticket_id = ?1 AND r.idempotency_key = ?2",
+            params![
+                input.ticket_id,
+                input.idempotency_key,
+                input.plan_version_id,
+                input.head_sha,
+                input.target_ref,
+                checks,
+                input.expected_revision
+            ],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    if let Some((id, same_payload)) = retry {
+        if !same_payload {
+            return Err(Error::Conflict(
+                "This revision idempotency key was already used with a different payload.",
+            ));
+        }
+        return status(&tx, id);
+    }
+    if latest_id(&tx, &input.ticket_id)? != input.expected_revision {
+        return Err(Error::Conflict(
+            "Revision changed; fetch its status before submitting.",
+        ));
+    }
+    let snapshot = git::snapshot(root, plan_base, &input.head_sha, &input.target_ref)?;
+    if git::review_diff(root, &snapshot.base, &input.head_sha)
+        .map_err(Error::Invalid)?
+        .is_empty()
+    {
+        return Err(Error::Invalid(
+            "No changes between the target merge base and worktree HEAD.",
+        ));
+    }
+    tx.execute(
+        "INSERT INTO changes (ticket_id) VALUES (?1) ON CONFLICT(ticket_id) DO NOTHING",
+        [&input.ticket_id],
+    )?;
+    let id = tx.query_row(
+        "INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch,
+          target_sha, base_sha, head_sha, source_branch, checks_json)
+         SELECT c.id, COALESCE((SELECT MAX(number) FROM revisions WHERE change_id = c.id), 0) + 1,
+                ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
+        params![
+            input.ticket_id,
+            input.plan_version_id,
+            input.idempotency_key,
+            input.target_ref,
+            snapshot.target,
+            snapshot.base,
+            input.head_sha,
+            snapshot.source,
+            checks
+        ],
+        |row| row.get(0),
+    )?;
+    git::retain_snapshot(root, &[&snapshot.target, &snapshot.base, &input.head_sha])?;
+    let submitted = status(&tx, id)?;
+    tx.commit()?;
+    Ok(submitted)
+}
+
+pub async fn wait(
+    store: &store::Store,
+    ticket: String,
+    id: i64,
+    duration: std::time::Duration,
+) -> Result<Status, Error> {
+    let ticket = std::sync::Arc::<str>::from(ticket);
+    let deadline = tokio::time::Instant::now() + duration;
+    loop {
+        let ticket = ticket.clone();
+        let current = store.run(move |conn| latest_status(conn, &ticket)).await?;
+        let current = current
+            .filter(|status| status.revision_id == id && status.plan_current_and_approved)
+            .ok_or(Error::Conflict(
+                "The revision or its plan is no longer current and approved for review.",
+            ))?;
+        if current.decision != Decision::Pending || tokio::time::Instant::now() >= deadline {
+            return Ok(current);
+        }
+        tokio::time::sleep_until(
+            deadline.min(tokio::time::Instant::now() + std::time::Duration::from_secs(1)),
+        )
+        .await;
+    }
 }

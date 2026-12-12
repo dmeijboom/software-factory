@@ -52,6 +52,7 @@
             };
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [ pkgs.pkg-config pkgs.makeBinaryWrapper ];
+            nativeCheckInputs = [ pkgs.git ];
             buildInputs = [ pkgs.sqlite ];
             postFixup = ''
               wrapProgram "$out/bin/${manifest.package.name}" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}

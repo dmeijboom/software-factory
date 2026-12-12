@@ -55,7 +55,7 @@ Run `/skill:plan-review <ticket>` in the **Git worktree where the ticket will be
 
 Expand **Cancel plan** in the decision card to cancel the current plan, even after approval. Cancellation is final and preserves the previous decision. Pi won’t proceed with a cancelled plan, but cancellation won’t stop or undo work already underway. The ticket workspace still needs its usual Kaneo and GitHub setup.
 
-The MCP server exposes `submit_plan`, `get_plan_status`, and `wait_for_review`. Restart the MCP server and reload Pi after upgrading so the skill can discover the wait tool. The wait tool holds each request open for up to 20 seconds, returns early on a decision, and rejects superseded versions. Submissions are idempotent and revisions must name the current version. Use Version history on a review page to open older versions. They remain readable but cannot record a decision.
+For plan review, the MCP server exposes `submit_plan`, `get_plan_status`, and `wait_for_review`. Restart the MCP server and reload Pi after upgrading so the skill can discover the wait tool. The wait tool holds each request open for up to 20 seconds, returns early on a decision, and rejects superseded versions. Submissions are idempotent and revisions must name the current version. Use Version history on a review page to open older versions. They remain readable but cannot record a decision.
 
 Plans are bound to a Git worktree, branch (or detached HEAD), and exact base commit. Existing plans created before Git tracking stay readable, but the skill must submit a Git-based revision before implementation. The review UI displays short repository names and links GitHub remotes as `org/repo`. Checkouts under `github.com/org/repo` also show the GitHub icon, but aren’t linked if no remote is configured.
 
@@ -69,7 +69,9 @@ Plan bodies render Markdown and fenced `mermaid` diagrams. Raw HTML is displayed
 
 Once a ticket has a recorded revision, open **Review change** from its plan page. The change review shows the Git diff between the recorded base and head, any submitted check results, and revision history. Only the latest pending revision of the current approved plan can receive a decision. Approval requires a readable, non-empty diff.
 
-This interface reviews recorded revisions; it does not yet submit snapshots, retain their Git objects, or open PRs. The web server reads the diff from the recorded worktree on its host. Keep it private: anyone with access to this unauthenticated server can read the diffs and record decisions.
+After implementing the current approved plan, the Pi skill submits the clean, committed worktree via `submit_revision`. Pass the exact Git HEAD and the full local ref for the intended PR target, such as `refs/remotes/origin/main`. Software Factory computes the merge base and keeps the base, head, and target reachable under local `refs/software-factory/snapshots/` refs. It does not fetch, push, or open a PR. `get_revision_status` lets another session resume and `wait_for_revision_review` waits for the browser decision. Restart both the web and MCP servers from the updated checkout, then reload Pi to discover the new tools.
+
+The Pi skill checks approval and the published head and target before letting the normal PR workflow proceed. Software Factory does not intercept manual Git pushes. The web server reads the diff from the recorded worktree on its host. Keep it private: anyone with access to this unauthenticated server can read the diffs and record decisions.
 
 ## Checks
 

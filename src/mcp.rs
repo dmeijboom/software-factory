@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     git::RequesterWorktree,
+    revisions,
     store::{self, Attribution, ClientIdentity, Error, Store, Submission, Version},
 };
 
@@ -57,11 +58,31 @@ struct PlanStatus {
     review_url: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct RevisionWait {
+    /// Stable Kaneo ticket ID.
+    ticket_id: String,
+    /// Exact current revision ID, not its display number.
+    revision_id: i64,
+}
+
+#[derive(JsonSchema, Serialize)]
+struct RevisionStatus {
+    #[serde(flatten)]
+    revision: revisions::Status,
+    review_url: String,
+}
+
+#[derive(JsonSchema, Serialize)]
+struct LatestRevision {
+    revision: Option<RevisionStatus>,
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Submit plans for human review and read decisions. Do not implement without checking the current approved version and its Git worktree.")
+            .with_instructions("Submit plans and Git revisions for human review. Check the current approved plan and its Git worktree before implementing. Submit the committed implementation for local review before pushing or opening a PR.")
     }
 }
 
@@ -141,6 +162,62 @@ impl Server {
         } else {
             ReviewWaitStatus::Pending
         }))
+    }
+
+    #[tool(
+        description = "Record a committed Git snapshot of the current approved plan for local human review. Retains the snapshot locally and returns a review URL. Does not push or open a PR."
+    )]
+    async fn submit_revision(
+        &self,
+        Parameters(input): Parameters<revisions::Submission>,
+    ) -> Result<Json<RevisionStatus>, ErrorData> {
+        let worktree = self.requester_worktree;
+        let revision = self
+            .store
+            .run(move |conn| revisions::submit(conn, input, worktree))
+            .await
+            .map_err(tool_error)?;
+        Ok(Json(self.revision_status(revision)))
+    }
+
+    #[tool(
+        description = "Read the latest code revision for a ticket, including its decision, reviewed head and target, and whether its plan is still current and approved. Null revision means none was submitted."
+    )]
+    async fn get_revision_status(
+        &self,
+        Parameters(ticket): Parameters<Ticket>,
+    ) -> Result<Json<LatestRevision>, ErrorData> {
+        let revision = self
+            .store
+            .run(move |conn| revisions::latest_status(conn, &ticket.ticket_id))
+            .await
+            .map_err(tool_error)?;
+        Ok(Json(LatestRevision {
+            revision: revision.map(|value| self.revision_status(value)),
+        }))
+    }
+
+    #[tool(
+        description = "Wait up to 20 seconds for a browser decision on the exact current revision. Repeat on pending. Errors if its revision or approved plan is superseded or cancelled."
+    )]
+    async fn wait_for_revision_review(
+        &self,
+        Parameters(input): Parameters<RevisionWait>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<RevisionStatus>, ErrorData> {
+        let revision = tokio::select! {
+            biased;
+            _ = context.ct.cancelled() => return Err(ErrorData::internal_error("Revision review wait interrupted", None)),
+            result = revisions::wait(&self.store, input.ticket_id, input.revision_id, Duration::from_secs(20)) => result.map_err(tool_error)?,
+        };
+        Ok(Json(self.revision_status(revision)))
+    }
+
+    fn revision_status(&self, revision: revisions::Status) -> RevisionStatus {
+        RevisionStatus {
+            review_url: format!("{}/revisions/{}", self.base_url, revision.revision_id),
+            revision,
+        }
     }
 
     fn status(&self, plan: Version) -> PlanStatus {

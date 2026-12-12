@@ -798,3 +798,176 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
     .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Result<()> {
+    use crate::{git::RequesterWorktree::SubmittedRoot, revisions};
+    use std::{fs, path::Path, process::Command, time::Duration};
+
+    fn git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
+        let output = Command::new("git")
+            .current_dir(root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args([
+                "-c",
+                "user.name=Tester",
+                "-c",
+                "user.email=test@example.test",
+            ])
+            .args(args)
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?.trim_end().to_owned())
+    }
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("checkout");
+    fs::create_dir(&root)?;
+    let root = root.canonicalize()?;
+    let root_string = root
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("Worktree path must be UTF-8"))?
+        .to_owned();
+    git(&root, &["init", "-b", "main"])?;
+    git(&root, &["commit", "--allow-empty", "-m", "Plan base"])?;
+    let base = git(&root, &["rev-parse", "HEAD"])?;
+    git(&root, &["switch", "-c", "work"])?;
+    fs::write(root.join("feature.txt"), "first\n")?;
+    git(&root, &["add", "feature.txt"])?;
+    git(&root, &["commit", "-m", "Implement plan"])?;
+    let head = git(&root, &["rev-parse", "HEAD"])?;
+    let db = Store::open(dir.path().join("plans.db"))?;
+    let request = move |plan_version_id,
+                        expected_revision,
+                        idempotency_key: &str,
+                        head_sha: &str| revisions::Submission {
+        ticket_id: "ticket-1".into(),
+        plan_version_id,
+        worktree_root: root_string.clone(),
+        head_sha: head_sha.into(),
+        target_ref: "refs/heads/main".into(),
+        expected_revision,
+        idempotency_key: idempotency_key.into(),
+        checks: vec!["cargo test: passed".into()],
+    };
+    let (plan, first) = db
+        .run({
+            let (base, head, root, request) =
+                (base.clone(), head.clone(), root.clone(), request.clone());
+            move |conn| {
+                let mut input = submission("plan", None, "Implement feature");
+                input.workspace.root = request(0, None, "", "").worktree_root;
+                input.workspace.commit = Some(base.clone());
+                let plan = submit(conn, input)?.version;
+                assert!(revisions::latest_status(conn, "ticket-1")?.is_none());
+                assert!(matches!(
+                    revisions::submit(conn, request(plan, None, "first", &head), SubmittedRoot),
+                    Err(Error::Conflict(_))
+                ));
+                store::decide(conn, plan, Decision::Approved, "Reviewer")?;
+                let mut wrong_tree = request(plan, None, "first", &head);
+                wrong_tree.worktree_root.push_str("/elsewhere");
+                assert!(matches!(
+                    revisions::submit(conn, wrong_tree, SubmittedRoot),
+                    Err(Error::Conflict(_))
+                ));
+                assert!(matches!(
+                    revisions::submit(conn, request(plan, None, "first", &base), SubmittedRoot),
+                    Err(Error::Conflict(_))
+                ));
+                let dirty = root.join("untracked.txt");
+                fs::write(&dirty, "untracked").expect("write fixture");
+                assert!(matches!(
+                    revisions::submit(conn, request(plan, None, "first", &head), SubmittedRoot),
+                    Err(Error::Conflict(_))
+                ));
+                fs::remove_file(dirty).expect("clean fixture");
+                let first =
+                    revisions::submit(conn, request(plan, None, "first", &head), SubmittedRoot)?;
+                let retry =
+                    revisions::submit(conn, request(plan, None, "first", &head), SubmittedRoot)?;
+                assert_eq!(first.revision_id, retry.revision_id);
+                assert_eq!(first.base_sha, base);
+                assert_eq!(first.target_sha, base);
+                assert_eq!(first.head_sha, head);
+                let mut different = request(plan, None, "first", &head);
+                different.checks.clear();
+                assert!(matches!(
+                    revisions::submit(conn, different, SubmittedRoot),
+                    Err(Error::Conflict(_))
+                ));
+                Ok((plan, first.revision_id))
+            }
+        })
+        .await?;
+    for sha in [&head, &base] {
+        assert_eq!(
+            git(
+                &root,
+                &[
+                    "rev-parse",
+                    &format!("refs/software-factory/snapshots/{sha}")
+                ]
+            )?,
+            *sha
+        );
+    }
+    let poll = |id| revisions::wait(&db, "ticket-1".into(), id, Duration::ZERO);
+    assert_eq!(poll(first).await?.decision, Decision::Pending);
+    db.run(move |conn| {
+        revisions::decide(
+            conn,
+            first,
+            Decision::request_changes("Add a case")?,
+            "Reviewer",
+        )
+    })
+    .await?;
+    assert_eq!(
+        poll(first).await?.decision,
+        Decision::request_changes("Add a case")?
+    );
+
+    fs::write(root.join("feature.txt"), "second\n")?;
+    git(&root, &["commit", "-am", "Address feedback"])?;
+    let next_head = git(&root, &["rev-parse", "HEAD"])?;
+    let second = db
+        .run(move |conn| {
+            assert!(matches!(
+                revisions::submit(
+                    conn,
+                    request(plan, None, "second", &next_head),
+                    SubmittedRoot
+                ),
+                Err(Error::Conflict(_))
+            ));
+            let second = revisions::submit(
+                conn,
+                request(plan, Some(first), "second", &next_head),
+                SubmittedRoot,
+            )?;
+            let retry = revisions::submit(
+                conn,
+                request(plan, Some(first), "second", &next_head),
+                SubmittedRoot,
+            )?;
+            assert_eq!(second.revision_id, retry.revision_id);
+            assert_eq!(second.number, 2);
+            Ok(second.revision_id)
+        })
+        .await?;
+    assert!(matches!(poll(first).await, Err(Error::Conflict(_))));
+    git(&root, &["switch", "main"])?;
+    db.run(move |conn| revisions::decide(conn, second, Decision::Approved, "Reviewer"))
+        .await?;
+    assert_eq!(poll(second).await?.decision, Decision::Approved);
+    db.run(move |conn| store::cancel(conn, plan, "Reviewer", "Cancelled"))
+        .await?;
+    assert!(matches!(poll(second).await, Err(Error::Conflict(_))));
+    Ok(())
+}
