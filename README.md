@@ -20,13 +20,9 @@ By default this binds only to `127.0.0.1:8401` and stores plans in `.agents/plan
 
 ### NetBird on dev-01
 
-To listen on all IPv4 interfaces, including NetBird:
+On dev-01, `devenv up` binds Web to the NetBird IPv4 address resolved from `dev-01.brain.hive`. Open `http://dev-01.brain.hive:8401`; MCP still listens on loopback. The app has no authentication, and the Host check is not access control.
 
-```sh
-nix run . -- --bind 0.0.0.0 --review-host dev-01.brain.hive
-```
-
-Open `http://dev-01.brain.hive:8401`. The app has no authentication. `0.0.0.0` also listens on the LAN, and the Host check is not access control. Prefer binding just the NetBird interface:
+If starting Web manually, bind it to the NetBird interface:
 
 ```sh
 netbird_ip=$(getent ahostsv4 dev-01.brain.hive | awk 'NR == 1 {print $1}')
