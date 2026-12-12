@@ -5,7 +5,7 @@ use super::{
     review_layout, reviewer_field, run_facts,
 };
 use crate::{
-    revisions::{self, Check, CheckStatus, Revision},
+    revisions::{self, CheckStatus, Revision},
     store::{Decision, Error, REVIEW_STATES, Store},
 };
 
@@ -146,8 +146,19 @@ fn check_tag(tone: &str, label: &str) -> maud::Markup {
     html! { span.check-tag data-check-state=(tone) { (label) } }
 }
 
-fn check_results(checks: &[Check]) -> maud::Markup {
-    let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+fn agent_passed(run: &crate::agent_runs::Run) -> bool {
+    run.state == "completed" && run.findings.is_empty()
+}
+
+fn check_results(
+    revision: &Revision,
+    refresh: &str,
+    changes: &str,
+    patch: Option<&super::diff::Patch<'_>>,
+) -> maud::Markup {
+    let (checks, runs) = (&revision.checks, &revision.agent_runs);
+    let mut passed = runs.iter().filter(|run| agent_passed(run)).count();
+    let (mut failed, mut skipped) = (0, 0);
     for check in checks {
         match check.status {
             CheckStatus::Passed => passed += 1,
@@ -155,31 +166,25 @@ fn check_results(checks: &[Check]) -> maud::Markup {
             CheckStatus::Skipped => skipped += 1,
         }
     }
-    let (tone, icon, summary) = match (failed, passed, skipped) {
-        (1, _, _) => ("failed", "×", "1 check failed".to_owned()),
-        (n, _, _) if n > 1 => ("failed", "×", format!("{n} checks failed")),
-        (0, n, 0) if n > 0 => ("passed", "✓", "All checks passed".to_owned()),
-        (0, 0, _) => ("skipped", "−", "All checks skipped".to_owned()),
-        _ => ("passed", "✓", "No checks failed".to_owned()),
-    };
     html! {
-        section.card.check-card aria-labelledby="submitted-checks" {
-            header { h2 id="submitted-checks" { "Submitted checks" } }
-            div {
-                @if checks.is_empty() {
-                    p.check-empty.review-meta { "No checks were submitted for this revision." }
-                } @else {
-                    div.check-overview data-check-state=(tone) {
-                        span.check-icon.check-overview-icon aria-hidden="true" { (icon) }
-                        div {
-                            p.check-headline { (summary) }
-                            div.check-summary {
-                                @if failed > 0 { (check_tag("failed", &format!("{failed} failed"))) }
-                                @if passed > 0 { (check_tag("passed", &format!("{passed} passed"))) }
-                                @if skipped > 0 { (check_tag("skipped", &format!("{skipped} skipped"))) }
-                            }
-                        }
+        section.card.check-card aria-labelledby="check-results" {
+            header {
+                h2 id="check-results" { "Check results" }
+                @if passed + failed + skipped > 0 {
+                    div.check-summary {
+                        @if failed > 0 { (check_tag("failed", &format!("{failed} failed"))) }
+                        @if passed > 0 { (check_tag("passed", &format!("{passed} passed"))) }
+                        @if skipped > 0 { (check_tag("skipped", &format!("{skipped} skipped"))) }
                     }
+                }
+                @if runs.iter().any(|run| matches!(run.state.as_str(), "queued" | "running")) {
+                    a.card-action.btn data-variant="outline" data-size="sm" href=(refresh) { "Refresh status" }
+                }
+            }
+            div {
+                @if checks.is_empty() && runs.is_empty() {
+                    p.check-empty.review-meta { "No checks for this revision." }
+                } @else {
                     ul.check-rows aria-label="Check results" {
                         @for check in checks {
                             @let (status, icon, key) = match check.status {
@@ -187,15 +192,18 @@ fn check_results(checks: &[Check]) -> maud::Markup {
                                 CheckStatus::Failed => ("Failed", "×", "failed"),
                                 CheckStatus::Skipped => ("Skipped", "−", "skipped"),
                             };
-                            li.check-row {
-                                span.check-icon data-check-state=(key) aria-hidden="true" { (icon) }
-                                div.check-description {
-                                    strong { (check.name) }
-                                    @if let Some(details) = &check.details { p.review-meta { (details) } }
+                            li {
+                                div.check-row {
+                                    span.check-icon data-check-state=(key) aria-hidden="true" { (icon) }
+                                    div.check-description {
+                                        strong { (check.name) }
+                                        p.review-meta { "Submitted" @if let Some(details) = &check.details { " · " (details) } }
+                                    }
+                                    (check_tag(key, status))
                                 }
-                                (check_tag(key, status))
                             }
                         }
+                        @for run in runs { (agent_check(run, changes, patch)) }
                     }
                 }
             }
@@ -203,47 +211,56 @@ fn check_results(checks: &[Check]) -> maud::Markup {
     }
 }
 
-fn agent_results(runs: &[crate::agent_runs::Run], url: &str) -> maud::Markup {
+fn agent_check(
+    run: &crate::agent_runs::Run,
+    changes: &str,
+    patch: Option<&super::diff::Patch<'_>>,
+) -> maud::Markup {
+    let (tone, result) = match run.state.as_str() {
+        _ if agent_passed(run) => ("passed", "Passed".into()),
+        "completed" if run.findings.len() == 1 => ("advisory", "1 finding".into()),
+        "completed" => ("advisory", format!("{} findings", run.findings.len())),
+        "queued" => ("advisory", "Queued".into()),
+        "running" => ("advisory", "Running".into()),
+        "errored" => ("failed", "Errored".into()),
+        _ => ("advisory", "Unknown".into()),
+    };
     html! {
-        @if !runs.is_empty() {
-            section.card aria-label="Automated agent runs" {
-                header {
-                    h2 { "Agent runs" }
-                    p { "Advisory findings. The review decision is yours." }
-                    @if runs.iter().any(|run| matches!(run.state.as_str(), "queued" | "running")) {
-                        a.btn data-variant="outline" data-size="sm" href=(url) { "Refresh status" }
+        li {
+            details.agent-check {
+                summary.check-row {
+                    span.check-chevron aria-hidden="true" {}
+                    span.check-description {
+                        strong { (run.agent) }
+                        span.review-meta.check-source { "Agent · Advisory" }
                     }
+                    (check_tag(tone, &result))
                 }
-                ul.check-rows {
-                    @for run in runs {
-                        @let label = match run.state.as_str() {
-                            "queued" => "Queued", "running" => "Running", "completed" => "Completed",
-                            "errored" => "Errored", _ => "Unknown",
-                        };
-                        li.check-row {
-                            span aria-hidden="true" {}
-                            div.check-description {
-                                strong { (run.agent) }
-                                p.review-meta { (run.model) }
-                                @if let Some(error) = &run.error { p { (error) } }
-                                @if run.state == "completed" && run.findings.is_empty() { p { "No findings reported." } }
-                                @if !run.findings.is_empty() {
-                                    ul {
-                                        @for finding in &run.findings {
-                                            li {
-                                                strong { (finding.severity.label()) ": " (finding.title) }
-                                                @if let Some(path) = &finding.path {
-                                                    p.review-meta { (path) @if let Some(line) = finding.line { ":" (line) } }
-                                                }
-                                                @if let Some(adr) = &finding.adr { p.review-meta { "ADR: " (adr) } }
-                                                p { (finding.evidence) }
-                                            }
+                div.agent-check-details {
+                    @if let Some(error) = &run.error { p { (error) } }
+                    @if agent_passed(run) { p { "The reviewer reported no findings." } }
+                    @if !run.findings.is_empty() {
+                        ul.agent-findings {
+                            @for finding in &run.findings {
+                                li {
+                                    strong { (finding.severity.label()) ": " (finding.title) }
+                                    @if let Some(path) = &finding.path {
+                                        @let location = finding.line.map_or_else(|| path.clone(), |line| format!("{path}:{line}"));
+                                        p.review-meta {
+                                            @if let Some(file) = patch.and_then(|patch| patch.file_anchor(path)) {
+                                                a href=(format!("{changes}#{file}")) { (location) }
+                                            } @else { (location) }
                                         }
                                     }
+                                    @if let Some(adr) = &finding.adr { p.review-meta { "ADR: " (adr) } }
+                                    p { (finding.evidence) }
                                 }
                             }
-                            span.badge data-variant="outline" { (label) }
                         }
+                    }
+                    dl.agent-check-meta.review-meta {
+                        div { dt { "Model" } dd { (run.model) } }
+                        div { dt { "Run status" } dd { (run.state) } }
                     }
                 }
             }
@@ -343,8 +360,7 @@ fn render(
                             p.review-meta { "No changes between the recorded base and head." }
                         }
                     } @else {
-                        (check_results(&revision.checks))
-                        (agent_results(&revision.agent_runs, &ReviewQuery::link(&path, &Tab::Checks, &query.meta)))
+                        (check_results(revision, &ReviewQuery::link(&path, &Tab::Checks, &query.meta), &ReviewQuery::link(&path, &Tab::Changes, &query.meta), patch.as_ref()))
                     }
                 }
                 div.review-aside.review-sidebar {

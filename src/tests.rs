@@ -791,12 +791,12 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             "Approve revision 1",
         ),
         ("/".into(), "Revision history (2)", "Review change"),
-        ("/revisions/2".into(), "1 check failed", "Git diff"),
+        ("/revisions/2".into(), "Check results", "Git diff"),
         ("/revisions/2?tab=checks".into(), "&lt;check&gt;", "<check>"),
         (
             "/revisions/2?tab=changes".into(),
             "The revision does not have valid Git snapshot IDs.",
-            "Submitted checks",
+            "Check results",
         ),
     ] {
         let response = app.clone().oneshot(request(&path, None, origin)?).await?;
@@ -1154,6 +1154,10 @@ adr_paths = ["ADR.md"]
     for value in [
         "adr-review",
         "fixture/review-model",
+        "<details class=\"agent-check\">",
+        "Agent · Advisory",
+        "1 finding",
+        "?tab=changes#file-2",
         "ADR conflict",
         "&lt;not HTML&gt;",
     ] {

@@ -107,6 +107,13 @@ impl<'a> Patch<'a> {
         }
     }
 
+    pub fn file_anchor(&self, path: &str) -> Option<String> {
+        self.files
+            .iter()
+            .position(|file| file.name == path)
+            .map(|i| format!("file-{}", i + 1))
+    }
+
     pub fn render(&self) -> Markup {
         html! {
             @if self.files.len() > 1 {
