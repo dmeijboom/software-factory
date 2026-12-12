@@ -818,6 +818,12 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             }
             assert!(!body.contains("Git diff"));
         }
+        if path == "/" {
+            assert!(body.contains("aria-label=\"Plan review\""));
+            assert!(body.contains("aria-label=\"Code review\""));
+            assert!(body.contains("class=\"directory-status\" data-state=\"approved\""));
+            assert!(body.contains("class=\"directory-status\" data-state=\"pending\""));
+        }
         if path == "/" || path.starts_with("/reviews/") {
             assert!(body.contains("href=\"/revisions/2\""));
             assert!(body.contains("href=\"/revisions/1\""));

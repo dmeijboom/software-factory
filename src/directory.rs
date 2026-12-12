@@ -4,12 +4,12 @@ use axum::{
     extract::{Query, State},
     response::Html,
 };
-use maud::html;
+use maud::{Markup, html};
 use serde::Deserialize;
 
 use crate::{
     store::{self, REVIEW_STATES, Store},
-    web::{WebError, layout, repository_link, revision_summary},
+    web::{WebError, repository_link, review_layout, revision_history_disclosure},
 };
 
 #[derive(Default, Deserialize)]
@@ -72,23 +72,23 @@ pub async fn home(
                 .flatten()
                 .any(|text| text.to_lowercase().contains(&query)))
     });
-    Ok(layout(
-        "Plan review",
+    Ok(review_layout(
+        "Reviews",
         html! {
             header.review-header {
-                div.review-title { h1 { "Plans" } }
-                p.review-meta { "Browse implementation plans and their code revisions." }
+                div.review-title { h1 { "Reviews" } }
+                p.review-meta { "Browse implementation plans and code reviews by ticket." }
             }
             @if has_plans {
-                form.directory-filters method="get" action="/" aria-label="Filter plans" {
-                    div.field {
+                form.directory-filters method="get" action="/" aria-label="Filter reviews" {
+                    div.field.directory-search {
                         label.label for="q" { "Search" }
                         input.input id="q" name="q" type="search" value=(filters.q) placeholder="Ticket, repository, or person";
                     }
                     div.field {
                         label.label for="repo" { "Repository" }
                         select.select id="repo" name="repo" {
-                            option value="" { "All repositories" }
+                            option value="" { "All repos" }
                             @for repo in repos {
                                 option selected[repo == filters.repo] value=(repo) { (repo) }
                             }
@@ -104,7 +104,7 @@ pub async fn home(
                         }
                     }
                     div.field {
-                        label.label for="state" { "Status" }
+                        label.label for="state" { "Plan status" }
                         select.select id="state" name="state" {
                             option value="" { "All statuses" }
                             @for (state, label, _) in REVIEW_STATES {
@@ -128,35 +128,66 @@ pub async fn home(
                     }
                 }
             } @else {
-                ul.directory-list {
+                p.directory-count.review-meta {
+                    (plans.len()) " " @if plans.len() == 1 { "ticket" } @else { "tickets" }
+                }
+                ul.directory-list aria-label="Tickets" {
                     @for (plan, repo) in plans {
                         @let key = plan.ticket_key.as_deref().unwrap_or(&plan.ticket_id);
                         @let title = plan.title.as_deref().unwrap_or(key);
-                        @let (_, state, variant) = REVIEW_STATES.iter().find(|(value, _, _)| *value == plan.state).copied().unwrap_or(("", "Unknown", "outline"));
-                        li.card data-size="sm" {
-                            header {
-                                h2 { a href=(format!("/reviews/{}", plan.version)) { (title) } }
-                                div.review-meta.review-context {
-                                    span { (key) }
+                        @let history = revisions.get(&plan.ticket_id).map(Vec::as_slice).unwrap_or_default();
+                        li.directory-ticket {
+                            header.directory-ticket-header {
+                                div.review-meta.directory-ticket-context {
+                                    span.directory-ticket-key { (key) }
                                     (repository_link(&repo))
                                     @if let Some(board) = plan.board_name.as_ref().or(plan.board_id.as_ref()) { span { (board) } }
                                 }
-                                div.card-action {
-                                    span.badge data-variant=(variant) { (state) }
+                                h2 { a href=(format!("/reviews/{}", plan.version)) { (title) } }
+                            }
+                            div.directory-stages {
+                                section.directory-stage aria-label="Plan review" {
+                                    div.directory-stage-head {
+                                        div {
+                                            h3 { "Plan" }
+                                            p.review-meta { "Version " (plan.number) }
+                                        }
+                                        (status_badge(&plan.state))
+                                    }
+                                    a.btn data-variant="outline" data-size="sm" href=(format!("/reviews/{}", plan.version)) { "Open plan" }
+                                }
+                                section.directory-stage aria-label="Code review" {
+                                    div.directory-stage-head {
+                                        div {
+                                            h3 { "Code review" }
+                                            @if let Some(revision) = history.first() {
+                                                p.review-meta { "Revision " (revision.number) }
+                                            } @else {
+                                                p.review-meta { "No revision yet" }
+                                            }
+                                        }
+                                        @if let Some(revision) = history.first() {
+                                            (status_badge(&revision.state))
+                                        }
+                                    }
+                                    @if let Some(revision) = history.first() {
+                                        div.directory-stage-actions {
+                                            a.btn data-size="sm" href=(format!("/revisions/{}", revision.id)) { "Review code" }
+                                            (revision_history_disclosure(history))
+                                        }
+                                    }
                                 }
                             }
-                            @if let Some(history) = revisions.get(&plan.ticket_id) {
-                                div.directory-revisions { (revision_summary(history, false)) }
-                            }
-                            footer.review-meta {
-                                "Version " (plan.number)
-                                @if let Some(requester) = &plan.requester { " · Requested by " (requester) }
-                                @else if let Some(submitter) = &plan.submitted_by { " · Submitted by " (submitter) }
-                                @if let Some(agent) = plan.agent.as_deref().filter(|name| !crate::harness::is_plan_review_bridge(name)) {
-                                    @let harness = crate::harness::Harness::from_client(agent);
-                                    " · " span.directory-harness { (harness.icon()) (harness.name) }
+                            @if plan.requester.is_some() || plan.submitted_by.is_some() || plan.agent.is_some() || plan.reviewed_by.is_some() {
+                                footer.directory-ticket-footer.review-meta {
+                                    @if let Some(requester) = &plan.requester { span { "Requested by " (requester) } }
+                                    @else if let Some(submitter) = &plan.submitted_by { span { "Submitted by " (submitter) } }
+                                    @if let Some(agent) = plan.agent.as_deref().filter(|name| !crate::harness::is_plan_review_bridge(name)) {
+                                        @let harness = crate::harness::Harness::from_client(agent);
+                                        span.directory-harness { (harness.icon()) (harness.name) }
+                                    }
+                                    @if let Some(reviewer) = &plan.reviewed_by { span { "Plan reviewed by " (reviewer) } }
                                 }
-                                @if let Some(reviewer) = &plan.reviewed_by { " · Reviewed by " (reviewer) }
                             }
                         }
                     }
@@ -164,5 +195,14 @@ pub async fn home(
             }
         },
         false,
+        "Overview",
     ))
+}
+
+fn status_badge(state: &str) -> Markup {
+    let label = REVIEW_STATES
+        .iter()
+        .find(|(value, _, _)| *value == state)
+        .map_or("Unknown", |(_, label, _)| *label);
+    html! { span.directory-status data-state=(state) { (label) } }
 }

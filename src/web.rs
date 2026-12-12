@@ -1,7 +1,7 @@
 mod changes;
 mod diff;
 
-pub(crate) use changes::revision_summary;
+pub(crate) use changes::revision_history_disclosure;
 
 use axum::{
     Form, Router,
@@ -101,7 +101,12 @@ pub fn layout(title: &str, content: Markup, diagrams: bool) -> Html<String> {
     review_layout(title, content, diagrams, "Plan review")
 }
 
-fn review_layout(title: &str, content: Markup, diagrams: bool, label: &str) -> Html<String> {
+pub(crate) fn review_layout(
+    title: &str,
+    content: Markup,
+    diagrams: bool,
+    label: &str,
+) -> Html<String> {
     Html(
         html! {
             (DOCTYPE)
@@ -249,7 +254,7 @@ fn render_review(
             }
             @if !revisions.is_empty() {
                 section.card.code-review-callout aria-label="Code review" {
-                    div { (revision_summary(revisions, true)) }
+                    div { (changes::revision_summary(revisions)) }
                 }
             }
             (run_trace(version))

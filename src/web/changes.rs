@@ -73,23 +73,29 @@ fn status(state: &str, latest: bool) -> (&str, &str) {
         })
 }
 
-pub(crate) fn revision_summary(history: &[revisions::Entry], prominent: bool) -> maud::Markup {
+pub(super) fn revision_summary(history: &[revisions::Entry]) -> maud::Markup {
     html! {
         @if let Some(latest) = history.first() {
             @let (label, variant) = status(&latest.state, true);
             div.revision-summary {
                 div.revision-overview {
-                    @if prominent { h2 { "Code review" } }
+                    h2 { "Code review" }
                     span { "Revision " (latest.number) }
                     span.badge data-variant=(variant) { (label) }
                 }
-                a.btn href=(format!("/revisions/{}", latest.id)) data-variant=[(!prominent).then_some("outline")] data-size="sm" { "Review code" }
-                @if history.len() > 1 {
-                    details.revision-disclosure {
-                        summary { "Revision history (" (history.len()) ")" }
-                        (history_list(history, None))
-                    }
-                }
+                a.btn href=(format!("/revisions/{}", latest.id)) data-size="sm" { "Review code" }
+                (revision_history_disclosure(history))
+            }
+        }
+    }
+}
+
+pub(crate) fn revision_history_disclosure(history: &[revisions::Entry]) -> maud::Markup {
+    html! {
+        @if history.len() > 1 {
+            details.revision-disclosure {
+                summary { "Revision history (" (history.len()) ")" }
+                (history_list(history, None))
             }
         }
     }

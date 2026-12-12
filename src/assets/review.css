@@ -112,7 +112,7 @@ main.shell {
 .plan-markdown :is(ul, ol) { padding-inline-start: 1.5rem; }
 .plan-markdown ul { list-style: disc; }
 .plan-markdown ol { list-style: decimal; }
-.plan-markdown a, .review-meta a, .directory-list a:hover { text-decoration: underline; }
+.plan-markdown a, .review-meta a { text-decoration: underline; }
 .plan-markdown code { font-size: .875em; }
 .plan-markdown :not(pre) > code, .plan-markdown pre {
   border-radius: var(--radius);
@@ -134,12 +134,82 @@ main.shell {
 
 .decision-actions :is(.input, .textarea) { margin-top: .375rem; }
 .decision-actions .textarea { margin-bottom: .125rem; }
-.directory-filters { align-items: end; margin-bottom: 1.25rem; }
+.directory-filters {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  margin-bottom: 1.5rem;
+  padding: .875rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+.directory-search { grid-column: 1 / -1; }
 .directory-filters .select { min-width: 0; width: 100%; }
-.directory-list li { overflow-wrap: anywhere; }
+.directory-count { margin-bottom: .5rem; }
+.directory-ticket {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  overflow-wrap: anywhere;
+}
+.directory-ticket-header { padding: .875rem 1rem; }
+.directory-ticket-header h2 { margin-top: .25rem; font-size: 1.125rem; font-weight: 650; }
+.directory-ticket-header h2 a:hover { text-decoration: underline; text-underline-offset: .15em; }
+.directory-ticket-context, .directory-ticket-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem .75rem;
+}
+.directory-ticket-key { font-weight: 600; }
+.directory-stages { display: grid; gap: .625rem; padding: 0 1rem .875rem; }
+.directory-stage {
+  display: grid;
+  justify-items: start;
+  align-content: start;
+  gap: .75rem;
+  min-width: 0;
+  padding: .75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--muted) 32%, var(--card));
+}
+.directory-stage-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: .375rem .75rem;
+  width: 100%;
+}
+.directory-stage h3 { font-weight: 600; }
+.directory-stage-actions { display: grid; justify-items: start; gap: .5rem; width: 100%; }
+.directory-stage-actions .revision-disclosure { width: 100%; }
+.directory-ticket-footer { border-top: 1px solid var(--border); padding: .625rem 1rem; }
+.directory-status {
+  --status-color: var(--muted-foreground);
+  --status-bg: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  border-radius: 999px;
+  background: var(--status-bg);
+  color: var(--status-color);
+  padding: .125rem .5rem;
+  font-size: .75rem;
+  font-weight: 600;
+}
+.directory-status::before { content: ""; flex: none; width: .375rem; height: .375rem; border-radius: 50%; background: currentColor; }
+.directory-status[data-state="approved"] { --status-color: light-dark(#166534, #86efac); --status-bg: light-dark(#eaf7ed, #183328); }
+.directory-status[data-state="pending"] { --status-color: light-dark(#854d0e, #fcd34d); --status-bg: light-dark(#fff6db, #3e3218); }
+.directory-status:is([data-state="changes_requested"], [data-state="cancelled"]) { --status-color: light-dark(#991b1b, #fca5a5); --status-bg: light-dark(#fff0f0, #3e2226); }
 
+@media (min-width: 38rem) {
+  .directory-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (min-width: 52rem) {
   .directory-filters { grid-template-columns: minmax(0, 2fr) repeat(3, minmax(0, 1fr)) auto; }
+  .directory-search { grid-column: auto; }
 }
 
 .review-context {
@@ -289,7 +359,6 @@ main.shell {
 
 
 .code-review-callout { margin-bottom: 1.5rem; }
-.directory-revisions { border-top: 1px solid var(--border); }
 
 .revision-summary, .revision-overview {
   display: flex;
