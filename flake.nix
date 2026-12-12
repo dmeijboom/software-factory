@@ -55,7 +55,7 @@
             nativeCheckInputs = [ pkgs.git ];
             buildInputs = [ pkgs.sqlite ];
             postFixup = ''
-              wrapProgram "$out/bin/${manifest.package.name}" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
+              wrapProgram "$out/bin/${manifest.package.name}" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.ripgrep pkgs.fd ]}
               ln -s ${manifest.package.name} "$out/bin/agents"
             '';
             meta.mainProgram = manifest.package.name;

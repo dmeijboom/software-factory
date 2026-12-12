@@ -5,7 +5,7 @@ pub(crate) use changes::revision_history_disclosure;
 
 use axum::{
     Form, Router,
-    extract::{Extension, Path, Request, State},
+    extract::{Extension, Path, Query, Request, State},
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
@@ -43,6 +43,7 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
         .route("/reviews/{version}/changes", post(request_changes))
         .route("/reviews/{version}/cancel", post(cancel))
         .route("/revisions/{revision}", get(changes::review))
+        .route("/revisions/{revision}/patch", get(changes::download_patch))
         .route("/revisions/{revision}/approve", post(changes::approve))
         .route(
             "/revisions/{revision}/changes",
@@ -161,10 +162,36 @@ pub fn repository_link(repo: &crate::git::Repository) -> Markup {
     }
 }
 
+fn review_tab(label: &str, href: &str, selected: bool, count: Option<usize>) -> Markup {
+    html! {
+        a href=(href) aria-current=[selected.then_some("page")] {
+            (label)
+            @if let Some(count) = count {
+                span.badge data-variant="outline" { (count) }
+            }
+        }
+    }
+}
+
+#[derive(Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum PlanTab {
+    #[default]
+    Plan,
+    Checks,
+}
+
+#[derive(Deserialize)]
+struct PlanQuery {
+    #[serde(default)]
+    tab: PlanTab,
+}
+
 async fn review(
     State(db): State<Store>,
     Path(id): Path<i64>,
     Extension(reviewer): Extension<Option<String>>,
+    Query(query): Query<PlanQuery>,
 ) -> Result<Response, WebError> {
     let (version, history, revisions) = db
         .run(move |conn| {
@@ -177,32 +204,22 @@ async fn review(
             Ok((version, history, revisions))
         })
         .await?;
-    let (plan, diagrams) = markdown::render(&version.plan);
-    let mut response = render_review(
+    Ok(render_review(
         &version,
         &history,
         &revisions,
-        plan,
-        diagrams,
+        query.tab,
         reviewer.as_deref(),
-    )
-    .into_response();
-    if diagrams {
-        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-        ));
-    }
-    Ok(response)
+    ))
 }
 
 fn render_review(
     version: &Version,
     history: &[store::VersionEntry],
     revisions: &[crate::revisions::Entry],
-    plan: Markup,
-    diagrams: bool,
+    tab: PlanTab,
     reviewer: Option<&str>,
-) -> Html<String> {
+) -> Response {
     let current = version.version == version.current_version;
     let pending = current && version.decision == Decision::Pending;
     let cancellable = current && !matches!(version.decision, Decision::Cancelled { .. });
@@ -231,7 +248,26 @@ fn render_review(
     let repo = crate::git::repository(&version.workspace.repo);
     let git_commit = version.workspace.commit.as_deref();
     let path = format!("/reviews/{}", version.version);
-    layout(
+    let checks_path = format!("{path}?tab=checks");
+    let (content, diagrams) = match tab {
+        PlanTab::Plan => {
+            let (plan, diagrams) = markdown::render(&version.plan);
+            (
+                html! {
+                    article.card aria-labelledby="plan" {
+                        header { h2 id="plan" { "Implementation plan" } }
+                        div.plan-markdown { (plan) }
+                    }
+                },
+                diagrams,
+            )
+        }
+        PlanTab::Checks => (
+            changes::check_results(&version.checks, &checks_path, None),
+            false,
+        ),
+    };
+    let mut response = layout(
         title,
         html! {
             header.review-header {
@@ -269,9 +305,12 @@ fn render_review(
                 }
             }
             div.review-grid {
-                article.card aria-labelledby="plan" {
-                    header { h2 id="plan" { "Implementation plan" } }
-                    div.plan-markdown { (plan) }
+                div.review-content {
+                    nav.review-tabs aria-label="Plan content" {
+                        (review_tab("Plan", &path, tab == PlanTab::Plan, None))
+                        (review_tab("Checks", &checks_path, tab == PlanTab::Checks, Some(version.checks.len())))
+                    }
+                    (content)
                 }
                 @if history.len() > 1 || cancellable || !matches!(review, Decision::Pending) || matches!(version.decision, Decision::Cancelled { .. }) {
                     div.review-aside.review-sidebar {
@@ -307,7 +346,13 @@ fn render_review(
             }
         },
         diagrams,
-    )
+    ).into_response();
+    if diagrams {
+        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        ));
+    }
+    response
 }
 
 struct RunTrace<'a> {

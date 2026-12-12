@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     agent_config::Config,
     git::RequesterWorktree,
-    revisions,
+    implementation, revisions,
     store::{self, Attribution, ClientIdentity, Error, Store, Submission, Version},
 };
 
@@ -39,18 +39,35 @@ struct Ticket {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct PlanLookup {
+    /// Stable Kaneo ticket ID. Omit only when looking up a pending plan by worktree.
+    ticket_id: Option<String>,
+    /// Canonical Git worktree root. Use only if the ticket ID is not known.
+    worktree_root: Option<String>,
+    /// Enable when the user explicitly asks to start or resume implementation, not to inspect status.
+    #[serde(default)]
+    resume_implementation: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct ReviewWait {
     /// Stable Kaneo ticket ID.
     ticket_id: String,
     /// Exact current version ID to wait for (not its display number).
     version: i64,
+    /// Last check_cursor from the exact version's status or wait response. Pass it to wake on check changes.
+    check_cursor: Option<String>,
+    /// Enable only for a full plan workflow authorized to implement after approval, not a status-only wait.
+    #[serde(default)]
+    continue_after_approval: bool,
 }
 
 #[derive(JsonSchema, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-enum ReviewWaitStatus {
-    Pending,
-    Decided,
+struct ReviewWaitResult {
+    #[serde(flatten)]
+    update: store::ReviewUpdate,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<&'static str>,
 }
 
 #[derive(JsonSchema, Serialize)]
@@ -58,6 +75,20 @@ struct PlanStatus {
     #[serde(flatten)]
     plan: Version,
     review_url: String,
+    check_cursor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<&'static str>,
+}
+
+impl PlanStatus {
+    fn new(base_url: &str, plan: Version) -> Self {
+        Self {
+            review_url: format!("{base_url}/reviews/{}", plan.version),
+            check_cursor: crate::checks::cursor(&plan.checks),
+            plan,
+            next: None,
+        }
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -66,6 +97,8 @@ struct RevisionWait {
     ticket_id: String,
     /// Exact current revision ID, not its display number.
     revision_id: i64,
+    /// Last check_cursor from the exact code revision's status. Wakes the wait on check changes.
+    check_cursor: Option<String>,
 }
 
 #[derive(JsonSchema, Serialize)]
@@ -73,6 +106,7 @@ struct RevisionStatus {
     #[serde(flatten)]
     revision: revisions::Status,
     review_url: String,
+    check_cursor: String,
 }
 
 #[derive(JsonSchema, Serialize)]
@@ -91,7 +125,7 @@ impl ServerHandler for Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Save an immutable plan version for a Kaneo ticket. The new version needs browser review. Returns the version and its review URL."
+        description = "Save an immutable plan version for a Kaneo ticket. A pending plan can be revised before a human decision by supplying its exact version as expected_version. After submitting, post the review URL and continue in the same turn with wait_for_review, using the returned version and check_cursor. A pending submission is not the end of the task."
     )]
     async fn submit_plan(
         &self,
@@ -100,11 +134,13 @@ impl Server {
     ) -> Result<Json<PlanStatus>, ErrorData> {
         let (harness, mcp_client) = submission_identities(input.harness.as_ref(), &context)?;
         let requester_worktree = self.requester_worktree;
-        let plan = self
+        let config = self.config.clone();
+        let base_url = self.base_url.clone();
+        let status = self
             .store
             .run(move |conn| {
                 let requester = requester_worktree.identity(&input.workspace.root)?;
-                store::submit(
+                let plan = store::submit(
                     conn,
                     input,
                     Attribution {
@@ -113,50 +149,85 @@ impl Server {
                         agent_version: harness.version,
                         mcp_client,
                     },
-                )
+                    config.as_deref(),
+                )?;
+                Ok(PlanStatus::new(&base_url, plan))
             })
             .await
             .map_err(tool_error)?;
-        Ok(Json(self.status(plan)))
+        Ok(Json(status))
     }
 
     #[tool(
-        description = "Fetch the current plan version for a Kaneo ticket, with its saved contents, Git worktree, and reviewer decision or feedback."
+        description = "Fetch the current plan for a ticket, or find the unique pending plan by canonical Git worktree root. Returns the plan, browser decision, checks, and check_cursor for waiting on updates. Set resume_implementation=true when asked to pick up authorized implementation, not for a read-only status check."
     )]
     async fn get_plan_status(
         &self,
-        Parameters(input): Parameters<Ticket>,
+        Parameters(input): Parameters<PlanLookup>,
     ) -> Result<Json<PlanStatus>, ErrorData> {
-        let plan = self
+        let base_url = self.base_url.clone();
+        let status = self
             .store
-            .run(move |conn| store::latest(conn, &input.ticket_id))
+            .run(move |conn| {
+                let tx = conn.transaction_with_behavior(if input.resume_implementation {
+                    rusqlite::TransactionBehavior::Immediate
+                } else {
+                    rusqlite::TransactionBehavior::Deferred
+                })?;
+                let plan = match (input.ticket_id, input.worktree_root) {
+                    (Some(ticket), None) => store::latest(&tx, &ticket)?,
+                    (None, Some(root)) => store::pending_in_worktree(&tx, &root)?,
+                    _ => return Err(Error::Invalid("Supply either ticket_id or worktree_root.")),
+                };
+                let approved = plan.decision == store::Decision::Approved && plan.version == plan.current_version;
+                let mut status = PlanStatus::new(&base_url, plan);
+                if input.resume_implementation && approved {
+                    implementation::start(&tx, &status.plan)?;
+                    status.next = Some("Resume the full approved plan. Preserve existing work, complete the remaining acceptance criteria, verify, then commit and submit the revision for Software Factory review. If the current plan already has a code revision, resume its review instead. A partial checkpoint is not a completion condition.");
+                }
+                tx.commit()?;
+                Ok(status)
+            })
             .await
             .map_err(tool_error)?;
-        Ok(Json(self.status(plan)))
+        Ok(Json(status))
     }
 
     #[tool(
-        description = "Wait up to 20 seconds for a browser decision on the exact current plan version. Repeat on pending; on decided, fetch get_plan_status for the decision. Errors if a newer version superseded this one."
+        description = "Wait up to 20 seconds for a browser decision or check change on the exact current plan version. Pass check_cursor from the latest status or checks_changed response. On decided, fetch get_plan_status. Set continue_after_approval only when the user requested implementation after approval; this returns a handoff reminder. Errors if superseded."
     )]
     async fn wait_for_review(
         &self,
         Parameters(input): Parameters<ReviewWait>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<ReviewWaitStatus>, ErrorData> {
-        let decided = tokio::select! {
+    ) -> Result<Json<ReviewWaitResult>, ErrorData> {
+        let update = tokio::select! {
             biased;
             _ = context.ct.cancelled() => return Err(ErrorData::internal_error("Review wait interrupted", None)),
-            result = self.store.wait_for_review(input.ticket_id, input.version, Duration::from_secs(20)) => result.map_err(tool_error)?,
+            result = self.store.wait_for_review(input.ticket_id, input.version, input.check_cursor, Duration::from_secs(20)) => result.map_err(tool_error)?,
         };
-        Ok(Json(if decided {
-            ReviewWaitStatus::Decided
-        } else {
-            ReviewWaitStatus::Pending
-        }))
+        let next = (input.continue_after_approval && matches!(update, store::ReviewUpdate::Decided))
+            .then_some("Fetch the exact plan status. If it is approved and still current, follow the plan-review skill to start or resume implementation after verifying the worktree. Do not stop at an approval recap.");
+        Ok(Json(ReviewWaitResult { update, next }))
     }
 
     #[tool(
-        description = "Record a committed Git snapshot of the current approved plan for local human review. Retains the snapshot locally and returns a review URL. Does not push or open a PR."
+        description = "Report an implementation turn ending, a concrete scope or permission blocker, or an explicitly authorized resume. Factory returns whether to continue, pause, or review the submitted revision. A routine test or build failure is not a blocker."
+    )]
+    async fn report_implementation(
+        &self,
+        Parameters(report): Parameters<implementation::Report>,
+    ) -> Result<Json<implementation::Action>, ErrorData> {
+        let action = self
+            .store
+            .run(move |conn| implementation::report(conn, report))
+            .await
+            .map_err(tool_error)?;
+        Ok(Json(action))
+    }
+
+    #[tool(
+        description = "Record a committed Git snapshot of the current approved plan for local human review. Retains the snapshot locally and returns a review URL and check_cursor. Continue to wait_for_revision_review after submission. Does not push or open a PR."
     )]
     async fn submit_revision(
         &self,
@@ -194,7 +265,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Wait up to 20 seconds for a browser decision on the exact current revision. Repeat on pending. Errors if its revision or approved plan is superseded or cancelled."
+        description = "Wait up to 20 seconds for a browser decision or check change on the exact current code revision. Pass the last check_cursor to wake on check changes. Report meaningful updates and keep waiting if the revision is pending. Errors if its revision or approved plan is superseded or cancelled."
     )]
     async fn wait_for_revision_review(
         &self,
@@ -204,7 +275,7 @@ impl Server {
         let revision = tokio::select! {
             biased;
             _ = context.ct.cancelled() => return Err(ErrorData::internal_error("Revision review wait interrupted", None)),
-            result = revisions::wait(&self.store, input.ticket_id, input.revision_id, Duration::from_secs(20)) => result.map_err(tool_error)?,
+            result = revisions::wait(&self.store, input.ticket_id, input.revision_id, input.check_cursor, Duration::from_secs(20)) => result.map_err(tool_error)?,
         };
         Ok(Json(self.revision_status(revision)))
     }
@@ -212,14 +283,8 @@ impl Server {
     fn revision_status(&self, revision: revisions::Status) -> RevisionStatus {
         RevisionStatus {
             review_url: format!("{}/revisions/{}", self.base_url, revision.revision_id),
+            check_cursor: crate::checks::cursor(&revision.checks),
             revision,
-        }
-    }
-
-    fn status(&self, plan: Version) -> PlanStatus {
-        PlanStatus {
-            review_url: format!("{}/reviews/{}", self.base_url, plan.version),
-            plan,
         }
     }
 }
@@ -289,6 +354,7 @@ pub fn http_router_with_config(
     config: Option<Config>,
 ) -> axum::Router {
     let config = config.map(Arc::new);
+    let lifecycle_store = store.clone();
     let service = StreamableHttpService::new(
         move || {
             Ok(Server {
@@ -304,5 +370,47 @@ pub fn http_router_with_config(
             .enforce_origin_validation()
             .with_json_response(true),
     );
-    axum::Router::new().route_service("/mcp", service)
+    axum::Router::new()
+        .route_service("/mcp", service)
+        .route(
+            "/implementation",
+            axum::routing::post(report_implementation_http),
+        )
+        .with_state(lifecycle_store)
+}
+
+async fn report_implementation_http(
+    axum::extract::State(store): axum::extract::State<Store>,
+    headers: axum::http::HeaderMap,
+    axum::Json(report): axum::Json<implementation::Report>,
+) -> Result<axum::Json<implementation::Action>, (axum::http::StatusCode, &'static str)> {
+    use axum::http::{StatusCode, header, uri::Authority};
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .and_then(|host| host.parse::<Authority>().ok());
+    if headers.contains_key(header::ORIGIN)
+        || !host.is_some_and(|host| matches!(host.host(), "127.0.0.1" | "localhost"))
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Only local harnesses can report implementation progress.",
+        ));
+    }
+    match store
+        .run(move |conn| implementation::report(conn, report))
+        .await
+    {
+        Ok(action) => Ok(axum::Json(action)),
+        Err(Error::Conflict(message)) => Err((StatusCode::CONFLICT, message)),
+        Err(Error::Invalid(message)) => Err((StatusCode::BAD_REQUEST, message)),
+        Err(Error::NotFound) => Err((StatusCode::NOT_FOUND, "Plan not found.")),
+        Err(error) => {
+            eprintln!("Could not record implementation progress: {error}");
+            Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not record implementation progress.",
+            ))
+        }
+    }
 }

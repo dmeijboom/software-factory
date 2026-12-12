@@ -1,8 +1,10 @@
 mod agent_config;
-mod agent_runs;
+mod check_worker;
+mod checks;
 mod directory;
 mod git;
 mod harness;
+mod implementation;
 mod markdown;
 mod mcp;
 mod revisions;
@@ -109,7 +111,7 @@ async fn main() -> anyhow::Result<()> {
             );
             let worker = config
                 .filter(|_| !no_worker)
-                .map(|config| tokio::spawn(agent_runs::work(store.clone(), config)));
+                .map(|config| tokio::spawn(check_worker::work(store.clone(), config)));
             let served = axum::serve(
                 listener,
                 web::router(store, allowed_hosts, git::reviewer_name()),
@@ -123,7 +125,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Worker => {
             if let Some(config) = config {
                 eprintln!("Software Factory agent worker running.");
-                agent_runs::work(store, config).await;
+                check_worker::work(store, config).await;
             } else {
                 eprintln!(
                     "Software Factory agent worker idle: no workflows configured. Restart after adding workflows."

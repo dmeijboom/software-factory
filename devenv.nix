@@ -27,8 +27,10 @@ let
 in
 {
   packages = with pkgs; [
+    fd
     git
     python314
+    ripgrep
     uv
   ];
 

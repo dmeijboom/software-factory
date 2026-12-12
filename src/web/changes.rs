@@ -2,10 +2,11 @@ use axum::extract::Query;
 
 use super::{
     Extension, Form, Html, Path, Redirect, ReviewForm, RunTrace, State, WebError, html,
-    review_layout, reviewer_field, run_facts,
+    review_layout, review_tab, reviewer_field, run_facts,
 };
 use crate::{
-    revisions::{self, CheckStatus, Revision},
+    checks::{Check, Kind, Status},
+    revisions::{self, Revision},
     store::{Decision, Error, REVIEW_STATES, Store},
 };
 
@@ -49,16 +50,54 @@ pub(super) async fn review(
     Extension(reviewer): Extension<Option<String>>,
     Query(query): Query<ReviewQuery>,
 ) -> Result<Html<String>, WebError> {
-    let (revision, diff) = db
+    let (tab, meta) = (query.tab == Tab::Changes, query.meta == MetaTab::Snapshot);
+    let (revision, diff, can_approve) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let revision = revisions::get(&tx, id)?;
             tx.commit()?;
-            let diff = revision.diff();
-            Ok((revision, diff))
+            let can_approve = revision.has_changes() == Ok(true);
+            let needs_preview = tab
+                || meta
+                || revision
+                    .checks
+                    .iter()
+                    .any(|check| check.findings.iter().any(|finding| finding.path.is_some()));
+            let diff = needs_preview.then(|| revision.preview());
+            Ok((revision, diff, can_approve))
         })
         .await?;
-    render(id, &revision, diff, reviewer.as_deref(), query)
+    render(id, &revision, diff, can_approve, reviewer.as_deref(), query)
+}
+
+pub(super) async fn download_patch(
+    State(db): State<Store>,
+    Path(id): Path<i64>,
+) -> Result<axum::response::Response, WebError> {
+    use axum::{body::Body, http::header, response::IntoResponse};
+    let file = db
+        .run(move |conn| {
+            let revision = revisions::get(conn, id)?;
+            crate::git::review_patch(
+                &revision.plan.workspace.root,
+                &revision.base_sha,
+                &revision.head_sha,
+            )
+            .map_err(Error::Conflict)
+        })
+        .await?;
+    let bytes = tokio_util::io::ReaderStream::new(tokio::fs::File::from_std(file));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=revision-{id}.patch"),
+            ),
+        ],
+        Body::from_stream(bytes),
+    )
+        .into_response())
 }
 
 fn status(state: &str, latest: bool) -> (&str, &str) {
@@ -146,64 +185,53 @@ fn check_tag(tone: &str, label: &str) -> maud::Markup {
     html! { span.check-tag data-check-state=(tone) { (label) } }
 }
 
-fn agent_passed(run: &crate::agent_runs::Run) -> bool {
-    run.state == "completed" && run.findings.is_empty()
-}
-
-fn check_results(
-    revision: &Revision,
+pub(super) fn check_results(
+    checks: &[Check],
     refresh: &str,
-    changes: &str,
-    patch: Option<&super::diff::Patch<'_>>,
+    patch: Option<(&str, &super::diff::Patch<'_>)>,
 ) -> maud::Markup {
-    let (checks, runs) = (&revision.checks, &revision.agent_runs);
-    let mut passed = runs.iter().filter(|run| agent_passed(run)).count();
-    let (mut failed, mut skipped) = (0, 0);
-    for check in checks {
-        match check.status {
-            CheckStatus::Passed => passed += 1,
-            CheckStatus::Failed => failed += 1,
-            CheckStatus::Skipped => skipped += 1,
-        }
-    }
+    let pending = checks.iter().filter(|check| check.status.pending()).count();
+    let total = |status| checks.iter().filter(|check| check.status == status).count();
     html! {
         section.card.check-card aria-labelledby="check-results" {
             header {
                 h2 id="check-results" { "Check results" }
-                @if passed + failed + skipped > 0 {
+                @if !checks.is_empty() {
                     div.check-summary {
-                        @if failed > 0 { (check_tag("failed", &format!("{failed} failed"))) }
-                        @if passed > 0 { (check_tag("passed", &format!("{passed} passed"))) }
-                        @if skipped > 0 { (check_tag("skipped", &format!("{skipped} skipped"))) }
+                        @for (status, tone) in [(Status::Failed, "failed"), (Status::Passed, "passed"), (Status::Skipped, "skipped"), (Status::Errored, "failed")] {
+                            @let count = total(status);
+                            @if count > 0 { (check_tag(tone, &format!("{count} {}", status.as_str()))) }
+                        }
+                        @if pending > 0 { (check_tag("advisory", &format!("{pending} pending"))) }
                     }
                 }
-                @if runs.iter().any(|run| matches!(run.state.as_str(), "queued" | "running")) {
+                @if pending > 0 {
                     a.card-action.btn data-variant="outline" data-size="sm" href=(refresh) { "Refresh status" }
                 }
             }
             div {
-                @if checks.is_empty() && runs.is_empty() {
-                    p.check-empty.review-meta { "No checks for this revision." }
+                @if checks.is_empty() {
+                    p.check-empty.review-meta { "No checks for this review." }
                 } @else {
                     ul.check-rows aria-label="Check results" {
                         @for check in checks {
-                            @let (status, icon, key) = match check.status {
-                                CheckStatus::Passed => ("Passed", "✓", "passed"),
-                                CheckStatus::Failed => ("Failed", "×", "failed"),
-                                CheckStatus::Skipped => ("Skipped", "−", "skipped"),
-                            };
-                            li {
-                                div.check-row {
-                                    span.check-icon data-check-state=(key) aria-hidden="true" { (icon) }
-                                    div.check-description {
-                                        strong { (check.name) }
-                                        p.review-meta { "Submitted" @if let Some(details) = &check.details { " · " (details) } }
+                            @if check.kind == Kind::Agent {
+                                (agent_check(check, patch))
+                            } @else {
+                                @let (tone, label) = check_badge(check.status);
+                                @let icon = match check.status { Status::Passed => "✓", Status::Failed => "×", _ => "−" };
+                                li {
+                                    div.check-row {
+                                        span.check-icon data-check-state=(tone) aria-hidden="true" { (icon) }
+                                        div.check-description {
+                                            strong { (check.name) }
+                                            p.review-meta { "Submitted" @if let Some(details) = &check.details { " · " (details) } }
+                                        }
+                                        (check_tag(tone, label))
                                     }
-                                    (check_tag(key, status))
                                 }
                             }
                         }
-                        @for run in runs { (agent_check(run, changes, patch)) }
                     }
                 }
             }
@@ -211,19 +239,44 @@ fn check_results(
     }
 }
 
-fn agent_check(
-    run: &crate::agent_runs::Run,
-    changes: &str,
-    patch: Option<&super::diff::Patch<'_>>,
-) -> maud::Markup {
-    let (tone, result) = match run.state.as_str() {
-        _ if agent_passed(run) => ("passed", "Passed".into()),
-        "completed" if run.findings.len() == 1 => ("advisory", "1 finding".into()),
-        "completed" => ("advisory", format!("{} findings", run.findings.len())),
-        "queued" => ("advisory", "Queued".into()),
-        "running" => ("advisory", "Running".into()),
-        "errored" => ("failed", "Errored".into()),
-        _ => ("advisory", "Unknown".into()),
+fn finding_breakdown(findings: &[crate::checks::Finding]) -> String {
+    use crate::checks::Severity;
+    [
+        Severity::Critical,
+        Severity::High,
+        Severity::Medium,
+        Severity::Low,
+        Severity::Info,
+    ]
+    .iter()
+    .filter_map(|severity| {
+        let count = findings
+            .iter()
+            .filter(|finding| &finding.severity == severity)
+            .count();
+        (count > 0).then(|| format!("{count} {}", severity.label().to_ascii_lowercase()))
+    })
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+fn check_badge(status: Status) -> (&'static str, &'static str) {
+    match status {
+        Status::Queued => ("advisory", "Queued"),
+        Status::Running => ("advisory", "Running"),
+        Status::Passed => ("passed", "Passed"),
+        Status::Failed => ("failed", "Failed"),
+        Status::Skipped => ("skipped", "Skipped"),
+        Status::Errored => ("failed", "Errored"),
+    }
+}
+
+fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) -> maud::Markup {
+    let (tone, label) = check_badge(check.status);
+    let result = match check.findings.len() {
+        0 => label.to_owned(),
+        1 => format!("{label} · 1 finding"),
+        n => format!("{label} · {n} findings"),
     };
     html! {
         li {
@@ -231,36 +284,44 @@ fn agent_check(
                 summary.check-row {
                     span.check-chevron aria-hidden="true" {}
                     span.check-description {
-                        strong { (run.agent) }
+                        strong { (check.name) }
                         span.review-meta.check-source { "Agent · Advisory" }
+                        @if let Some(summary) = &check.details {
+                            span.check-outcome { (summary) }
+                        } @else if !check.findings.is_empty() {
+                            span.check-outcome { (finding_breakdown(&check.findings)) }
+                        }
                     }
                     (check_tag(tone, &result))
                 }
                 div.agent-check-details {
-                    @if let Some(error) = &run.error { p { (error) } }
-                    @if agent_passed(run) { p { "The reviewer reported no findings." } }
-                    @if !run.findings.is_empty() {
+                    @if let Some(error) = &check.error { p { (error) } }
+                    @if check.status == Status::Passed { p { "The reviewer reported no findings." } }
+                    @if !check.findings.is_empty() {
                         ul.agent-findings {
-                            @for finding in &run.findings {
+                            @for finding in &check.findings {
                                 li {
-                                    strong { (finding.severity.label()) ": " (finding.title) }
+                                    div.agent-finding-heading {
+                                        strong { (finding.title) }
+                                        (check_tag("advisory", finding.severity.label()))
+                                    }
                                     @if let Some(path) = &finding.path {
                                         @let location = finding.line.map_or_else(|| path.clone(), |line| format!("{path}:{line}"));
                                         p.review-meta {
-                                            @if let Some(file) = patch.and_then(|patch| patch.file_anchor(path)) {
-                                                a href=(format!("{changes}#{file}")) { (location) }
+                                            @if let Some(href) = patch.and_then(|(changes, patch)| patch.file_anchor(path).map(|file| format!("{changes}#{file}"))) {
+                                                a href=(href) { (location) }
                                             } @else { (location) }
                                         }
                                     }
                                     @if let Some(adr) = &finding.adr { p.review-meta { "ADR: " (adr) } }
-                                    p { (finding.evidence) }
+                                    div.finding-evidence { (crate::markdown::render_finding(&finding.evidence)) }
                                 }
                             }
                         }
                     }
                     dl.agent-check-meta.review-meta {
-                        div { dt { "Model" } dd { (run.model) } }
-                        div { dt { "Run status" } dd { (run.state) } }
+                        @if let Some(model) = &check.model { div { dt { "Model" } dd { (model) } } }
+                        div { dt { "Status" } dd { (check.status.as_str()) } }
                     }
                 }
             }
@@ -271,7 +332,8 @@ fn agent_check(
 fn render(
     id: i64,
     revision: &Revision,
-    diff: Result<String, &str>,
+    diff: Option<Result<String, &str>>,
+    can_approve: bool,
     reviewer: Option<&str>,
     query: ReviewQuery,
 ) -> Result<Html<String>, WebError> {
@@ -292,10 +354,9 @@ fn render(
     let path = format!("/revisions/{id}");
     let patch = diff
         .as_ref()
-        .ok()
+        .and_then(|diff| diff.as_ref().ok())
         .filter(|text| !text.is_empty())
         .map(|text| super::diff::Patch::parse(text));
-    let can_approve = patch.is_some();
     Ok(review_layout(
         title,
         html! {
@@ -343,24 +404,23 @@ fn render(
             div.review-grid {
                 div.review-content {
                     nav.review-tabs aria-label="Revision content" {
-                        a href=(ReviewQuery::link(&path, &Tab::Checks, &query.meta)) aria-current=[(query.tab == Tab::Checks).then_some("page")] {
-                            "Checks"
-                            span.badge data-variant="outline" { (revision.checks.len() + revision.agent_runs.len()) }
-                        }
-                        a href=(ReviewQuery::link(&path, &Tab::Changes, &query.meta)) aria-current=[(query.tab == Tab::Changes).then_some("page")] {
-                            "Changes"
-                        }
+                        (review_tab("Checks", &ReviewQuery::link(&path, &Tab::Checks, &query.meta), query.tab == Tab::Checks, Some(revision.checks.len())))
+                        (review_tab("Changes", &ReviewQuery::link(&path, &Tab::Changes, &query.meta), query.tab == Tab::Changes, None))
                     }
                     @if query.tab == Tab::Changes {
+                        @if can_approve {
+                            a.btn data-variant="outline" data-size="sm" href=(format!("{path}/patch")) { "Download patch" }
+                        }
                         @if let Some(patch) = &patch {
                             div.diff-body { (patch.render()) }
-                        } @else if let Err(message) = diff {
+                        } @else if let Some(Err(message)) = diff {
                             p.review-meta role="status" { (message) }
                         } @else {
                             p.review-meta { "No changes between the recorded base and head." }
                         }
                     } @else {
-                        (check_results(revision, &ReviewQuery::link(&path, &Tab::Checks, &query.meta), &ReviewQuery::link(&path, &Tab::Changes, &query.meta), patch.as_ref()))
+                        @let changes = ReviewQuery::link(&path, &Tab::Changes, &query.meta);
+                        (check_results(&revision.checks, &ReviewQuery::link(&path, &Tab::Checks, &query.meta), patch.as_ref().map(|patch| (changes.as_str(), patch))))
                     }
                 }
                 div.review-aside.review-sidebar {
@@ -377,7 +437,7 @@ fn render(
                         section.card aria-labelledby="decision" {
                             header {
                                 h2 id="decision" { "Your decision" }
-                                @if !can_approve { p { "Approval requires a readable, non-empty diff." } }
+                                @if !can_approve { p { "Approval requires readable Git snapshots with changes." } }
                             }
                             div {
                                 form.decision-actions method="post" action=(format!("{path}/changes")) {

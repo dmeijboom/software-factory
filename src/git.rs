@@ -180,56 +180,146 @@ pub fn full_sha(sha: &str) -> bool {
     matches!(sha.len(), 40 | 64) && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-pub fn review_diff(root: &str, base: &str, head: &str) -> Result<String, &'static str> {
-    use std::{io::Read, process::Stdio};
+const SNAPSHOT_UNAVAILABLE: &str =
+    "The reviewed Git snapshots could not be read from the recorded worktree.";
 
-    const MAX_DIFF: u64 = 512 * 1024;
+fn revision_diff_command(
+    root: &str,
+    base: &str,
+    head: &str,
+    options: &[&str],
+) -> Result<Command, &'static str> {
     if ![base, head].into_iter().all(full_sha) {
         return Err("The revision does not have valid Git snapshot IDs.");
     }
-    let unavailable = "The reviewed Git snapshots could not be read from the recorded worktree.";
-    let mut child = Command::new("git")
-        .current_dir(root)
-        .env("GIT_NO_LAZY_FETCH", "1")
+    let mut command = snapshot_git(root);
+    command
         .args([
-            "--no-pager",
-            "--no-replace-objects",
             "diff",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
-            "--patch",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
             "--ignore-submodules=none",
-            base,
-            head,
-            "--",
         ])
-        .stdout(Stdio::piped())
+        .args(options)
+        .args([base, head, "--"]);
+    Ok(command)
+}
+
+pub fn has_revision_changes(root: &str, base: &str, head: &str) -> Result<bool, &'static str> {
+    use std::process::Stdio;
+    match revision_diff_command(root, base, head, &["--quiet"])?
         .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| unavailable)?;
+        .status()
+        .map_err(|_| SNAPSHOT_UNAVAILABLE)?
+        .code()
+    {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(SNAPSHOT_UNAVAILABLE),
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct ChangedPath {
+    status: String,
+    path: String,
+}
+
+pub fn changed_paths(
+    root: &str,
+    base: &str,
+    head: &str,
+) -> Result<(Vec<ChangedPath>, bool), &'static str> {
+    const MAX_PATHS: usize = 256;
+    let output = revision_diff_command(root, base, head, &["--name-status", "--no-renames", "-z"])?
+        .output()
+        .map_err(|_| SNAPSHOT_UNAVAILABLE)?;
+    if !output.status.success() {
+        return Err(SNAPSHOT_UNAVAILABLE);
+    }
+    let bytes = output.stdout.strip_suffix(&[0]).unwrap_or(&output.stdout);
+    let mut fields = bytes
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty());
+    let mut paths = Vec::new();
+    while let Some(status) = fields.next() {
+        let path = fields.next().ok_or(SNAPSHOT_UNAVAILABLE)?;
+        if paths.len() == MAX_PATHS {
+            return Ok((paths, true));
+        }
+        paths.push(ChangedPath {
+            status: String::from_utf8_lossy(status).into_owned(),
+            path: String::from_utf8_lossy(path).into_owned(),
+        });
+    }
+    Ok((paths, false))
+}
+
+pub fn review_preview(root: &str, base: &str, head: &str) -> Result<String, &'static str> {
+    use std::{io::Read, process::Stdio};
+
+    const MAX_PREVIEW: u64 = 512 * 1024;
+    let mut child = revision_diff_command(
+        root,
+        base,
+        head,
+        &["--patch", "--src-prefix=a/", "--dst-prefix=b/"],
+    )?
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .spawn()
+    .map_err(|_| SNAPSHOT_UNAVAILABLE)?;
     let mut bytes = Vec::new();
-    let read = child.stdout.take().ok_or(unavailable).and_then(|stdout| {
-        stdout
-            .take(MAX_DIFF + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| unavailable)
-    });
-    if read.is_err() || bytes.len() as u64 > MAX_DIFF {
+    let read = child
+        .stdout
+        .take()
+        .ok_or(SNAPSHOT_UNAVAILABLE)
+        .and_then(|stdout| {
+            stdout
+                .take(MAX_PREVIEW + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| SNAPSHOT_UNAVAILABLE)
+        });
+    if read.is_err() || bytes.len() as u64 > MAX_PREVIEW {
         let _ = child.kill();
     }
-    let status = child.wait().map_err(|_| unavailable)?;
+    let status = child.wait().map_err(|_| SNAPSHOT_UNAVAILABLE)?;
     read?;
-    if bytes.len() as u64 > MAX_DIFF {
-        return Err("The diff is larger than 512 KiB and cannot be reviewed here.");
+    if bytes.len() as u64 > MAX_PREVIEW {
+        return Err(
+            "This patch is too large for the inline preview. Download it to review locally.",
+        );
     }
     if !status.success() {
-        return Err(unavailable);
+        return Err(SNAPSHOT_UNAVAILABLE);
     }
     String::from_utf8(bytes)
-        .map_err(|_| "The diff contains text that cannot be displayed as UTF-8.")
+        .map_err(|_| "This patch contains non-UTF-8 text. Download it to review locally.")
+}
+
+pub fn review_patch(root: &str, base: &str, head: &str) -> Result<std::fs::File, &'static str> {
+    use std::{io::Seek, process::Stdio};
+    let mut file = tempfile::tempfile().map_err(|_| "Could not create a temporary patch.")?;
+    let output = file
+        .try_clone()
+        .map_err(|_| "Could not create a temporary patch.")?;
+    let status = revision_diff_command(
+        root,
+        base,
+        head,
+        &["--binary", "--src-prefix=a/", "--dst-prefix=b/"],
+    )?
+    .stdout(output)
+    .stderr(Stdio::null())
+    .status()
+    .map_err(|_| SNAPSHOT_UNAVAILABLE)?;
+    if !status.success() {
+        return Err(SNAPSHOT_UNAVAILABLE);
+    }
+    file.rewind()
+        .map_err(|_| "Could not read the temporary patch.")?;
+    Ok(file)
 }
 
 pub struct Snapshot {
@@ -396,16 +486,91 @@ pub fn common_dir(root: &std::path::Path) -> Option<std::path::PathBuf> {
     std::path::Path::new(path).canonicalize().ok()
 }
 
-pub fn target_document(root: &str, target: &str, path: &str) -> Result<String, &'static str> {
+pub async fn checkout_review_tree(
+    git_dir: &std::path::Path,
+    commit: &str,
+    workdir: &std::path::Path,
+    scratch: &std::path::Path,
+) -> Result<(), &'static str> {
+    use std::process::Stdio;
+
+    let error = "Could not check out the submitted revision for review.";
+    if !full_sha(commit) {
+        return Err(error);
+    }
+    let private_git = scratch.join("checkout.git");
+    let objects = git_dir.join("objects");
+    let git = || {
+        let mut command = tokio::process::Command::new("git");
+        command
+            .current_dir(workdir)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args(["--no-pager", "--no-replace-objects", "--git-dir"])
+            .arg(&private_git)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        command
+    };
+    let format = if commit.len() == 64 { "sha256" } else { "sha1" };
+    if !git()
+        .args([
+            "init",
+            "--bare",
+            "--template=",
+            &format!("--object-format={format}"),
+        ])
+        .status()
+        .await
+        .map_err(|_| error)?
+        .success()
+    {
+        return Err(error);
+    }
+    // Use a private index and config; never run hooks or checkout filters from the source repo.
+    let checkout = || {
+        let mut command = git();
+        command
+            .env("GIT_OBJECT_DIRECTORY", &objects)
+            .arg("--work-tree")
+            .arg(workdir)
+            .args(["-c", "core.bare=false", "-c", "core.symlinks=false"]);
+        command
+    };
+    if !checkout()
+        .args(["read-tree", commit])
+        .status()
+        .await
+        .map_err(|_| error)?
+        .success()
+        || !checkout()
+            .args(["checkout-index", "--all"])
+            .status()
+            .await
+            .map_err(|_| error)?
+            .success()
+    {
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub fn snapshot_document(root: &str, commit: &str, path: &str) -> Result<String, &'static str> {
     use std::{io::Read, process::Stdio};
     const MAX: u64 = 32 * 1024;
     let error =
-        "A configured ADR could not be read as UTF-8 from the target commit (32 KiB limit).";
-    if !full_sha(target) {
+        "A configured ADR could not be read as UTF-8 from the recorded commit (32 KiB limit).";
+    if !full_sha(commit) {
         return Err(error);
     }
     let mut child = snapshot_git(root)
-        .args(["cat-file", "blob", &format!("{target}:{path}")])
+        .args(["cat-file", "blob", &format!("{commit}:{path}")])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

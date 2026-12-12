@@ -1,0 +1,493 @@
+use std::{collections::BTreeSet, path::Path, time::Duration};
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+use crate::{
+    agent_config::{Config, Event, MAX_TIMEOUT, Output, Profile, Repository, Runner},
+    checks::{Finding, Kind, Severity, Status, decode, encode},
+    git, revisions,
+    store::{self, Error, RunOwner, Store},
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewResult {
+    summary: Option<String>,
+    findings: Vec<Finding>,
+}
+
+pub fn enqueue(
+    conn: &Connection,
+    config: &Config,
+    owner: RunOwner,
+    root: &str,
+) -> Result<(), Error> {
+    let event = match owner {
+        RunOwner::Plan(_) => Event::PlanSubmitted,
+        RunOwner::Revision(_) => Event::RevisionSubmitted,
+    };
+    let workflows = config
+        .workflows
+        .iter()
+        .filter(|workflow| workflow.event == event);
+    if workflows.clone().next().is_none() {
+        return Ok(());
+    }
+    let git_dir = git::common_dir(Path::new(root)).ok_or(Error::Invalid(
+        "Could not identify the submitted Git repository.",
+    ))?;
+    let github = workflows
+        .clone()
+        .flat_map(|workflow| &workflow.repositories)
+        .any(|repo| matches!(repo, Repository::Github(_)))
+        .then(|| git::github_origin(&git_dir))
+        .flatten();
+    let (plan, revision) = owner.ids();
+    let mut matched = BTreeSet::new();
+    for workflow in workflows {
+        let applies = workflow.repositories.iter().any(|repo| match repo {
+            Repository::Local(path) => path == &git_dir,
+            Repository::Github(slug) => github.as_ref() == Some(slug),
+        });
+        if applies && matched.insert(&workflow.agent) {
+            conn.execute("INSERT INTO checks (plan_version_id, revision_id, kind, name, status, profile_json, git_dir, adr_paths_json) VALUES (?1, ?2, 'agent', ?3, 'queued', ?4, ?5, ?6)", params![plan, revision, workflow.agent, encode(&workflow.profile)?, git_dir.to_str(), encode(&workflow.adr_paths)?])?;
+        }
+    }
+    Ok(())
+}
+
+struct Job {
+    id: i64,
+    owner: RunOwner,
+    profile: Profile,
+    git_dir: String,
+    adr_paths: Vec<String>,
+}
+
+fn claim(conn: &mut Connection) -> Result<Option<Job>, Error> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute("UPDATE checks SET status = 'errored', error = 'Worker stopped before recording a result.', lease_until = NULL WHERE kind = 'agent' AND status = 'running' AND lease_until <= unixepoch()", [])?;
+    let job = tx
+        .query_row(
+            "UPDATE checks SET status = 'running', lease_until = unixepoch() + ?1
+        WHERE id = (SELECT id FROM checks WHERE kind = 'agent' AND status = 'queued' ORDER BY id LIMIT 1)
+        AND NOT EXISTS (SELECT 1 FROM checks WHERE kind = 'agent' AND status = 'running')
+        RETURNING id, plan_version_id, revision_id, profile_json, git_dir, adr_paths_json",
+            [MAX_TIMEOUT + 60],
+            |row| {
+                Ok(Job {
+                    id: row.get(0)?,
+                    owner: match row.get(1)? {
+                        Some(plan) => RunOwner::Plan(plan),
+                        None => RunOwner::Revision(row.get(2)?),
+                    },
+                    profile: decode(row, 3)?,
+                    git_dir: row.get(4)?,
+                    adr_paths: decode(row, 5)?,
+                })
+            },
+        )
+        .optional()?;
+    tx.commit()?;
+    Ok(job)
+}
+
+fn finish(
+    conn: &Connection,
+    id: i64,
+    result: Result<ReviewResult, &'static str>,
+) -> Result<(), Error> {
+    let (status, details, findings, error) = match result {
+        Ok(result) => (
+            if result.findings.is_empty() {
+                Status::Passed
+            } else {
+                Status::Failed
+            },
+            result.summary,
+            Some(encode(&result.findings)?),
+            None,
+        ),
+        Err(error) => (Status::Errored, None, None, Some(error)),
+    };
+    conn.execute(
+        "UPDATE checks SET status = ?2, details = ?3, findings_json = ?4, error = ?5, lease_until = NULL
+        WHERE id = ?1 AND status = 'running' AND lease_until > unixepoch()",
+        params![id, status.as_str(), details, findings, error],
+    )?;
+    Ok(())
+}
+
+pub async fn work(store: Store, config: Config) {
+    loop {
+        match store.run(claim).await {
+            Ok(Some(job)) => {
+                let id = job.id;
+                let result = tokio::time::timeout(
+                    Duration::from_secs(job.profile.timeout_seconds.into()),
+                    execute(&store, &config, job),
+                )
+                .await
+                .unwrap_or(Err("Agent run timed out."));
+                if let Err(error) = store.run(move |conn| finish(conn, id, result)).await {
+                    eprintln!("Could not record agent run {id}: {error}");
+                }
+                continue;
+            }
+            Ok(None) => (),
+            Err(error) => eprintln!("Could not claim agent run: {error}"),
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+fn previous_plan_review(conn: &Connection, check_id: i64) -> rusqlite::Result<Option<Value>> {
+    conn.query_row(
+        "SELECT prior.plan_version_id, prior.findings_json
+         FROM checks current
+         JOIN versions ON versions.id = current.plan_version_id
+         JOIN checks prior ON prior.plan_version_id = versions.previous_version
+                          AND prior.kind = 'agent' AND prior.name = current.name
+         WHERE current.id = ?1 AND prior.status = 'failed' AND prior.findings_json IS NOT NULL",
+        [check_id],
+        |row| Ok(json!({"plan_version": row.get::<_, i64>(0)?, "findings": decode::<Vec<Finding>>(row, 1)?})),
+    ).optional()
+}
+
+async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResult, &'static str> {
+    let (profile, git_dir, snapshot) = store
+        .run(move |conn| {
+            let snapshot = match job.owner {
+                RunOwner::Plan(id) => {
+                    let plan = store::get(conn, id)?;
+                    let base = plan.workspace.commit;
+                    let previous = previous_plan_review(conn, job.id)?;
+                    snapshot_adrs(&job, &plan.workspace.root, base.as_deref()).map(|adrs| {
+                        let mut input = json!({"plan_version": id, "plan": plan.plan, "base": base, "base_adrs": adrs});
+                        if let Some(previous) = previous {
+                            input["previous_review"] = previous;
+                        }
+                        (input, None)
+                    })
+                }
+                RunOwner::Revision(id) => {
+                    let revision = revisions::get(conn, id)?;
+                    (|| {
+                        let adrs = snapshot_adrs(&job, &revision.plan.workspace.root, Some(&revision.target_sha))?;
+                        let (paths, truncated) = git::changed_paths(&revision.plan.workspace.root, &revision.base_sha, &revision.head_sha)?;
+                        let submitted_checks = revision.checks.iter().filter(|check| check.kind == Kind::Submitted).collect::<Vec<_>>();
+                        let input = json!({"plan_version": revision.plan.version, "plan": revision.plan.plan,
+                            "base": revision.base_sha, "head": revision.head_sha, "target": revision.target_sha,
+                            "changed_paths": paths, "changed_paths_truncated": truncated, "target_adrs": adrs, "submitted_checks": submitted_checks});
+                        Ok((input, Some(revision.head_sha)))
+                    })()
+                }
+            };
+            Ok((job.profile, job.git_dir, snapshot))
+        })
+        .await
+        .map_err(|_| "Could not load the review snapshot.")?;
+    let (Runner::Pi, Output::ReviewFindings) = (&profile.runner, &profile.output);
+    let (input, commit) = snapshot?;
+    pi(config, &profile, input, &git_dir, commit.as_deref()).await
+}
+
+fn snapshot_adrs(job: &Job, root: &str, commit: Option<&str>) -> Result<Vec<Value>, &'static str> {
+    if matches!(job.owner, RunOwner::Plan(_)) && job.adr_paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    if git::common_dir(Path::new(root)).as_deref() != Some(Path::new(&job.git_dir)) {
+        return Err("The recorded Git worktree is no longer in the configured repository.");
+    }
+    let commit = commit.ok_or("The recorded Git commit is missing.")?;
+    job.adr_paths
+        .iter()
+        .map(|path| {
+            let text = git::snapshot_document(root, commit, path)?;
+            Ok(json!({"path": path, "text": text}))
+        })
+        .collect()
+}
+
+async fn pi(
+    config: &Config,
+    profile: &Profile,
+    input: Value,
+    git_dir: &str,
+    commit: Option<&str>,
+) -> Result<ReviewResult, &'static str> {
+    use std::process::Stdio;
+    let unavailable = "Could not start or communicate with Pi.";
+    let scratch = tempfile::tempdir().map_err(|_| unavailable)?;
+    let workdir = scratch.path().join("work");
+    std::fs::create_dir(&workdir).map_err(|_| unavailable)?;
+    if let Some(commit) = commit {
+        git::checkout_review_tree(Path::new(git_dir), commit, &workdir, scratch.path()).await?;
+    }
+    let follow_up = if input.get("previous_review").is_some() {
+        "\n\nFor this plan revision, first verify each previous finding against the current plan. Do not repeat, rename, or broaden a finding that the plan addressed. Report it only if the underlying gap remains, and say precisely what is still missing. Report a new finding only if it is a distinct, material blocker supported by the current plan. Do not move the goalposts by adding optional requirements."
+    } else if commit.is_some() {
+        concat!("\n\n", include_str!("prompts/code-review-output.md"))
+    } else {
+        ""
+    };
+    let mut command = tokio::process::Command::new(&config.pi);
+    command
+        .current_dir(&workdir)
+        .env_clear()
+        .env("HOME", scratch.path())
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("PI_CODING_AGENT_DIR", &config.pi_agent_dir)
+        .env("PI_TELEMETRY", "0")
+        .args([
+            "--mode",
+            "rpc",
+            "--no-session",
+            "--no-extensions",
+            "--no-mcp",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-themes",
+            "--no-context-files",
+            "--no-approve",
+            "--offline",
+        ])
+        .arg("--system-prompt")
+        .arg(format!(
+            "{}\n\n{}{follow_up}",
+            profile.prompt,
+            include_str!("prompts/check-output.md")
+        ))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    if commit.is_none() || profile.tools.is_empty() {
+        command.arg("--no-tools");
+    } else {
+        let extension = scratch.path().join("source-tools.ts");
+        std::fs::write(&extension, include_str!("source-tools.ts")).map_err(|_| unavailable)?;
+        let tools = profile
+            .tools
+            .iter()
+            .map(|tool| tool.name())
+            .collect::<Vec<_>>()
+            .join(",");
+        command
+            .args(["--no-builtin-tools", "--tools", &tools, "--extension"])
+            .arg(extension);
+    }
+    for key in &config.credential_env {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let mut child = command.spawn().map_err(|_| unavailable)?;
+    let mut stdin = child.stdin.take().ok_or(unavailable)?;
+    let mut stdout = BufReader::new(child.stdout.take().ok_or(unavailable)?);
+    let (provider, id) = profile
+        .model
+        .split_once('/')
+        .ok_or("Invalid configured model.")?;
+    send(
+        &mut stdin,
+        json!({"type":"set_model", "id":"model", "provider":provider, "modelId":id}),
+    )
+    .await?;
+    loop {
+        let event = receive(&mut stdout).await?;
+        if event["type"] == "response" && event["id"] == "model" {
+            if event["success"] != true {
+                return Err("Pi could not select the configured model.");
+            }
+            break;
+        }
+    }
+    send(
+        &mut stdin,
+        json!({"id":"review", "type":"prompt", "message":input.to_string()}),
+    )
+    .await?;
+    let mut final_text = None;
+    loop {
+        let event = receive(&mut stdout).await?;
+        match event["type"].as_str() {
+            Some("response")
+                if event["id"] == "review"
+                    && (event["success"] != true || event["data"]["disposition"] != "started") =>
+            {
+                return Err("Pi did not start the agent prompt.");
+            }
+            Some("message_end") if event["message"]["role"] == "assistant" => {
+                let message = &event["message"];
+                final_text = if message["stopReason"] == "stop" {
+                    message["content"].as_array().map(|blocks| {
+                        blocks
+                            .iter()
+                            .filter(|block| block["type"] == "text")
+                            .filter_map(|block| block["text"].as_str())
+                            .collect::<String>()
+                    })
+                } else {
+                    None
+                };
+            }
+            Some("agent_settled") if event["aborted"] == false => break,
+            Some("agent_settled") => return Err("Pi aborted the agent run."),
+            _ => (),
+        }
+    }
+    drop(stdin);
+    if !child.wait().await.map_err(|_| unavailable)?.success() {
+        return Err("Pi exited unsuccessfully.");
+    }
+    let mut result = parse_findings(&final_text.ok_or("Pi produced no completed answer.")?)?;
+    if commit.is_some() {
+        material_code_findings(&mut result);
+    }
+    Ok(result)
+}
+
+async fn send(stdin: &mut tokio::process::ChildStdin, value: Value) -> Result<(), &'static str> {
+    stdin
+        .write_all(format!("{value}\n").as_bytes())
+        .await
+        .map_err(|_| "Could not send an RPC command to Pi.")
+}
+
+async fn receive(
+    stdout: &mut BufReader<tokio::process::ChildStdout>,
+) -> Result<Value, &'static str> {
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    stdout
+        .take(LIMIT + 1)
+        .read_until(b'\n', &mut bytes)
+        .await
+        .map_err(|_| "Could not read Pi RPC output.")?;
+    if bytes.is_empty() {
+        return Err("Pi exited before the run finished.");
+    }
+    if bytes.len() as u64 > LIMIT || !bytes.ends_with(b"\n") {
+        return Err("Invalid Pi RPC record framing or size.");
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "Pi returned invalid RPC JSON.")
+}
+
+fn material_code_findings(result: &mut ReviewResult) {
+    let original_count = result.findings.len();
+    result
+        .findings
+        .retain(|finding| !matches!(finding.severity, Severity::Info | Severity::Low));
+    if result.findings.len() != original_count {
+        result.summary = None;
+    }
+}
+
+fn parse_findings(text: &str) -> Result<ReviewResult, &'static str> {
+    let invalid = "Pi did not return valid review findings.";
+    if text.len() > 64 * 1024 {
+        return Err(invalid);
+    }
+    let result: ReviewResult = serde_json::from_str(text).map_err(|_| invalid)?;
+    let valid = |text: &str, max| !text.trim().is_empty() && text.len() <= max;
+    if result
+        .summary
+        .as_ref()
+        .is_some_and(|summary| !valid(summary, 512))
+        || result.findings.len() > 32
+        || result.findings.iter().any(|finding| {
+            !valid(&finding.title, 256)
+                || !valid(&finding.evidence, 4096)
+                || finding.adr.as_ref().is_some_and(|s| !valid(s, 512))
+                || finding.path.as_ref().is_some_and(|s| !valid(s, 512))
+                || finding
+                    .line
+                    .is_some_and(|line| line == 0 || finding.path.is_none())
+        })
+    {
+        return Err(invalid);
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{material_code_findings, parse_findings};
+
+    #[test]
+    fn migrates_existing_revision_runs() -> rusqlite::Result<()> {
+        let conn = rusqlite::Connection::open_in_memory()?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE versions (id INTEGER PRIMARY KEY);
+             CREATE TABLE revisions (id INTEGER PRIMARY KEY);
+             INSERT INTO versions VALUES (1);
+             INSERT INTO revisions VALUES (1);",
+        )?;
+        conn.execute_batch(include_str!("agent_runs.sql"))?;
+        conn.execute(
+            "INSERT INTO agent_runs (id, revision_id, agent, profile_json, git_dir, adr_paths_json, state, findings_json)
+             VALUES (42, 1, 'reviewer', '{}', '/repo/.git', '[]', 'completed', '[]')",
+            [],
+        )?;
+        conn.execute_batch(include_str!("plan_agent_runs.sql"))?;
+        conn.execute(
+            "INSERT INTO agent_runs (plan_version_id, agent, profile_json, git_dir, adr_paths_json)
+             VALUES (1, 'reviewer', '{}', '/repo/.git', '[]')",
+            [],
+        )?;
+        let migrated: (Option<i64>, i64, String, String) = conn.query_row(
+            "SELECT plan_version_id, revision_id, state, findings_json FROM agent_runs WHERE id = 42",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        assert_eq!(migrated, (None, 1, "completed".into(), "[]".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn informational_code_notes_cannot_fail_a_check() -> anyhow::Result<()> {
+        let parse = |text| parse_findings(text).map_err(|error| anyhow::anyhow!(error));
+        let mut result = parse(
+            r#"{"summary":"One optional follow-up","findings":[{"severity":"info","title":"Check this later","evidence":"Optional"}]}"#,
+        )?;
+        material_code_findings(&mut result);
+        assert!(result.findings.is_empty());
+        assert!(result.summary.is_none());
+        let mut result = parse(
+            r#"{"summary":"Actionable issue","findings":[{"severity":"medium","title":"Real regression","evidence":"Evidence"},{"severity":"low","title":"Small cleanup","evidence":"Optional"}]}"#,
+        )?;
+        material_code_findings(&mut result);
+        assert_eq!(result.findings.len(), 1);
+        assert_eq!(result.findings[0].title, "Real regression");
+        assert!(result.summary.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_only_structured_bounded_findings() {
+        for (text, accepted) in [
+            (r#"{"findings":[]}"#, true),
+            (
+                r#"{"findings":[{"severity":"low","title":"Issue","evidence":"Evidence"}]}"#,
+                true,
+            ),
+            (
+                r#"{"findings":[{"severity":"unknown","title":"Issue","evidence":"Evidence"}]}"#,
+                false,
+            ),
+            (
+                r#"{"findings":[{"severity":"low","title":"Issue","evidence":"Evidence","line":1}]}"#,
+                false,
+            ),
+            ("No findings", false),
+        ] {
+            assert_eq!(parse_findings(text).is_ok(), accepted, "{text}");
+        }
+        assert!(parse_findings(&" ".repeat(64 * 1024 + 1)).is_err());
+    }
+}

@@ -5,6 +5,7 @@ use axum::{
 use tower::ServiceExt;
 
 use crate::{
+    checks::{self, Check, Kind, Status},
     store::{
         self, Attribution, ClientIdentity, Decision, Error, GitIdentity, Kaneo, Store, Submission,
         Workspace,
@@ -39,6 +40,14 @@ fn submission(key: &str, previous: Option<i64>, plan: &str) -> Submission {
 }
 
 fn submit(conn: &mut rusqlite::Connection, input: Submission) -> Result<store::Version, Error> {
+    submit_plan(conn, input, None)
+}
+
+fn submit_plan(
+    conn: &mut rusqlite::Connection,
+    input: Submission,
+    config: Option<&crate::agent_config::Config>,
+) -> Result<store::Version, Error> {
     store::submit(
         conn,
         input,
@@ -54,6 +63,7 @@ fn submit(conn: &mut rusqlite::Connection, input: Submission) -> Result<store::V
                 version: "1.0".into(),
             },
         },
+        config,
     )
 }
 
@@ -135,7 +145,16 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
         Some("Configured Git Name".into()),
     );
     let first = db
-        .run(|conn| submit(conn, submission("first", None, "<script>test</script>")))
+        .run(|conn| {
+            submit(
+                conn,
+                submission(
+                    "first",
+                    None,
+                    "<script>test</script>\n\n```mermaid\nflowchart TD\nA --> B\n```",
+                ),
+            )
+        })
         .await?;
     let root = format!("/reviews/{}", first.version);
     let req = |method: &str, path: &str, host: &str, origin: Option<&str>, body: &'static str| {
@@ -192,6 +211,10 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(body.contains("· Software Factory</title>"));
     assert!(body.contains(">Plan review</span>"));
     assert!(body.contains("&lt;script&gt;test&lt;/script&gt;"));
+    assert!(body.contains("/assets/mermaid.js"));
+    assert!(body.contains(&format!("href=\"{root}\" aria-current=\"page\">Plan")));
+    assert!(body.contains(&format!("href=\"{root}?tab=checks\">Checks")));
+    assert!(!body.contains("Check results"));
     assert!(body.contains("Approve version 1"));
     assert!(body.contains("https://github.com/example/agents"));
     assert!(body.contains("value=\"Configured Git Name\""));
@@ -219,6 +242,21 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(decision_form.contains("data-variant=\"destructive\""));
     assert!(!body.contains("name=\"requester\""));
     assert!(body.contains("work/plan-review"));
+    let checks_url = format!("{root}?tab=checks");
+    let response = app
+        .clone()
+        .oneshot(req("GET", &checks_url, host, None, "")?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 262_144).await?;
+    let body = std::str::from_utf8(&body)?;
+    assert!(body.contains(&format!(
+        "href=\"{checks_url}\" aria-current=\"page\">Checks"
+    )));
+    assert!(body.contains("No checks for this review."));
+    assert!(body.contains("Approve version 1"));
+    assert!(!body.contains("plan-markdown"));
+    assert!(!body.contains("/assets/mermaid.js"));
     assert!(body.contains("56f741d3"));
     assert!(!body.contains("/work/agents"));
     assert!(!body.contains("git@github.com:"));
@@ -444,6 +482,32 @@ async fn migrates_existing_plan_database() -> anyhow::Result<()> {
 }
 
 #[test]
+fn renders_finding_paragraphs_without_active_content() {
+    let rendered = crate::markdown::render_finding(
+        "A restore can discard writes.\n\n**Fix:** Keep writes frozen.\n\n- Verify the result in `v4`.\n- [Example](https://example.test) ![diagram](https://example.test/a.png)\n\n<script>alert(1)</script>",
+    ).0;
+    for expected in [
+        "<p>A restore can discard writes.</p>",
+        "<p><strong>Fix:</strong>",
+        "<ul>",
+        "<code>v4</code>",
+        "Example diagram",
+        "&lt;script&gt;",
+    ] {
+        assert!(
+            rendered.contains(expected),
+            "missing {expected}: {rendered}"
+        );
+    }
+    for forbidden in ["<a ", "<img", "<script>", "example.test"] {
+        assert!(
+            !rendered.contains(forbidden),
+            "unexpected {forbidden}: {rendered}"
+        );
+    }
+}
+
+#[test]
 fn renders_markdown_and_detects_diagrams_without_enabling_raw_html() {
     let source = "## Checks\n\n- [x] Compile **first**\n\n| Task | Result |\n| --- | --- |\n| Build | OK |\n\n<script>alert(1)</script>\n\n[Unsafe](javascript:alert%281%29) and [docs](https://example.com).\n\n```mermaid\nflowchart TD\nA --> B\n```";
     let (page, diagrams) = crate::markdown::render(source);
@@ -563,9 +627,12 @@ async fn review_wait_observes_browser_decisions_and_rejects_stale_versions() -> 
     let first = db
         .run(|conn| submit(conn, submission("first", None, "Initial plan")))
         .await?;
-    let poll = |version, duration| db.wait_for_review("ticket-1".into(), version, duration);
+    let poll = |version, duration| db.wait_for_review("ticket-1".into(), version, None, duration);
     let short = Duration::from_millis(20);
-    assert!(!poll(first.version, short).await?);
+    assert!(matches!(
+        poll(first.version, short).await?,
+        store::ReviewUpdate::Pending
+    ));
 
     let wait = poll(first.version, Duration::from_secs(3));
     tokio::pin!(wait);
@@ -580,7 +647,7 @@ async fn review_wait_observes_browser_decisions_and_rejects_stale_versions() -> 
         )
         .await?;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert!(wait.await?);
+    assert!(matches!(wait.await?, store::ReviewUpdate::Decided));
 
     let second = web_db
         .run(move |conn| {
@@ -593,11 +660,74 @@ async fn review_wait_observes_browser_decisions_and_rejects_stale_versions() -> 
         poll(first.version, short).await,
         Err(Error::Conflict(_))
     ));
-    assert!(poll(second, short).await?);
+    assert!(matches!(
+        poll(second, short).await?,
+        store::ReviewUpdate::Decided
+    ));
     web_db
         .run(move |conn| store::cancel(conn, second, "Reviewer", "No longer needed"))
         .await?;
-    assert!(poll(second, short).await?);
+    assert!(matches!(
+        poll(second, short).await?,
+        store::ReviewUpdate::Decided
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn plan_wait_wakes_on_check_update_and_can_resume_by_worktree() -> anyhow::Result<()> {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("plans.db"))?;
+    let version = db.run(|conn| {
+        let plan = submit(conn, submission("first", None, "Initial plan"))?;
+        assert_eq!(store::pending_in_worktree(conn, &plan.workspace.root)?.version, plan.version);
+        assert!(store::pending_in_worktree(conn, "/other/worktree").is_err());
+        conn.execute("INSERT INTO checks (plan_version_id, kind, name, status, profile_json, git_dir, adr_paths_json) VALUES (?1, 'agent', 'plan-review', 'queued', '{}', '/repo/.git', '[]')", [plan.version])?;
+        Ok(plan.version)
+    }).await?;
+    let wait = |cursor: &str, duration| {
+        db.wait_for_review(
+            "ticket-1".into(),
+            version,
+            Some(cursor.to_owned()),
+            duration,
+        )
+    };
+    let short = Duration::from_millis(20);
+    let waiting = wait("queued", Duration::from_secs(5));
+    tokio::pin!(waiting);
+    assert!(tokio::time::timeout(short, &mut waiting).await.is_err());
+    db.run(move |conn| {
+        conn.execute("UPDATE checks SET status = 'failed', details = 'Rollback gap' WHERE plan_version_id = ?1", [version])?;
+        Ok(())
+    }).await?;
+    let update = tokio::time::timeout(Duration::from_secs(3), waiting).await??;
+    let store::ReviewUpdate::ChecksChanged {
+        checks,
+        check_cursor,
+    } = update
+    else {
+        anyhow::bail!("expected a check change, got {update:?}");
+    };
+    assert_eq!(checks[0].status, Status::Failed);
+    assert_eq!(checks[0].details.as_deref(), Some("Rollback gap"));
+    assert!(matches!(
+        wait(&check_cursor, short).await?,
+        store::ReviewUpdate::Pending
+    ));
+    db.run(move |conn| {
+        let mut other = submission("other", None, "Another plan");
+        other.ticket_id = "ticket-2".into();
+        let other = submit(conn, other)?;
+        assert!(matches!(
+            store::pending_in_worktree(conn, &other.workspace.root),
+            Err(Error::Conflict(_))
+        ));
+        Ok(())
+    })
+    .await?;
     Ok(())
 }
 
@@ -758,11 +888,14 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             for number in [1, 2] {
                 conn.execute(
                     "INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key,
-                  target_branch, target_sha, base_sha, head_sha, checks_json)
-                 VALUES (1, ?1, ?2, ?1, 'main', ?3, ?3, 'unreadable', ?4)",
-                    rusqlite::params![number, plan.version, plan.workspace.commit,
-                        r#"[{"name":"<check>","status":"passed"},{"name":"lint","status":"failed","details":"<failure>"},{"name":"integration","status":"skipped"}]"#],
+                  target_branch, target_sha, base_sha, head_sha)
+                 VALUES (1, ?1, ?2, ?1, 'main', ?3, ?3, 'unreadable')",
+                    rusqlite::params![number, plan.version, plan.workspace.commit],
                 )?;
+                let submitted: Vec<Check> = serde_json::from_str(
+                    r#"[{"name":"<check>","status":"passed"},{"name":"lint","status":"failed","details":"<failure>"},{"name":"integration","status":"skipped"}]"#,
+                ).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+                checks::save_submitted(conn, store::RunOwner::Revision(number), &submitted)?;
             }
             Ok(plan)
         })
@@ -862,7 +995,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
 #[tokio::test]
 async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Result<()> {
     use crate::{
-        agent_config::Config, agent_runs, git::RequesterWorktree::SubmittedRoot, revisions,
+        agent_config::Config, check_worker, git::RequesterWorktree::SubmittedRoot, revisions,
     };
     use std::os::unix::fs::PermissionsExt;
     use std::{fs, path::Path, process::Command, time::Duration};
@@ -937,7 +1070,8 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
     git(&root, &["switch", "-c", "work"])?;
     fs::write(root.join("feature.txt"), "first\n")?;
     fs::write(root.join("ADR.md"), "proposed constraint")?;
-    git(&root, &["add", "feature.txt", "ADR.md"])?;
+    std::os::unix::fs::symlink("/etc/passwd", root.join("link.txt"))?;
+    git(&root, &["add", "feature.txt", "ADR.md", "link.txt"])?;
     git(&root, &["commit", "-m", "Implement plan"])?;
     let head = git(&root, &["rev-parse", "HEAD"])?;
     let pi = dir.path().join("fake-pi");
@@ -949,14 +1083,50 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
             "#!{}\n{}",
             String::from_utf8(shell.stdout)?.trim(),
             r#"
-case " $* " in *' --no-tools '* ) ;; *) exit 1 ;; esac
+case " $* " in
+  *' --no-tools '*) [ -z "$(ls -A)" ] || exit 1 ;;
+  *' --no-builtin-tools --tools read,grep,find,ls --extension '*)
+    [ "$(cat feature.txt)" = first ] || exit 1
+    [ "$(cat ADR.md)" = 'proposed constraint' ] || exit 1
+    [ ! -L link.txt ] && [ "$(cat link.txt)" = /etc/passwd ] || exit 1
+    [ ! -e .git ] && [ ! -e untracked.txt ] || exit 1 ;;
+  *) exit 1 ;;
+esac
+case "$*" in *'Lead with'*|*'lead with the concrete risk'*) ;; *) exit 1 ;; esac
 IFS= read -r model || exit 1
 case "$model" in *'"modelId":"review-model"'* ) ;; *) exit 1 ;; esac
 printf '%s\n' '{"type":"response","id":"model","success":true}'
 IFS= read -r prompt || exit 1
-case "$prompt" in *'target_adrs\":[{\"path\":\"ADR.md\",\"text\":\"approved constraint\"}]'* ) ;; *) exit 1 ;; esac
+case "$prompt" in *'\"diff\"'*|*'diff --git'*) exit 1 ;; esac
+case "$*" in
+  *'exact approved plan'*)
+    case "$prompt" in
+      *'\"changed_paths\"'*'feature.txt'*'\"plan\":\"Implement feature\"'*) title='Plan mismatch' ;;
+      *) exit 1 ;;
+    esac ;;
+  *)
+case "$prompt" in
+  *'base_adrs\":[{\"path\":\"ADR.md\",\"text\":\"approved constraint\"}]'*)
+    case "$prompt" in *'\"diff\"'*) exit 1 ;; esac
+    case "$prompt" in
+      *'\"plan\":\"Draft feature\"'*)
+        case "$prompt" in *'\"previous_review\"'*) exit 1 ;; esac
+        title='Draft finding' ;;
+      *'\"plan\":\"Implement feature\"'*)
+        case "$prompt" in *'\"previous_review\"'*'Draft finding'*) ;; *) exit 1 ;; esac
+        case "$*" in *'verify each previous finding'*) ;; *) exit 1 ;; esac
+        title='Plan finding' ;;
+      *) exit 1 ;;
+    esac ;;
+  *'target_adrs\":[{\"path\":\"ADR.md\",\"text\":\"approved constraint\"}]'*)
+    case "$prompt" in *'\"submitted_checks\"'*'12 tests passed'*) ;; *) exit 1 ;; esac
+    case "$*" in *'Do not turn uncertainty into a finding'*) ;; *) exit 1 ;; esac
+    title='ADR conflict' ;;
+  *) exit 1 ;;
+esac ;;
+esac
 printf '%s\n' '{"type":"response","id":"review","success":true,"data":{"disposition":"started"}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"findings\":[{\"severity\":\"medium\",\"title\":\"ADR conflict\",\"evidence\":\"<not HTML>\",\"path\":\"feature.txt\",\"line\":1,\"adr\":\"ADR.md\"}]}"}]}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"A focused <summary>.\",\"findings\":[{\"severity\":\"medium\",\"title\":\"'"$title"'\",\"evidence\":\"<not HTML>.\\n\\n**Fix:** Check the result.\",\"path\":\"feature.txt\",\"line\":1,\"adr\":\"ADR.md\"}]}"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
 IFS= read -r end || exit 0
 "#
@@ -978,15 +1148,34 @@ pi_agent_dir = {:?}
 runner = "pi"
 model = "fixture/review-model"
 prompt_file = "review.md"
-tools = "snapshot-readonly"
+tools = ["read", "grep", "find", "ls"]
 output = "review-findings"
 timeout_seconds = 5
 [[workflows]]
 on = "revision.submitted"
 agent = "adr-review"
-input = "revision-snapshot"
 repositories = ["github:example/review-repo"]
 adr_paths = ["ADR.md"]
+[agents.plan-review]
+runner = "pi"
+model = "fixture/review-model"
+prompt_file = "review.md"
+tools = []
+output = "review-findings"
+timeout_seconds = 5
+[[workflows]]
+on = "plan.submitted"
+agent = "plan-review"
+repositories = ["github:example/review-repo"]
+adr_paths = ["ADR.md"]
+[builtin_agents.plan-alignment]
+tools = ["read", "grep", "find", "ls"]
+model = "fixture/review-model"
+timeout_seconds = 5
+[[workflows]]
+on = "revision.submitted"
+agent = "builtin:plan-alignment"
+repositories = ["github:example/review-repo"]
 "#,
             pi,
             dir.path()
@@ -994,6 +1183,15 @@ adr_paths = ["ADR.md"]
     )?;
     let config = Config::discover(None, Some(dir.path()))?
         .ok_or_else(|| anyhow::anyhow!("default agent workflow should be active"))?;
+    let invalid_config = config_dir.join("invalid.toml");
+    let invalid = fs::read_to_string(&config_file)?.replace(
+        "on = \"revision.submitted\"\nagent = \"builtin:plan-alignment\"",
+        "on = \"plan.submitted\"\nagent = \"builtin:plan-alignment\"",
+    );
+    fs::write(&invalid_config, invalid)?;
+    let error = Config::discover(Some(&invalid_config), None)
+        .expect_err("plan alignment requires a revision");
+    assert!(format!("{error:#}").contains("builtin:plan-alignment requires"));
     let db = Store::open(dir.path().join("plans.db"))?;
     let request = move |plan_version_id,
                         expected_revision,
@@ -1010,22 +1208,53 @@ adr_paths = ["ADR.md"]
         agent_model: "test/code-model".into(),
         agent_session_id: Some("code-session".into()),
         agent_reasoning: Some("medium".into()),
-        checks: vec![revisions::Check {
+        checks: vec![Check {
             name: "cargo test".into(),
-            status: revisions::CheckStatus::Passed,
+            status: Status::Passed,
+            kind: Kind::Submitted,
+            model: None,
+            error: None,
+            findings: Vec::new(),
             details: Some("12 tests passed".into()),
         }],
     };
-    let (plan, first) = db
+    let dir_for_unmatched = tempfile::tempdir()?;
+    git(dir_for_unmatched.path(), &["init"])?;
+    let (draft, plan, first) = db
         .run({
             let (base, head, root, request) =
                 (base.clone(), head.clone(), root.clone(), request.clone());
             let config = config.clone();
             move |conn| {
-                let mut input = submission("plan", None, "Implement feature");
-                input.workspace.root = request(0, None, "", "").worktree_root;
-                input.workspace.commit = Some(base.clone());
-                let plan = submit(conn, input)?.version;
+                let input = |key, previous, text| {
+                    let mut input = submission(key, previous, text);
+                    input.workspace.root = request(0, None, "", "").worktree_root;
+                    input.workspace.commit = Some(base.clone());
+                    input
+                };
+                let mut unmatched = input("unmatched", None, "Another repository");
+                unmatched.ticket_id = "other-ticket".into();
+                unmatched.workspace.root = dir_for_unmatched.path().to_string_lossy().into_owned();
+                let unmatched = submit_plan(conn, unmatched, Some(&config))?.version;
+                assert!(checks::list(conn, store::RunOwner::Plan(unmatched))?.is_empty());
+                let draft =
+                    submit_plan(conn, input("draft", None, "Draft feature"), Some(&config))?
+                        .version;
+                let plan = submit_plan(
+                    conn,
+                    input("plan", Some(draft), "Implement feature"),
+                    Some(&config),
+                )?
+                .version;
+                let retry = submit_plan(
+                    conn,
+                    input("plan", Some(draft), "Implement feature"),
+                    Some(&config),
+                )?;
+                assert_eq!(retry.version, plan);
+                let runs = checks::list(conn, store::RunOwner::Plan(plan))?;
+                assert_eq!(runs.len(), 1);
+                assert_eq!(runs[0].status, Status::Queued);
                 assert!(revisions::latest_status(conn, "ticket-1")?.is_none());
                 assert!(matches!(
                     submit_revision(
@@ -1077,9 +1306,16 @@ adr_paths = ["ADR.md"]
                     &config,
                 )?;
                 assert_eq!(first.revision_id, retry.revision_id);
-                let runs = agent_runs::list(conn, first.revision_id)?;
-                assert_eq!(runs.len(), 1);
-                assert_eq!(runs[0].state, "queued");
+                let runs = checks::list(conn, store::RunOwner::Revision(first.revision_id))?;
+                assert_eq!(runs.len(), 3);
+                assert_eq!(runs[0].kind, Kind::Submitted);
+                assert_eq!(runs[0].status, Status::Passed);
+                assert_eq!(runs[2].name, "builtin:plan-alignment");
+                assert!(
+                    runs[1..]
+                        .iter()
+                        .all(|check| check.kind == Kind::Agent && check.status == Status::Queued)
+                );
                 assert_eq!(first.base_sha, base);
                 assert_eq!(first.target_sha, base);
                 assert_eq!(first.head_sha, head);
@@ -1120,17 +1356,60 @@ adr_paths = ["ADR.md"]
                     submit_revision(conn, different, SubmittedRoot, &config),
                     Err(Error::Conflict(_))
                 ));
-                Ok((plan, first.revision_id))
+                Ok((draft, plan, first.revision_id))
             }
         })
         .await?;
-    let worker = tokio::spawn(agent_runs::work(db.clone(), config.clone()));
+    let review_page = |path: String| {
+        let db = db.clone();
+        async move {
+            let response = web::router(db, vec!["127.0.0.1:8401".into()], None)
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .header("host", "127.0.0.1:8401")
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            Ok::<_, anyhow::Error>(String::from_utf8(
+                to_bytes(response.into_body(), usize::MAX).await?.to_vec(),
+            )?)
+        }
+    };
+    let checks_url = format!("/reviews/{plan}?tab=checks");
+    let body = review_page(checks_url.clone()).await?;
+    assert!(body.contains("Queued"));
+    assert!(body.contains(&format!("href=\"{checks_url}\">Refresh status")));
+    git(&root, &["switch", "-c", "after-submit"])?;
+    fs::write(root.join("feature.txt"), "not the submitted content\n")?;
+    git(
+        &root,
+        &["commit", "-am", "Advance checkout after submission"],
+    )?;
+    fs::write(root.join("untracked.txt"), "untracked\n")?;
+    let initial = revisions::wait(&db, "ticket-1".into(), first, None, Duration::ZERO).await?;
+    let initial_cursor = checks::cursor(&initial.checks);
+    let worker = tokio::spawn(check_worker::work(db.clone(), config.clone()));
+    let updated = tokio::time::timeout(
+        Duration::from_secs(3),
+        revisions::wait(
+            &db,
+            "ticket-1".into(),
+            first,
+            Some(initial_cursor.clone()),
+            Duration::from_secs(20),
+        ),
+    )
+    .await??;
+    assert_eq!(updated.decision, Decision::Pending);
+    assert_ne!(checks::cursor(&updated.checks), initial_cursor);
     let result = tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             let runs = db
-                .run(move |conn| Ok(agent_runs::list(conn, first)?))
+                .run(move |conn| Ok(checks::list(conn, store::RunOwner::Revision(first))?))
                 .await?;
-            if runs[0].state == "errored" || runs[0].state == "completed" {
+            if runs.iter().all(|check| !check.status.pending()) {
                 break Ok::<_, Error>(runs);
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -1138,21 +1417,42 @@ adr_paths = ["ADR.md"]
     })
     .await;
     worker.abort();
+    git(&root, &["switch", "work"])?;
+    fs::remove_file(root.join("untracked.txt"))?;
     let runs = result??;
-    assert_eq!(runs[0].state, "completed", "{:?}", runs[0].error);
-    assert_eq!(runs[0].findings[0].title, "ADR conflict");
-    let response = web::router(db.clone(), vec!["127.0.0.1:8401".into()], None)
-        .oneshot(
-            Request::builder()
-                .uri(format!("/revisions/{first}"))
-                .header("host", "127.0.0.1:8401")
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+    assert_eq!(runs[0].status, Status::Passed);
+    assert_eq!(runs[1].status, Status::Failed, "{:?}", runs[1].error);
+    assert_eq!(runs[1].findings[0].title, "ADR conflict");
+    assert_eq!(runs[2].status, Status::Failed, "{:?}", runs[2].error);
+    assert_eq!(runs[2].findings[0].title, "Plan mismatch");
+    for (id, finding) in [(draft, "Draft finding"), (plan, "Plan finding")] {
+        let runs = db
+            .run(move |conn| Ok(checks::list(conn, store::RunOwner::Plan(id))?))
+            .await?;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, Status::Failed, "{:?}", runs[0].error);
+        assert_eq!(runs[0].findings[0].title, finding);
+        let body = review_page(format!("/reviews/{id}?tab=checks")).await?;
+        for value in [
+            "Check results",
+            "Agent · Advisory",
+            "1 failed",
+            "Failed · 1 finding",
+            "A focused &lt;summary&gt;.",
+            finding,
+            "&lt;not HTML&gt;.",
+            "<p><strong>Fix:</strong> Check the result.</p>",
+        ] {
+            assert!(body.contains(value), "missing {value}");
+        }
+        assert!(!body.contains("ADR conflict"));
+        assert!(!body.contains("Refresh status"));
+    }
+    let body = review_page(format!("/revisions/{first}")).await?;
     for value in [
         "adr-review",
+        "builtin:plan-alignment",
+        "Plan mismatch",
         "fixture/review-model",
         "<details class=\"agent-check\">",
         "Agent · Advisory",
@@ -1175,7 +1475,7 @@ adr_paths = ["ADR.md"]
             *sha
         );
     }
-    let poll = |id| revisions::wait(&db, "ticket-1".into(), id, Duration::ZERO);
+    let poll = |id| revisions::wait(&db, "ticket-1".into(), id, None, Duration::ZERO);
     assert_eq!(poll(first).await?.decision, Decision::Pending);
     db.run(move |conn| {
         revisions::decide(
@@ -1192,7 +1492,12 @@ adr_paths = ["ADR.md"]
     );
 
     fs::write(root.join("feature.txt"), "second\n")?;
-    git(&root, &["commit", "-am", "Address feedback"])?;
+    fs::write(
+        root.join("package-lock.json"),
+        "large lockfile line\n".repeat(40_000),
+    )?;
+    git(&root, &["add", "feature.txt", "package-lock.json"])?;
+    git(&root, &["commit", "-m", "Address feedback"])?;
     let next_head = git(&root, &["rev-parse", "HEAD"])?;
     let second = db
         .run(move |conn| {
@@ -1222,6 +1527,25 @@ adr_paths = ["ADR.md"]
             Ok(second.revision_id)
         })
         .await?;
+    let large_revision = review_page(format!("/revisions/{second}?tab=changes")).await?;
+    assert!(large_revision.contains("too large for the inline preview"));
+    assert!(large_revision.contains("Download patch"));
+    let download = web::router(db.clone(), vec!["127.0.0.1:8401".into()], None)
+        .oneshot(
+            Request::builder()
+                .uri(format!("/revisions/{second}/patch"))
+                .header("host", "127.0.0.1:8401")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(download.status(), StatusCode::OK);
+    assert_eq!(
+        download.headers()["content-disposition"],
+        "attachment; filename=revision-2.patch"
+    );
+    let patch = to_bytes(download.into_body(), usize::MAX).await?;
+    assert!(patch.len() > 512 * 1024);
+    assert!(String::from_utf8_lossy(&patch).contains("+++ b/package-lock.json"));
     assert!(matches!(poll(first).await, Err(Error::Conflict(_))));
     git(&root, &["switch", "main"])?;
     db.run(move |conn| revisions::decide(conn, second, Decision::Approved, "Reviewer"))
@@ -1268,4 +1592,77 @@ fn revision_submission_requires_structured_checks() {
             "{checks}"
         );
     }
+}
+
+#[tokio::test]
+async fn factory_persists_implementation_continuations_and_yields_to_code_review()
+-> anyhow::Result<()> {
+    use crate::implementation::{Action, Event, Report, report};
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("plans.db");
+    let version = Store::open(path.clone())?
+        .run(|conn| {
+            let plan = submit(conn, submission("first", None, "Finish implementation"))?;
+            let input = |event| Report {
+                ticket_id: plan.ticket_id.clone(),
+                plan_version_id: plan.version,
+                worktree_root: plan.workspace.root.clone(),
+                event,
+            };
+            let ended = || {
+                input(Event::TurnEnded {
+                    progress: "a".repeat(64),
+                })
+            };
+            assert!(matches!(report(conn, ended()), Err(Error::Conflict(_))));
+            store::decide(conn, plan.version, Decision::Approved, "Reviewer")?;
+            let mut wrong_tree = ended();
+            wrong_tree.worktree_root.push_str("/other");
+            assert!(matches!(report(conn, wrong_tree), Err(Error::Conflict(_))));
+            assert_eq!(report(conn, ended())?, Action::Continue { attempt: 1 });
+            assert_eq!(report(conn, ended())?, Action::Continue { attempt: 2 });
+            Ok(plan.version)
+        })
+        .await?;
+    let db = Store::open(path)?;
+    db.run(move |conn| {
+        let input = |event| Report {
+            ticket_id: "ticket-1".into(), plan_version_id: version,
+            worktree_root: "/work/agents".into(), event,
+        };
+        let changed = || input(Event::TurnEnded { progress: "b".repeat(64) });
+        assert_eq!(report(conn, changed())?, Action::Continue { attempt: 3 });
+        assert_eq!(report(conn, changed())?, Action::Continue { attempt: 4 });
+        assert!(matches!(report(conn, changed())?, Action::Paused { .. }));
+        let explicit = Action::Paused { reason: "Requires a scope decision".into() };
+        assert_eq!(report(conn, input(Event::Blocked { reason: "Requires a scope decision".into() }))?, explicit);
+        assert_eq!(report(conn, changed())?, explicit);
+        assert_eq!(report(conn, input(Event::Resume))?, Action::Continue { attempt: 0 });
+        assert_eq!(report(conn, changed())?, Action::Continue { attempt: 1 });
+        conn.execute("INSERT INTO changes (id, ticket_id) VALUES (1, 'ticket-1')", [])?;
+        conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1, 1, ?1, 'first-revision', 'main', 'target', 'base', 'head')", [version])?;
+        assert_eq!(report(conn, changed())?, Action::ReviewRevision { revision_id: 1 });
+        submit(conn, submission("new", Some(version), "Supersede plan"))?;
+        assert!(matches!(report(conn, changed()), Err(Error::Conflict(_))));
+        Ok(())
+    }).await?;
+    let app = crate::mcp::http_router(db, "http://127.0.0.1:8401".into());
+    for (host, origin) in [
+        ("external.test:8402", None),
+        ("127.0.0.1:8402", Some("http://external.test")),
+    ] {
+        let mut request = Request::post("/implementation")
+            .header("host", host)
+            .header("content-type", "application/json");
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
+        let response = app.clone().oneshot(request.body(Body::from(serde_json::json!({
+            "ticket_id": "ticket-1", "plan_version_id": version, "worktree_root": "/work/agents",
+            "event": "turn_ended", "progress": "a".repeat(64)
+        }).to_string()))?).await?;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    Ok(())
 }

@@ -1,5 +1,18 @@
 use maud::PreEscaped;
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, html::push_html};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html::push_html};
+
+pub fn render_finding(source: &str) -> PreEscaped<String> {
+    let mut html = String::new();
+    let events = Parser::new(source).filter_map(|event| match event {
+        Event::Html(text) | Event::InlineHtml(text) => Some(Event::Text(text)),
+        Event::Start(Tag::Link { .. } | Tag::Image { .. })
+        | Event::End(TagEnd::Link | TagEnd::Image) => None,
+        Event::SoftBreak => Some(Event::HardBreak),
+        _ => Some(event),
+    });
+    push_html(&mut html, events);
+    PreEscaped(html)
+}
 
 pub fn render(source: &str) -> (PreEscaped<String>, bool) {
     let mut diagrams = false;

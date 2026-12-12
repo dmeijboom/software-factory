@@ -1,3 +1,4 @@
+use crate::checks::{self, Check, Kind};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::store::{self, ClientIdentity, Decision, Error, RunOwner, RunProvenance, Version};
@@ -18,7 +19,6 @@ pub struct Revision {
     pub head_sha: String,
     pub source_branch: Option<String>,
     pub checks: Vec<Check>,
-    pub agent_runs: Vec<crate::agent_runs::Run>,
     pub submitted_at: String,
     pub feedback: Option<String>,
     pub reviewed_by: Option<String>,
@@ -33,8 +33,12 @@ impl Revision {
             && self.current_approved_plan()
     }
 
-    pub fn diff(&self) -> Result<String, &'static str> {
-        crate::git::review_diff(&self.plan.workspace.root, &self.base_sha, &self.head_sha)
+    pub fn preview(&self) -> Result<String, &'static str> {
+        crate::git::review_preview(&self.plan.workspace.root, &self.base_sha, &self.head_sha)
+    }
+
+    pub fn has_changes(&self) -> Result<bool, &'static str> {
+        crate::git::has_revision_changes(&self.plan.workspace.root, &self.base_sha, &self.head_sha)
     }
 }
 
@@ -85,7 +89,6 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         base_sha,
         head_sha,
         source_branch,
-        checks,
         submitted_at,
         feedback,
         reviewed_by,
@@ -93,7 +96,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
     ) = conn
         .query_row(
             "SELECT r.change_id, r.plan_version_id, r.target_branch, r.target_sha, r.base_sha,
-                r.head_sha, r.source_branch, r.checks_json, r.submitted_at, r.feedback,
+                r.head_sha, r.source_branch, r.submitted_at, r.feedback,
                 r.reviewed_by, r.decided_at
          FROM revisions r JOIN changes c ON c.id = r.change_id
          JOIN versions v ON v.id = r.plan_version_id AND v.ticket_id = c.ticket_id
@@ -108,19 +111,10 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
-                    serde_json::from_str::<Vec<Check>>(&r.get::<_, String>(7)?).map_err(
-                        |error| {
-                            rusqlite::Error::FromSqlConversionFailure(
-                                7,
-                                rusqlite::types::Type::Text,
-                                Box::new(error),
-                            )
-                        },
-                    )?,
+                    r.get(7)?,
                     r.get(8)?,
                     r.get(9)?,
                     r.get(10)?,
-                    r.get(11)?,
                 ))
             },
         )
@@ -147,8 +141,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         base_sha,
         head_sha,
         source_branch,
-        checks,
-        agent_runs: crate::agent_runs::list(conn, id)?,
+        checks: checks::list(conn, RunOwner::Revision(id))?,
         submitted_at,
         feedback,
         reviewed_by,
@@ -175,7 +168,7 @@ pub fn decide(
             "Only the latest pending revision of the current approved plan can receive a decision.",
         ));
     }
-    if state == "approved" && revision.diff().map_err(Error::Conflict)?.is_empty() {
+    if state == "approved" && !revision.has_changes().map_err(Error::Conflict)? {
         return Err(Error::Conflict(
             "No changes between the recorded base and head.",
         ));
@@ -187,37 +180,6 @@ pub fn decide(
     )?;
     tx.commit()?;
     Ok(())
-}
-
-#[derive(Clone, Debug, schemars::JsonSchema, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CheckStatus {
-    Passed,
-    Failed,
-    Skipped,
-}
-
-#[derive(Clone, Debug, schemars::JsonSchema, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Check {
-    /// Check name or command, e.g. cargo test --locked.
-    pub name: String,
-    pub status: CheckStatus,
-    /// Optional result summary, not a full log or raw credentials.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub details: Option<String>,
-}
-
-impl Check {
-    fn valid(&self) -> bool {
-        !self.name.trim().is_empty()
-            && self.name.len() <= 256
-            && !self.name.chars().any(char::is_control)
-            && self
-                .details
-                .as_ref()
-                .is_none_or(|details| details.len() <= 4096)
-    }
 }
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
@@ -257,6 +219,7 @@ pub struct Status {
     pub number: i64,
     pub plan_version_id: i64,
     pub plan_current_and_approved: bool,
+    pub checks: Vec<Check>,
     pub run: RunProvenance,
     pub worktree_root: String,
     pub head_sha: String,
@@ -308,6 +271,7 @@ fn status(conn: &Connection, id: i64) -> Result<Status, Error> {
         target_sha: revision.target_sha,
         decision,
         reviewed_by: revision.reviewed_by,
+        checks: revision.checks,
     })
 }
 
@@ -337,13 +301,11 @@ pub fn submit(
             "Supply a full Git head and a nonempty idempotency key.",
         ));
     }
-    if input.checks.len() > 64 || input.checks.iter().any(|entry| !entry.valid()) {
+    if input.checks.len() > 64 || input.checks.iter().any(|entry| !entry.valid_submission()) {
         return Err(Error::Invalid(
-            "Submit up to 64 checks with names of 1–256 bytes and details of at most 4,096 bytes.",
+            "Submit up to 64 submitted checks with passed, failed, or skipped status, names of 1–256 bytes, and details of at most 4,096 bytes.",
         ));
     }
-    let checks = serde_json::to_string(&input.checks)
-        .map_err(|_| Error::Invalid("Could not encode the check results."))?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let plan = store::latest(&tx, &input.ticket_id)?;
     if input.plan_version_id != plan.version || plan.decision != Decision::Approved {
@@ -374,9 +336,9 @@ pub fn submit(
     let retry = tx
         .query_row(
             "SELECT r.id, (r.plan_version_id = ?3 AND r.head_sha = ?4 AND r.target_branch = ?5
-                AND r.checks_json = ?6 AND r.number = COALESCE((SELECT prior.number + 1
-                    FROM revisions prior WHERE prior.id = ?7 AND prior.change_id = r.change_id),
-                    CASE WHEN ?7 IS NULL THEN 1 ELSE 0 END))
+                AND r.number = COALESCE((SELECT prior.number + 1
+                    FROM revisions prior WHERE prior.id = ?6 AND prior.change_id = r.change_id),
+                    CASE WHEN ?6 IS NULL THEN 1 ELSE 0 END))
          FROM revisions r JOIN changes c ON c.id = r.change_id
          WHERE c.ticket_id = ?1 AND r.idempotency_key = ?2",
             params![
@@ -385,7 +347,6 @@ pub fn submit(
                 input.plan_version_id,
                 input.head_sha,
                 input.target_ref,
-                checks,
                 input.expected_revision
             ],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
@@ -393,7 +354,12 @@ pub fn submit(
         .optional()?;
     if let Some((id, same_payload)) = retry {
         let saved = status(&tx, id)?;
-        if !same_payload || saved.run.agent != run.agent {
+        let same_checks = saved
+            .checks
+            .iter()
+            .filter(|check| check.kind == Kind::Submitted)
+            .eq(&input.checks);
+        if !same_payload || !same_checks || saved.run.agent != run.agent {
             return Err(Error::Conflict(
                 "This revision idempotency key was already used with a different payload.",
             ));
@@ -406,10 +372,7 @@ pub fn submit(
         ));
     }
     let snapshot = git::snapshot(root, plan_base, &input.head_sha, &input.target_ref)?;
-    if git::review_diff(root, &snapshot.base, &input.head_sha)
-        .map_err(Error::Invalid)?
-        .is_empty()
-    {
+    if !git::has_revision_changes(root, &snapshot.base, &input.head_sha).map_err(Error::Invalid)? {
         return Err(Error::Invalid(
             "No changes between the target merge base and worktree HEAD.",
         ));
@@ -420,9 +383,9 @@ pub fn submit(
     )?;
     let id = tx.query_row(
         "INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch,
-          target_sha, base_sha, head_sha, source_branch, checks_json)
+          target_sha, base_sha, head_sha, source_branch)
          SELECT c.id, COALESCE((SELECT MAX(number) FROM revisions WHERE change_id = c.id), 0) + 1,
-                ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
+                ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
         params![
             input.ticket_id,
             input.plan_version_id,
@@ -431,15 +394,15 @@ pub fn submit(
             snapshot.target,
             snapshot.base,
             input.head_sha,
-            snapshot.source,
-            checks
+            snapshot.source
         ],
         |row| row.get(0),
     )?;
     run.save(&tx, RunOwner::Revision(id))?;
+    checks::save_submitted(&tx, RunOwner::Revision(id), &input.checks)?;
     git::retain_snapshot(root, &[&snapshot.target, &snapshot.base, &input.head_sha])?;
     if let Some(config) = config {
-        crate::agent_runs::enqueue(&tx, config, id, root)?;
+        crate::check_worker::enqueue(&tx, config, RunOwner::Revision(id), root)?;
     }
     let submitted = status(&tx, id)?;
     tx.commit()?;
@@ -450,6 +413,7 @@ pub async fn wait(
     store: &store::Store,
     ticket: String,
     id: i64,
+    check_cursor: Option<String>,
     duration: std::time::Duration,
 ) -> Result<Status, Error> {
     let ticket = std::sync::Arc::<str>::from(ticket);
@@ -462,7 +426,12 @@ pub async fn wait(
             .ok_or(Error::Conflict(
                 "The revision or its plan is no longer current and approved for review.",
             ))?;
-        if current.decision != Decision::Pending || tokio::time::Instant::now() >= deadline {
+        if current.decision != Decision::Pending
+            || check_cursor
+                .as_deref()
+                .is_some_and(|cursor| cursor != checks::cursor(&current.checks))
+            || tokio::time::Instant::now() >= deadline
+        {
             return Ok(current);
         }
         tokio::time::sleep_until(

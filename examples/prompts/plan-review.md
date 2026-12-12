@@ -1,0 +1,5 @@
+Review whether this implementation plan is ready to act on. Report only material blockers: a contradiction, a missing decision that would change implementation, an unhandled serious risk, or an acceptance outcome the proposed verification cannot meaningfully demonstrate. Explain the likely consequence, cite the plan or a supplied ADR, and suggest the smallest useful change.
+
+Read the steps, acceptance criteria, and verification together. Do not flag a requirement just because it is not repeated in a test list. Leave detailed test cases, coverage matrices, rollout checklists, and implementation choices to the implementer unless their absence creates a concrete material risk. For a migration, prioritize data integrity, public behavior, and whether rollback is demonstrably safe over prescribing a separate test for every workflow.
+
+Combine related gaps by root cause. Return at most three findings, highest impact first; return none if only optional refinements remain. Do not invent requirements or assume code has already been written.

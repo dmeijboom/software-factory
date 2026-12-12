@@ -512,9 +512,20 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   transform: rotate(45deg);
 }
 .agent-check[open] .check-chevron::before { transform: rotate(135deg); }
-.agent-check-details { padding: .75rem 1rem .75rem 2.5rem; border-top: 1px solid var(--border); font-size: .875rem; overflow-wrap: anywhere; }
+.agent-check-details { padding: .75rem; border-top: 1px solid var(--border); font-size: .875rem; overflow-wrap: anywhere; }
 .agent-findings { display: grid; gap: .75rem; }
 .agent-findings a { text-decoration: underline; }
 .agent-check-meta { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin-top: .5rem; }
 .agent-check-meta > div { display: flex; flex-wrap: wrap; gap: .35rem; }
 .agent-check-meta dd { color: var(--foreground); }
+
+.check-outcome { display: block; margin-top: .375rem; }
+.agent-findings > li { padding: .75rem; border: 1px solid var(--border); border-radius: var(--radius); }
+.agent-findings > li > p, .finding-evidence { margin-top: .375rem; }
+.finding-evidence > * + * { margin-top: .5rem; }
+.finding-evidence :is(ul, ol) { padding-inline-start: 1.25rem; }
+.finding-evidence ul { list-style: disc; }
+.finding-evidence ol { list-style: decimal; }
+.finding-evidence pre { overflow-x: auto; }
+
+.agent-finding-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: .5rem; }

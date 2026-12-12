@@ -3,17 +3,40 @@ pi = "/absolute/path/to/pi"
 pi_agent_dir = "/absolute/path/to/dedicated/pi-agent-config"
 credential_env = ["ANTHROPIC_API_KEY"]
 
+[builtin_agents.plan-alignment]
+tools = ["read", "grep", "find", "ls"]
+model = "anthropic/claude-sonnet-4-6"
+timeout_seconds = 180
+
+[[workflows]]
+on = "revision.submitted"
+agent = "builtin:plan-alignment"
+repositories = ["github:example/repo"]
+
 [agents.adr-review]
 runner = "pi"
 model = "anthropic/claude-sonnet-4-6"
 prompt_file = "prompts/adr-review.md"
-tools = "snapshot-readonly"
+tools = ["read", "grep", "find", "ls"]
 output = "review-findings"
 timeout_seconds = 180
 
 [[workflows]]
 on = "revision.submitted"
 agent = "adr-review"
-input = "revision-snapshot"
 repositories = ["github:example/repo"] # Or use an absolute checkout path.
+adr_paths = ["docs/adr/0001-example.md"]
+
+[agents.plan-review]
+runner = "pi"
+model = "anthropic/claude-sonnet-4-6"
+prompt_file = "prompts/plan-review.md"
+tools = []
+output = "review-findings"
+timeout_seconds = 180
+
+[[workflows]]
+on = "plan.submitted"
+agent = "plan-review"
+repositories = ["github:example/repo"]
 adr_paths = ["docs/adr/0001-example.md"]

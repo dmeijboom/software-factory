@@ -84,6 +84,15 @@ pub enum RunOwner {
     Revision(i64),
 }
 
+impl RunOwner {
+    pub fn ids(self) -> (Option<i64>, Option<i64>) {
+        match self {
+            Self::Plan(id) => (Some(id), None),
+            Self::Revision(id) => (None, Some(id)),
+        }
+    }
+}
+
 impl RunProvenance {
     pub fn new(
         requester: GitIdentity,
@@ -165,10 +174,7 @@ impl RunProvenance {
     }
 
     pub fn save(&self, conn: &Connection, owner: RunOwner) -> Result<()> {
-        let (plan, revision) = match owner {
-            RunOwner::Plan(id) => (Some(id), None),
-            RunOwner::Revision(id) => (None, Some(id)),
-        };
+        let (plan, revision) = owner.ids();
         let (Some(requester), Some(agent), Some(peer)) =
             (&self.requester, &self.agent, &self.mcp_client)
         else {
@@ -263,11 +269,23 @@ pub struct Version {
     pub agent: Option<Agent>,
     pub mcp_client: Option<ClientIdentity>,
     pub reviewed_by: Option<String>,
+    pub checks: Vec<crate::checks::Check>,
     pub plan: String,
     pub decision: Decision,
     pub previous_decision: Option<Decision>,
     pub submitted_at: String,
     pub decided_at: Option<String>,
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ReviewUpdate {
+    Pending,
+    Decided,
+    ChecksChanged {
+        check_cursor: String,
+        checks: Vec<crate::checks::Check>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -291,6 +309,9 @@ impl Store {
             include_str!("revisions.sql"),
             include_str!("provenance.sql"),
             include_str!("agent_runs.sql"),
+            include_str!("plan_agent_runs.sql"),
+            include_str!("checks.sql"),
+            include_str!("implementation.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -324,13 +345,16 @@ impl Store {
         &self,
         ticket_id: String,
         version: i64,
+        check_cursor: Option<String>,
         wait: Duration,
-    ) -> Result<bool> {
+    ) -> Result<ReviewUpdate> {
         let deadline = tokio::time::Instant::now() + wait;
         let ticket_id = std::sync::Arc::<str>::from(ticket_id);
+        let check_cursor = check_cursor.map(std::sync::Arc::<str>::from);
         loop {
             let id = ticket_id.clone();
-            let decided = self
+            let observed = check_cursor.clone();
+            let update = self
                 .run(move |conn| {
                     let current = latest(conn, &id)?;
                     if current.version != version {
@@ -338,11 +362,23 @@ impl Store {
                             "Plan version changed while waiting for review.",
                         ));
                     }
-                    Ok(current.decision != Decision::Pending)
+                    if current.decision != Decision::Pending {
+                        return Ok(ReviewUpdate::Decided);
+                    }
+                    if let Some(observed) = observed {
+                        let check_cursor = crate::checks::cursor(&current.checks);
+                        if check_cursor != observed.as_ref() {
+                            return Ok(ReviewUpdate::ChecksChanged {
+                                check_cursor,
+                                checks: current.checks,
+                            });
+                        }
+                    }
+                    Ok(ReviewUpdate::Pending)
                 })
                 .await?;
-            if decided || tokio::time::Instant::now() >= deadline {
-                return Ok(decided);
+            if !matches!(update, ReviewUpdate::Pending) || tokio::time::Instant::now() >= deadline {
+                return Ok(update);
             }
             tokio::time::sleep_until(
                 deadline.min(tokio::time::Instant::now() + Duration::from_secs(1)),
@@ -356,6 +392,7 @@ pub fn submit(
     conn: &mut Connection,
     input: Submission,
     attribution: Attribution,
+    config: Option<&crate::agent_config::Config>,
 ) -> Result<Version> {
     for value in [
         &input.ticket_id,
@@ -496,6 +533,9 @@ pub fn submit(
         |row| row.get(0),
     )?;
     run.save(&tx, RunOwner::Plan(id))?;
+    if let Some(config) = config {
+        crate::check_worker::enqueue(&tx, config, RunOwner::Plan(id), &input.workspace.root)?;
+    }
     let version = get(&tx, id)?;
     tx.commit()?;
     Ok(version)
@@ -567,9 +607,11 @@ pub fn cancel(conn: &mut Connection, id: i64, actor: &str, reason: &str) -> Resu
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Version> {
-    conn.query_row(&format!("{SELECT} WHERE v.id = ?1"), [id], version_from_row)
-        .optional()?
-        .ok_or(Error::NotFound)
+    conn.query_row(&format!("{SELECT} WHERE v.id = ?1"), [id], |row| {
+        version_from_row(conn, row)
+    })
+    .optional()?
+    .ok_or(Error::NotFound)
 }
 
 pub struct VersionEntry {
@@ -597,10 +639,36 @@ pub fn latest(conn: &Connection, ticket: &str) -> Result<Version> {
     conn.query_row(
         &format!("{SELECT} WHERE v.ticket_id = ?1 ORDER BY v.number DESC LIMIT 1"),
         [ticket],
-        version_from_row,
+        |row| version_from_row(conn, row),
     )
     .optional()?
     .ok_or(Error::NotFound)
+}
+
+pub fn pending_in_worktree(conn: &Connection, root: &str) -> Result<Version> {
+    if !std::path::Path::new(root).is_absolute() || root.len() > 4096 {
+        return Err(Error::Invalid(
+            "Supply a canonical absolute Git worktree root.",
+        ));
+    }
+    let mut statement = conn.prepare(
+        "SELECT v.id FROM versions v JOIN tickets t ON v.ticket_id = t.id
+         WHERE t.root = ?1 AND v.state = 'pending' AND v.cancelled_at IS NULL
+         AND v.number = (SELECT MAX(number) FROM versions WHERE ticket_id = t.id)
+         LIMIT 2",
+    )?;
+    let ids = statement
+        .query_map([root], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    match ids.as_slice() {
+        [id] => get(conn, *id),
+        [] => Err(Error::Invalid(
+            "No pending plan in this worktree. Supply the ticket ID to look up another plan.",
+        )),
+        _ => Err(Error::Conflict(
+            "Multiple pending plans in this worktree. Supply the ticket ID.",
+        )),
+    }
 }
 
 const SELECT: &str = "SELECT v.id, v.number,
@@ -613,7 +681,7 @@ const SELECT: &str = "SELECT v.id, v.number,
     FROM versions v JOIN tickets t ON v.ticket_id = t.id
     LEFT JOIN run_provenance p ON p.plan_version_id = v.id";
 
-fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
+fn version_from_row(conn: &Connection, row: &Row<'_>) -> rusqlite::Result<Version> {
     let state: String = row.get(8)?;
     let review = match state.as_str() {
         "pending" => Decision::Pending,
@@ -636,6 +704,7 @@ fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
     };
     let provenance = RunProvenance::from_row(row, 23)?;
     Ok(Version {
+        checks: crate::checks::list(conn, RunOwner::Plan(row.get(0)?))?,
         version: row.get(0)?,
         number: row.get(1)?,
         current_version: row.get(2)?,
