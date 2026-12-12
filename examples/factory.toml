@@ -15,5 +15,5 @@ timeout_seconds = 180
 on = "revision.submitted"
 agent = "adr-review"
 input = "revision-snapshot"
-repositories = ["/absolute/path/to/a/repository/checkout"]
+repositories = ["github:example/repo"] # Or use an absolute checkout path.
 adr_paths = ["docs/adr/0001-example.md"]

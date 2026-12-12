@@ -19,8 +19,14 @@ pub struct Config {
 pub struct Workflow {
     pub agent: String,
     pub profile: Profile,
-    pub repositories: Vec<PathBuf>,
+    pub repositories: Vec<Repository>,
     pub adr_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Repository {
+    Local(PathBuf),
+    Github(String),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -81,7 +87,7 @@ struct Rule {
     on: Event,
     agent: String,
     input: Input,
-    repositories: Vec<PathBuf>,
+    repositories: Vec<String>,
     #[serde(default)]
     adr_paths: Vec<String>,
 }
@@ -229,21 +235,27 @@ impl Config {
             let repositories = rule
                 .repositories
                 .into_iter()
-                .map(|root| {
+                .map(|value| {
+                    let selector = if let Some(slug) = value.strip_prefix("github:") {
+                        Repository::Github(crate::git::github_slug(slug).with_context(|| {
+                            format!("invalid GitHub repository selector: {value}")
+                        })?)
+                    } else {
+                        let root = Path::new(&value);
+                        ensure!(
+                            root.is_absolute(),
+                            "expected an absolute checkout path or github:owner/repo: {value}"
+                        );
+                        Repository::Local(crate::git::common_dir(root).with_context(|| {
+                            format!("resolving Git directory for {}", root.display())
+                        })?)
+                    };
                     ensure!(
-                        root.is_absolute(),
-                        "repository checkout paths must be absolute"
+                        matches.insert((rule.agent.clone(), selector.clone())),
+                        "duplicate workflow for {} and {value}",
+                        rule.agent
                     );
-                    let git_dir = crate::git::common_dir(&root).with_context(|| {
-                        format!("resolving Git directory for {}", root.display())
-                    })?;
-                    ensure!(
-                        matches.insert((rule.agent.clone(), git_dir.clone())),
-                        "duplicate workflow for {} and {}",
-                        rule.agent,
-                        root.display()
-                    );
-                    Ok(git_dir)
+                    Ok(selector)
                 })
                 .collect::<anyhow::Result<_>>()?;
             workflows.push(Workflow {

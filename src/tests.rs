@@ -919,6 +919,15 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
         .ok_or_else(|| anyhow::anyhow!("Worktree path must be UTF-8"))?
         .to_owned();
     git(&root, &["init", "-b", "main"])?;
+    git(
+        &root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:Example/Review-Repo.git",
+        ],
+    )?;
     git(&root, &["config", "user.name", "Code Submitter"])?;
     git(&root, &["config", "user.email", "code@example.test"])?;
     fs::write(root.join("ADR.md"), "approved constraint")?;
@@ -976,12 +985,11 @@ timeout_seconds = 5
 on = "revision.submitted"
 agent = "adr-review"
 input = "revision-snapshot"
-repositories = [{:?}]
+repositories = ["github:example/review-repo"]
 adr_paths = ["ADR.md"]
 "#,
             pi,
-            dir.path(),
-            root
+            dir.path()
         ),
     )?;
     let config = Config::discover(None, Some(dir.path()))?

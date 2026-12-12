@@ -86,6 +86,39 @@ pub struct Repository {
     pub github_checkout: bool,
 }
 
+pub fn github_slug(value: &str) -> Option<String> {
+    let (owner, repo) = value.split_once('/')?;
+    (is_slug(owner) && is_slug(repo)).then(|| value.to_ascii_lowercase())
+}
+
+fn is_slug(value: &str) -> bool {
+    !matches!(value, "" | "." | "..")
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+pub fn github_origin(git_dir: &std::path::Path) -> Option<String> {
+    let output = Command::new("git")
+        .args(["config", "--no-includes", "--null", "--file"])
+        .arg(git_dir.join("config"))
+        .args(["--get-all", "remote.origin.url"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let url = std::str::from_utf8(&output.stdout)
+        .ok()?
+        .strip_suffix('\0')?;
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    repository(url)
+        .github_url
+        .and_then(|url| github_slug(url.strip_prefix("https://github.com/")?))
+}
+
 pub fn repository(value: &str) -> Repository {
     let local = value.starts_with(['/', '.']) || value.starts_with("file://");
     let remote = if local {
@@ -117,11 +150,6 @@ pub fn repository(value: &str) -> Repository {
     let repo = parts.next().unwrap_or_default();
     let org = parts.next().unwrap_or_default();
     let parent = parts.next();
-    let is_slug = |s: &str| {
-        !matches!(s, "" | "." | "..")
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
     if is_slug(org)
         && is_slug(repo)
         && (remote.is_some() || !local && parent.is_none() || local && parent == Some("github.com"))
@@ -396,4 +424,33 @@ pub fn target_document(root: &str, target: &str, path: &str) -> Result<String, &
         return Err(error);
     }
     String::from_utf8(bytes).map_err(|_| error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_origin_requires_one_github_remote() -> anyhow::Result<()> {
+        let git_dir = tempfile::tempdir()?;
+        let config = git_dir.path().join("config");
+        for (urls, expected) in [
+            ("url = git@github.com:Owner/Repo.git", Some("owner/repo")),
+            (
+                "url = https://github.com/owner/repo.git",
+                Some("owner/repo"),
+            ),
+            ("url = https://github.com.evil.example/owner/repo.git", None),
+            ("url = /work/github.com/owner/repo.git", None),
+            (
+                "url = git@github.com:owner/repo.git\nurl = git@github.com:owner/other.git",
+                None,
+            ),
+            ("", None),
+        ] {
+            std::fs::write(&config, format!("[remote \"origin\"]\n{urls}\n"))?;
+            assert_eq!(github_origin(git_dir.path()).as_deref(), expected, "{urls}");
+        }
+        Ok(())
+    }
 }

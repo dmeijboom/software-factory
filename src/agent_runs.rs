@@ -1,4 +1,4 @@
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeSet, path::Path, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::{
-    agent_config::{Config, MAX_TIMEOUT, Output, Profile, Runner, Tools},
+    agent_config::{Config, MAX_TIMEOUT, Output, Profile, Repository, Runner, Tools},
     git, revisions,
     store::{Error, Store},
 };
@@ -65,8 +65,20 @@ pub fn enqueue(conn: &Connection, config: &Config, revision: i64, root: &str) ->
     let git_dir = git::common_dir(Path::new(root)).ok_or(Error::Invalid(
         "Could not identify the revision's Git repository.",
     ))?;
+    let github = config
+        .workflows
+        .iter()
+        .flat_map(|workflow| &workflow.repositories)
+        .any(|repo| matches!(repo, Repository::Github(_)))
+        .then(|| git::github_origin(&git_dir))
+        .flatten();
+    let mut matched = BTreeSet::new();
     for workflow in &config.workflows {
-        if workflow.repositories.contains(&git_dir) {
+        let applies = workflow.repositories.iter().any(|repo| match repo {
+            Repository::Local(path) => path == &git_dir,
+            Repository::Github(slug) => github.as_ref() == Some(slug),
+        });
+        if applies && matched.insert(&workflow.agent) {
             conn.execute("INSERT INTO agent_runs (revision_id, agent, profile_json, git_dir, adr_paths_json) VALUES (?1, ?2, ?3, ?4, ?5)", params![revision, workflow.agent, encode(&workflow.profile)?, git_dir.to_str(), encode(&workflow.adr_paths)?])?;
         }
     }
