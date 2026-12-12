@@ -305,59 +305,77 @@ fn render_review(
     )
 }
 
+struct RunTrace<'a> {
+    requester: Option<&'a store::GitIdentity>,
+    agent: Option<&'a store::Agent>,
+    mcp_client: Option<&'a store::ClientIdentity>,
+    submitted_by: Option<&'a str>,
+    reviewed_by: Option<&'a str>,
+    submitted_at: &'a str,
+}
+
 fn run_trace(version: &Version) -> Markup {
-    let legacy_bridge = version.mcp_client.is_none()
-        && version
-            .agent
-            .as_ref()
-            .is_some_and(|agent| crate::harness::is_plan_review_bridge(&agent.name));
     html! {
         @if version.agent.is_some() || version.requester.is_some() || version.submitted_by.is_some() || version.reviewed_by.is_some() {
             section.run-trace aria-label="Run provenance" {
-                dl.run-facts {
-                    @if let Some(agent) = &version.agent {
-                        @let harness = crate::harness::Harness::from_client(&agent.name);
-                        @if !legacy_bridge {
-                            div.run-harness {
-                                dt { "Harness" }
-                                dd {
-                                    (harness.icon())
-                                    span { strong { (harness.name) } span.run-version { (agent.version) } }
-                                }
-                            }
+                (run_facts(RunTrace {
+                    requester: version.requester.as_ref(), agent: version.agent.as_ref(),
+                    mcp_client: version.mcp_client.as_ref(), submitted_by: version.submitted_by.as_deref(),
+                    reviewed_by: version.reviewed_by.as_deref(), submitted_at: &version.submitted_at,
+                }))
+            }
+        }
+    }
+}
+
+fn run_facts(trace: RunTrace<'_>) -> Markup {
+    let legacy_bridge = trace.mcp_client.is_none()
+        && trace
+            .agent
+            .is_some_and(|agent| crate::harness::is_plan_review_bridge(&agent.name));
+    html! {
+        dl.run-facts {
+            @if let Some(agent) = trace.agent {
+                @let harness = crate::harness::Harness::from_client(&agent.name);
+                @if !legacy_bridge {
+                    div.run-harness {
+                        dt { "Harness" }
+                        dd {
+                            (harness.icon())
+                            span { strong { (harness.name) } span.run-version { (agent.version) } }
                         }
-                        @if let Some(model) = &agent.model {
-                            div {
-                                dt { "Model" }
-                                dd { code { (model) } }
-                            }
-                        }
-                    }
-                    @if let Some(requester) = &version.requester {
-                        div {
-                            dt { "Requester" }
-                            dd { strong { (requester.name) } span.review-meta.run-email { (requester.email) } }
-                        }
-                    } @else if let Some(submitter) = &version.submitted_by {
-                        div { dt { "Submitted by" } dd { (submitter) } }
-                    }
-                    @if let Some(reviewer) = &version.reviewed_by {
-                        div { dt { "Reviewer" } dd { (reviewer) } }
                     }
                 }
-                @if let Some(agent) = &version.agent {
-                    dl.run-context {
-                        div { dt { "Submitted" } dd { time datetime=(format!("{}Z", version.submitted_at.replace(' ', "T"))) { (version.submitted_at) " UTC" } } }
-                        @if let Some(reasoning) = &agent.reasoning { div { dt { "Reasoning" } dd { (reasoning) } } }
-                        @if let Some(session) = &agent.session_id { div { dt { "Session" } dd { code { (session) } } } }
-                        @if let Some(peer) = &version.mcp_client {
-                            @if crate::harness::Harness::from_client(&peer.name).name != crate::harness::Harness::from_client(&agent.name).name || peer.version != agent.version {
-                                div { dt { "MCP client" } dd { (peer.name) " " (peer.version) } }
-                            }
-                        } @else if legacy_bridge {
-                            div { dt { "MCP client" } dd { (agent.name) " " (agent.version) } }
-                        }
+                @if let Some(model) = &agent.model {
+                    div {
+                        dt { "Model" }
+                        dd { code { (model) } }
                     }
+                }
+            }
+            @if let Some(requester) = trace.requester {
+                div {
+                    dt { "Requester" }
+                    dd { strong { (requester.name) } span.review-meta.run-email { (requester.email) } }
+                }
+            } @else if let Some(submitter) = trace.submitted_by {
+                div { dt { "Submitted by" } dd { (submitter) } }
+            }
+            @if let Some(reviewer) = trace.reviewed_by {
+                div { dt { "Reviewer" } dd { (reviewer) } }
+            }
+        }
+        @if let Some(agent) = trace.agent {
+            dl.run-context {
+                div { dt { "Submitted" } dd { time datetime=(format!("{}Z", trace.submitted_at.replace(' ', "T"))) { (trace.submitted_at) " UTC" } } }
+                @if let Some(reasoning) = &agent.reasoning { div { dt { "Reasoning" } dd { (reasoning) } } }
+                @if let Some(session) = &agent.session_id { div { dt { "Session" } dd { code { (session) } } } }
+                @if let Some(peer) = trace.mcp_client {
+                    @if crate::harness::Harness::from_client(&peer.name).name != crate::harness::Harness::from_client(&agent.name).name || peer.version != agent.version {
+                        div { dt { "MCP client" } dd { (peer.name) " " (peer.version) } }
+                    }
+                } @else if legacy_bridge {
+                    div { dt { "MCP client" } dd { (agent.name) " " (agent.version) } }
                 }
             }
         }

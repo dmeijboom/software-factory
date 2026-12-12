@@ -72,6 +72,132 @@ pub struct Attribution {
     pub mcp_client: ClientIdentity,
 }
 
+#[derive(Debug, Default, PartialEq, Eq, JsonSchema, Serialize)]
+pub struct RunProvenance {
+    pub requester: Option<GitIdentity>,
+    pub agent: Option<Agent>,
+    pub mcp_client: Option<ClientIdentity>,
+}
+
+pub enum RunOwner {
+    Plan(i64),
+    Revision(i64),
+}
+
+impl RunProvenance {
+    pub fn new(
+        requester: GitIdentity,
+        harness: ClientIdentity,
+        peer: ClientIdentity,
+        model: String,
+        session_id: Option<String>,
+        reasoning: Option<String>,
+    ) -> Result<Self> {
+        let trace_field = |value: &str| {
+            !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+        };
+        if !trace_field(&model) {
+            return Err(Error::Invalid("Record the model used for the submission."));
+        }
+        if [&session_id, &reasoning]
+            .into_iter()
+            .flatten()
+            .any(|value| !trace_field(value))
+        {
+            return Err(Error::Invalid(
+                "Session ID and reasoning must be nonempty and at most 256 bytes.",
+            ));
+        }
+        if session_id
+            .as_deref()
+            .is_some_and(|id| id.contains(['/', '\\']))
+        {
+            return Err(Error::Invalid("Provide a harness session ID, not a path."));
+        }
+        if [&harness.name, &harness.version, &peer.name, &peer.version]
+            .into_iter()
+            .any(|value| !trace_field(value))
+        {
+            return Err(Error::Invalid(
+                "Record the harness and MCP client names and versions.",
+            ));
+        }
+        Ok(Self {
+            requester: Some(requester),
+            agent: Some(Agent {
+                name: harness.name,
+                version: harness.version,
+                model: Some(model),
+                session_id,
+                reasoning,
+            }),
+            mcp_client: Some(peer),
+        })
+    }
+
+    fn from_row(row: &Row<'_>, i: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            requester: match row.get::<_, Option<String>>(i)? {
+                Some(name) => Some(GitIdentity {
+                    name,
+                    email: row.get(i + 1)?,
+                }),
+                None => None,
+            },
+            agent: match row.get::<_, Option<String>>(i + 2)? {
+                Some(name) => Some(Agent {
+                    name,
+                    version: row.get(i + 3)?,
+                    model: row.get(i + 4)?,
+                    session_id: row.get(i + 5)?,
+                    reasoning: row.get(i + 6)?,
+                }),
+                None => None,
+            },
+            mcp_client: match row.get::<_, Option<String>>(i + 7)? {
+                Some(name) => Some(ClientIdentity {
+                    name,
+                    version: row.get(i + 8)?,
+                }),
+                None => None,
+            },
+        })
+    }
+
+    pub fn save(&self, conn: &Connection, owner: RunOwner) -> Result<()> {
+        let (plan, revision) = match owner {
+            RunOwner::Plan(id) => (Some(id), None),
+            RunOwner::Revision(id) => (None, Some(id)),
+        };
+        let (Some(requester), Some(agent), Some(peer)) =
+            (&self.requester, &self.agent, &self.mcp_client)
+        else {
+            return Err(Error::Invalid("Missing run provenance."));
+        };
+        conn.execute(
+            "INSERT INTO run_provenance (plan_version_id, revision_id, requester_name, requester_email,
+              agent_name, agent_version, agent_model, agent_session_id, agent_reasoning, mcp_client_name, mcp_client_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![plan, revision, requester.name, requester.email, agent.name, agent.version,
+                agent.model, agent.session_id, agent.reasoning, peer.name, peer.version],
+        )?;
+        Ok(())
+    }
+
+    pub fn for_revision(conn: &Connection, id: i64) -> Result<Self> {
+        Ok(conn
+            .query_row(
+                "SELECT requester_name, requester_email, agent_name, agent_version, agent_model,
+                    agent_session_id, agent_reasoning, mcp_client_name, mcp_client_version
+             FROM run_provenance WHERE revision_id = ?1",
+                [id],
+                |row| Self::from_row(row, 0),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Submission {
     /// Stable Kaneo ticket ID.
@@ -163,6 +289,7 @@ impl Store {
             include_str!("run.sql"),
             include_str!("mcp_client.sql"),
             include_str!("revisions.sql"),
+            include_str!("provenance.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -260,39 +387,17 @@ pub fn submit(
             "Workspace commit must be a full Git HEAD hash.",
         ))?;
 
-    let trace_field = |value: &str| {
-        !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
-    };
-    if !trace_field(&input.agent_model) {
-        return Err(Error::Invalid(
-            "Record the model used to generate the plan.",
-        ));
-    }
-    if [&input.agent_session_id, &input.agent_reasoning]
-        .into_iter()
-        .flatten()
-        .any(|value| !trace_field(value))
-    {
-        return Err(Error::Invalid(
-            "Session ID and reasoning must be nonempty and at most 256 bytes.",
-        ));
-    }
-    if input
-        .agent_session_id
-        .as_deref()
-        .is_some_and(|id| id.contains(['/', '\\']))
-    {
-        return Err(Error::Invalid("Provide a harness session ID, not a path."));
-    }
-    if !trace_field(&attribution.agent_name)
-        || !trace_field(&attribution.agent_version)
-        || !trace_field(&attribution.mcp_client.name)
-        || !trace_field(&attribution.mcp_client.version)
-    {
-        return Err(Error::Invalid(
-            "Record the harness and MCP client names and versions.",
-        ));
-    }
+    let run = RunProvenance::new(
+        attribution.requester,
+        ClientIdentity {
+            name: attribution.agent_name,
+            version: attribution.agent_version,
+        },
+        attribution.mcp_client,
+        input.agent_model,
+        input.agent_session_id,
+        input.agent_reasoning,
+    )?;
     for value in [
         &input.kaneo.ticket_key,
         &input.kaneo.title,
@@ -339,11 +444,8 @@ pub fn submit(
                 && previous == input.expected_version
                 && version.workspace == input.workspace
                 && version.kaneo == input.kaneo
-                && version.agent.as_ref().is_some_and(|agent| {
-                    agent.model.as_ref() == Some(&input.agent_model)
-                        && agent.session_id == input.agent_session_id
-                        && agent.reasoning == input.agent_reasoning
-                }) {
+                && version.agent == run.agent
+            {
                 Ok(version)
             } else {
                 Err(Error::Conflict(
@@ -374,10 +476,8 @@ pub fn submit(
     let number = current.map_or(1, |plan| plan.number + 1);
     let id = tx.query_row(
         "INSERT INTO versions (ticket_id, number, plan, idempotency_key, previous_version,
-           ticket_key, ticket_title, ticket_url, board_id, board_name, git_commit, git_branch,
-           requester_name, requester_email, agent_name, agent_version, agent_model, agent_session_id, agent_reasoning,
-           mcp_client_name, mcp_client_version)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21) RETURNING id",
+           ticket_key, ticket_title, ticket_url, board_id, board_name, git_commit, git_branch)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) RETURNING id",
         params![
             input.ticket_id,
             number,
@@ -391,18 +491,10 @@ pub fn submit(
             input.kaneo.board_name,
             commit,
             input.workspace.branch,
-            attribution.requester.name,
-            attribution.requester.email,
-            attribution.agent_name,
-            attribution.agent_version,
-            input.agent_model,
-            input.agent_session_id,
-            input.agent_reasoning,
-            attribution.mcp_client.name,
-            attribution.mcp_client.version,
         ],
         |row| row.get(0),
     )?;
+    run.save(&tx, RunOwner::Plan(id))?;
     let version = get(&tx, id)?;
     tx.commit()?;
     Ok(version)
@@ -514,9 +606,11 @@ const SELECT: &str = "SELECT v.id, v.number,
     (SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1),
     t.id, t.repo, t.root, v.git_commit, v.plan, v.state, v.feedback, v.submitted_at, v.decided_at,
     v.ticket_key, v.ticket_title, v.ticket_url, v.board_id, v.board_name, v.submitted_by, v.reviewed_by, v.git_branch,
-    v.requester_name, v.requester_email, v.agent_name, v.agent_version, v.agent_model,
-    v.cancelled_at, v.cancelled_by, v.cancellation_reason, v.agent_session_id, v.agent_reasoning, v.mcp_client_name, v.mcp_client_version
-    FROM versions v JOIN tickets t ON v.ticket_id = t.id";
+    v.cancelled_at, v.cancelled_by, v.cancellation_reason,
+    p.requester_name, p.requester_email, p.agent_name, p.agent_version, p.agent_model,
+    p.agent_session_id, p.agent_reasoning, p.mcp_client_name, p.mcp_client_version
+    FROM versions v JOIN tickets t ON v.ticket_id = t.id
+    LEFT JOIN run_provenance p ON p.plan_version_id = v.id";
 
 fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
     let state: String = row.get(8)?;
@@ -528,17 +622,18 @@ fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
         },
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
-    let (decision, previous_decision) = match row.get::<_, Option<String>>(25)? {
+    let (decision, previous_decision) = match row.get::<_, Option<String>>(20)? {
         Some(at) => (
             Decision::Cancelled {
                 at,
-                by: row.get(26)?,
-                reason: row.get(27)?,
+                by: row.get(21)?,
+                reason: row.get(22)?,
             },
             Some(review),
         ),
         None => (review, None),
     };
+    let provenance = RunProvenance::from_row(row, 23)?;
     Ok(Version {
         version: row.get(0)?,
         number: row.get(1)?,
@@ -558,30 +653,9 @@ fn version_from_row(row: &Row<'_>) -> rusqlite::Result<Version> {
             board_name: row.get(16)?,
         },
         submitted_by: row.get(17)?,
-        requester: match row.get::<_, Option<String>>(20)? {
-            Some(name) => Some(GitIdentity {
-                name,
-                email: row.get(21)?,
-            }),
-            None => None,
-        },
-        agent: match row.get::<_, Option<String>>(22)? {
-            Some(name) => Some(Agent {
-                name,
-                version: row.get(23)?,
-                model: row.get(24)?,
-                session_id: row.get(28)?,
-                reasoning: row.get(29)?,
-            }),
-            None => None,
-        },
-        mcp_client: match row.get::<_, Option<String>>(30)? {
-            Some(name) => Some(ClientIdentity {
-                name,
-                version: row.get(31)?,
-            }),
-            None => None,
-        },
+        requester: provenance.requester,
+        agent: provenance.agent,
+        mcp_client: provenance.mcp_client,
         reviewed_by: row.get(18)?,
         plan: row.get(7)?,
         decision,
@@ -627,10 +701,10 @@ pub fn directory(conn: &Connection) -> Result<Vec<PlanSummary>> {
     let mut statement = conn.prepare(
         "SELECT v.id, v.number, t.id, v.ticket_key, v.ticket_title, t.repo,
            v.board_id, v.board_name, CASE WHEN v.cancelled_at IS NOT NULL THEN 'cancelled' ELSE v.state END,
-           v.requester_name, v.submitted_by, v.agent_name, v.reviewed_by
+           p.requester_name, v.submitted_by, p.agent_name, v.reviewed_by
          FROM tickets t JOIN versions v ON v.id = (
            SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1
-         ) ORDER BY v.id DESC",
+         ) LEFT JOIN run_provenance p ON p.plan_version_id = v.id ORDER BY v.id DESC",
     )?;
     let rows = statement.query_map([], |row| {
         Ok(PlanSummary {

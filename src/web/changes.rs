@@ -1,8 +1,8 @@
 use axum::extract::Query;
 
 use super::{
-    Extension, Form, Html, Path, Redirect, ReviewForm, State, WebError, html, review_layout,
-    reviewer_field,
+    Extension, Form, Html, Path, Redirect, ReviewForm, RunTrace, State, WebError, html,
+    review_layout, reviewer_field, run_facts,
 };
 use crate::{
     revisions::{self, Check, CheckStatus, Revision},
@@ -17,10 +17,30 @@ enum Tab {
     Changes,
 }
 
+#[derive(Default, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MetaTab {
+    #[default]
+    Run,
+    Snapshot,
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct ReviewQuery {
     tab: Tab,
+    meta: MetaTab,
+}
+
+impl ReviewQuery {
+    fn link(path: &str, tab: &Tab, meta: &MetaTab) -> String {
+        match (tab, meta) {
+            (Tab::Checks, MetaTab::Run) => path.to_owned(),
+            (Tab::Changes, MetaTab::Run) => format!("{path}?tab=changes"),
+            (Tab::Checks, MetaTab::Snapshot) => format!("{path}?meta=snapshot"),
+            (Tab::Changes, MetaTab::Snapshot) => format!("{path}?tab=changes&meta=snapshot"),
+        }
+    }
 }
 
 pub(super) async fn review(
@@ -38,7 +58,7 @@ pub(super) async fn review(
             Ok((revision, diff))
         })
         .await?;
-    render(id, &revision, diff, reviewer.as_deref(), query.tab)
+    render(id, &revision, diff, reviewer.as_deref(), query)
 }
 
 fn status(state: &str, latest: bool) -> (&str, &str) {
@@ -103,7 +123,6 @@ fn snapshot_bar(revision: &Revision, patch: Option<&super::diff::Patch<'_>>) -> 
         .or_else(|| revision.target_branch.strip_prefix("refs/heads/"))
         .unwrap_or(&revision.target_branch);
     html! {
-        section.run-trace aria-label="Revision information" {
             dl.run-facts {
                 div { dt { "Source branch" } dd { code { (revision.source_branch.as_deref().unwrap_or("Detached HEAD")) } } }
                 div { dt { "Target branch" } dd { code title=(&revision.target_branch) { (target) } " @ " (short_sha(&revision.target_sha)) } }
@@ -114,7 +133,6 @@ fn snapshot_bar(revision: &Revision, patch: Option<&super::diff::Patch<'_>>) -> 
                 div { dt { "Submitted" } dd { (revision.submitted_at) " UTC" } }
                 @if let Some(by) = &revision.reviewed_by { div { dt { "Reviewer" } dd { (by) } } }
             }
-        }
     }
 }
 
@@ -184,7 +202,7 @@ fn render(
     revision: &Revision,
     diff: Result<String, &str>,
     reviewer: Option<&str>,
-    tab: Tab,
+    query: ReviewQuery,
 ) -> Result<Html<String>, WebError> {
     let entry = revision
         .history
@@ -221,7 +239,23 @@ fn render(
                     (super::repository_link(&crate::git::repository(&plan.workspace.repo)))
                 }
             }
-            (snapshot_bar(revision, patch.as_ref()))
+            section.run-trace aria-label="Revision information" {
+                nav.review-tabs.meta-tabs aria-label="Revision metadata" {
+                    a href=(ReviewQuery::link(&path, &query.tab, &MetaTab::Run)) aria-current=[(query.meta == MetaTab::Run).then_some("page")] { "Run" }
+                    a href=(ReviewQuery::link(&path, &query.tab, &MetaTab::Snapshot)) aria-current=[(query.meta == MetaTab::Snapshot).then_some("page")] { "Snapshot" }
+                }
+                @if query.meta == MetaTab::Snapshot {
+                    (snapshot_bar(revision, patch.as_ref()))
+                } @else if revision.run.agent.is_some() {
+                    (run_facts(RunTrace {
+                        requester: revision.run.requester.as_ref(), agent: revision.run.agent.as_ref(),
+                        mcp_client: revision.run.mcp_client.as_ref(), submitted_by: None,
+                        reviewed_by: revision.reviewed_by.as_deref(), submitted_at: &revision.submitted_at,
+                    }))
+                } @else {
+                    p.run-facts.review-meta { "No run provenance was recorded for this revision." }
+                }
+            }
             @if !latest || (entry.state == "pending" && !revision.can_decide(id)) {
                 section.card.notice {
                     header {
@@ -238,15 +272,15 @@ fn render(
             div.review-grid {
                 div.review-content {
                     nav.review-tabs aria-label="Revision content" {
-                        a href=(&path) aria-current=[(tab == Tab::Checks).then_some("page")] {
+                        a href=(ReviewQuery::link(&path, &Tab::Checks, &query.meta)) aria-current=[(query.tab == Tab::Checks).then_some("page")] {
                             "Checks"
                             span.badge data-variant="outline" { (revision.checks.len()) }
                         }
-                        a href=(format!("{path}?tab=changes")) aria-current=[(tab == Tab::Changes).then_some("page")] {
+                        a href=(ReviewQuery::link(&path, &Tab::Changes, &query.meta)) aria-current=[(query.tab == Tab::Changes).then_some("page")] {
                             "Changes"
                         }
                     }
-                    @if tab == Tab::Changes {
+                    @if query.tab == Tab::Changes {
                         @if let Some(patch) = &patch {
                             div.diff-body { (patch.render()) }
                         } @else if let Err(message) = diff {

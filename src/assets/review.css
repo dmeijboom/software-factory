@@ -361,6 +361,7 @@ main.shell {
   border-bottom: 1px solid var(--border);
   margin-bottom: .75rem;
 }
+.review-tabs.meta-tabs { margin: 0; padding-inline: .5rem; }
 .review-tabs a {
   display: inline-flex;
   align-items: center;

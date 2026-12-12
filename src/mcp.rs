@@ -96,18 +96,7 @@ impl Server {
         Parameters(input): Parameters<Submission>,
         context: RequestContext<RoleServer>,
     ) -> Result<Json<PlanStatus>, ErrorData> {
-        let peer = context
-            .peer
-            .peer_info()
-            .ok_or_else(|| ErrorData::internal_error("Missing MCP client identity", None))?;
-        let mcp_client = ClientIdentity {
-            name: peer.client_info.name.clone(),
-            version: peer.client_info.version.clone(),
-        };
-        let harness =
-            crate::harness::resolve(input.harness.as_ref(), &mcp_client).map_err(tool_error)?;
-        let agent_name = harness.name.clone();
-        let agent_version = harness.version.clone();
+        let (harness, mcp_client) = submission_identities(input.harness.as_ref(), &context)?;
         let requester_worktree = self.requester_worktree;
         let plan = self
             .store
@@ -118,8 +107,8 @@ impl Server {
                     input,
                     Attribution {
                         requester,
-                        agent_name,
-                        agent_version,
+                        agent_name: harness.name,
+                        agent_version: harness.version,
                         mcp_client,
                     },
                 )
@@ -170,11 +159,13 @@ impl Server {
     async fn submit_revision(
         &self,
         Parameters(input): Parameters<revisions::Submission>,
+        context: RequestContext<RoleServer>,
     ) -> Result<Json<RevisionStatus>, ErrorData> {
+        let (harness, peer) = submission_identities(input.harness.as_ref(), &context)?;
         let worktree = self.requester_worktree;
         let revision = self
             .store
-            .run(move |conn| revisions::submit(conn, input, worktree))
+            .run(move |conn| revisions::submit(conn, input, worktree, harness, peer))
             .await
             .map_err(tool_error)?;
         Ok(Json(self.revision_status(revision)))
@@ -226,6 +217,28 @@ impl Server {
             plan,
         }
     }
+}
+
+fn submission_identities(
+    declared: Option<&ClientIdentity>,
+    context: &RequestContext<RoleServer>,
+) -> Result<(ClientIdentity, ClientIdentity), ErrorData> {
+    let peer = context
+        .peer
+        .peer_info()
+        .ok_or_else(|| ErrorData::internal_error("Missing MCP client identity", None))?;
+    let mcp_client = ClientIdentity {
+        name: peer.client_info.name.clone(),
+        version: peer.client_info.version.clone(),
+    };
+    let harness = crate::harness::resolve(declared, &mcp_client).map_err(tool_error)?;
+    Ok((
+        ClientIdentity {
+            name: harness.name.clone(),
+            version: harness.version.clone(),
+        },
+        mcp_client,
+    ))
 }
 
 fn tool_error(error: Error) -> ErrorData {

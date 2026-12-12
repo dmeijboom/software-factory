@@ -1,6 +1,6 @@
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::store::{self, Decision, Error, Version};
+use crate::store::{self, ClientIdentity, Decision, Error, RunOwner, RunProvenance, Version};
 
 pub struct Entry {
     pub id: i64,
@@ -10,6 +10,7 @@ pub struct Entry {
 
 pub struct Revision {
     pub plan: Version,
+    pub run: RunProvenance,
     pub history: Vec<Entry>,
     pub target_branch: String,
     pub target_sha: String,
@@ -138,6 +139,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         .collect::<rusqlite::Result<_>>()?;
     Ok(Revision {
         plan: store::get(conn, plan_id)?,
+        run: RunProvenance::for_revision(conn, id)?,
         history,
         target_branch,
         target_sha,
@@ -232,6 +234,14 @@ pub struct Submission {
     pub expected_revision: Option<i64>,
     /// Unique per submission. Reuse this key with the same payload on retry.
     pub idempotency_key: String,
+    /// Actual coding harness and release version. Required when calling through an MCP bridge.
+    pub harness: Option<ClientIdentity>,
+    /// Model used to implement or revise the code, preferably provider/model.
+    pub agent_model: String,
+    /// Harness session or run ID, never a path or transcript.
+    pub agent_session_id: Option<String>,
+    /// Effective reasoning level for this run, if the harness reports it.
+    pub agent_reasoning: Option<String>,
     /// Results for this head. Each entry must be an object with name, status (passed,
     /// failed, or skipped), and optional details. Do not send plain-text strings.
     #[serde(default)]
@@ -245,6 +255,7 @@ pub struct Status {
     pub number: i64,
     pub plan_version_id: i64,
     pub plan_current_and_approved: bool,
+    pub run: RunProvenance,
     pub worktree_root: String,
     pub head_sha: String,
     pub base_sha: String,
@@ -287,6 +298,7 @@ fn status(conn: &Connection, id: i64) -> Result<Status, Error> {
         number: entry.number,
         plan_version_id: revision.plan.version,
         plan_current_and_approved: revision.current_approved_plan(),
+        run: revision.run,
         worktree_root: revision.plan.workspace.root,
         head_sha: revision.head_sha,
         base_sha: revision.base_sha,
@@ -308,6 +320,8 @@ pub fn submit(
     conn: &mut Connection,
     input: Submission,
     worktree: crate::git::RequesterWorktree,
+    harness: ClientIdentity,
+    peer: ClientIdentity,
 ) -> Result<Status, Error> {
     use crate::git;
     if input.idempotency_key.trim().is_empty()
@@ -346,7 +360,14 @@ pub fn submit(
             "Submit from the approved plan’s Git worktree.",
         ));
     }
-    worktree.validate(root)?;
+    let run = RunProvenance::new(
+        worktree.identity(root)?,
+        harness,
+        peer,
+        input.agent_model,
+        input.agent_session_id,
+        input.agent_reasoning,
+    )?;
     let retry = tx
         .query_row(
             "SELECT r.id, (r.plan_version_id = ?3 AND r.head_sha = ?4 AND r.target_branch = ?5
@@ -368,12 +389,13 @@ pub fn submit(
         )
         .optional()?;
     if let Some((id, same_payload)) = retry {
-        if !same_payload {
+        let saved = status(&tx, id)?;
+        if !same_payload || saved.run.agent != run.agent {
             return Err(Error::Conflict(
                 "This revision idempotency key was already used with a different payload.",
             ));
         }
-        return status(&tx, id);
+        return Ok(saved);
     }
     if latest_id(&tx, &input.ticket_id)? != input.expected_revision {
         return Err(Error::Conflict(
@@ -411,6 +433,7 @@ pub fn submit(
         ],
         |row| row.get(0),
     )?;
+    run.save(&tx, RunOwner::Revision(id))?;
     git::retain_snapshot(root, &[&snapshot.target, &snapshot.base, &input.head_sha])?;
     let submitted = status(&tx, id)?;
     tx.commit()?;

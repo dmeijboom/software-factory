@@ -627,7 +627,7 @@ async fn http_mcp_rejects_foreign_hosts_and_browser_origins() -> anyhow::Result<
 async fn revision_migration_preserves_existing_plans() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("plans.db");
-    let mut legacy = rusqlite::Connection::open(&path)?;
+    let legacy = rusqlite::Connection::open(&path)?;
     for migration in [
         include_str!("schema.sql"),
         include_str!("metadata.sql"),
@@ -635,18 +635,46 @@ async fn revision_migration_preserves_existing_plans() -> anyhow::Result<()> {
         include_str!("trace.sql"),
         include_str!("run.sql"),
         include_str!("mcp_client.sql"),
+        include_str!("revisions.sql"),
     ] {
         legacy.execute_batch(migration)?;
     }
-    let plan = submit(&mut legacy, submission("first", None, "Initial plan"))?;
-    store::decide(&mut legacy, plan.version, Decision::Approved, "Reviewer")?;
+    let input = submission("first", None, "Initial plan");
+    legacy.execute(
+        "INSERT INTO tickets (id,repo,root) VALUES (?1,?2,?3)",
+        rusqlite::params![input.ticket_id, input.workspace.repo, input.workspace.root],
+    )?;
+    legacy.execute(
+        "INSERT INTO versions (ticket_id,number,plan,idempotency_key,state,decided_at,git_commit,
+            requester_name,requester_email,agent_name,agent_version,agent_model,agent_session_id,agent_reasoning,
+            mcp_client_name,mcp_client_version)
+         VALUES (?1,1,?2,'first','approved',CURRENT_TIMESTAMP,?3,'Plan Requester','requester@example.test',
+                 'Pi','1.6.0','test/model','test-session','high','plan-review-stdio','1.0')",
+        rusqlite::params![input.ticket_id,input.plan,input.workspace.commit],
+    )?;
     drop(legacy);
 
     Store::open(path.clone())?
         .run(move |conn| {
-            let saved = store::get(conn, plan.version)?;
-            assert_eq!(saved.plan, plan.plan);
-            assert_eq!(saved.decision, Decision::Approved);
+            let plan = store::get(conn, 1)?;
+            assert_eq!(plan.plan, input.plan);
+            assert_eq!(plan.decision, Decision::Approved);
+            assert_eq!(
+                plan.requester
+                    .as_ref()
+                    .map(|requester| requester.email.as_str()),
+                Some("requester@example.test")
+            );
+            let agent = plan.agent.as_ref().ok_or(Error::NotFound)?;
+            assert_eq!(agent.name, "Pi");
+            assert_eq!(agent.version, "1.6.0");
+            assert_eq!(agent.model.as_deref(), Some("test/model"));
+            assert_eq!(agent.session_id.as_deref(), Some("test-session"));
+            assert_eq!(agent.reasoning.as_deref(), Some("high"));
+            assert_eq!(
+                plan.mcp_client.as_ref().map(|client| client.name.as_str()),
+                Some("plan-review-stdio")
+            );
             conn.execute(
                 "INSERT INTO changes (ticket_id) VALUES (?1)",
                 [&plan.ticket_id],
@@ -851,6 +879,26 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
         Ok(String::from_utf8(output.stdout)?.trim_end().to_owned())
     }
 
+    fn submit_revision(
+        conn: &mut rusqlite::Connection,
+        input: revisions::Submission,
+        worktree: crate::git::RequesterWorktree,
+    ) -> Result<revisions::Status, Error> {
+        revisions::submit(
+            conn,
+            input,
+            worktree,
+            ClientIdentity {
+                name: "pi.dev".into(),
+                version: "1.6.0".into(),
+            },
+            ClientIdentity {
+                name: "test bridge".into(),
+                version: "2".into(),
+            },
+        )
+    }
+
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("checkout");
     fs::create_dir(&root)?;
@@ -860,6 +908,8 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
         .ok_or_else(|| anyhow::anyhow!("Worktree path must be UTF-8"))?
         .to_owned();
     git(&root, &["init", "-b", "main"])?;
+    git(&root, &["config", "user.name", "Code Submitter"])?;
+    git(&root, &["config", "user.email", "code@example.test"])?;
     git(&root, &["commit", "--allow-empty", "-m", "Plan base"])?;
     let base = git(&root, &["rev-parse", "HEAD"])?;
     git(&root, &["switch", "-c", "work"])?;
@@ -879,6 +929,10 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
         target_ref: "refs/heads/main".into(),
         expected_revision,
         idempotency_key: idempotency_key.into(),
+        harness: None,
+        agent_model: "test/code-model".into(),
+        agent_session_id: Some("code-session".into()),
+        agent_reasoning: Some("medium".into()),
         checks: vec![revisions::Check {
             name: "cargo test".into(),
             status: revisions::CheckStatus::Passed,
@@ -896,39 +950,70 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
                 let plan = submit(conn, input)?.version;
                 assert!(revisions::latest_status(conn, "ticket-1")?.is_none());
                 assert!(matches!(
-                    revisions::submit(conn, request(plan, None, "first", &head), SubmittedRoot),
+                    submit_revision(conn, request(plan, None, "first", &head), SubmittedRoot),
                     Err(Error::Conflict(_))
                 ));
                 store::decide(conn, plan, Decision::Approved, "Reviewer")?;
                 let mut wrong_tree = request(plan, None, "first", &head);
                 wrong_tree.worktree_root.push_str("/elsewhere");
                 assert!(matches!(
-                    revisions::submit(conn, wrong_tree, SubmittedRoot),
+                    submit_revision(conn, wrong_tree, SubmittedRoot),
                     Err(Error::Conflict(_))
                 ));
                 assert!(matches!(
-                    revisions::submit(conn, request(plan, None, "first", &base), SubmittedRoot),
+                    submit_revision(conn, request(plan, None, "first", &base), SubmittedRoot),
                     Err(Error::Conflict(_))
                 ));
                 let dirty = root.join("untracked.txt");
                 fs::write(&dirty, "untracked").expect("write fixture");
                 assert!(matches!(
-                    revisions::submit(conn, request(plan, None, "first", &head), SubmittedRoot),
+                    submit_revision(conn, request(plan, None, "first", &head), SubmittedRoot),
                     Err(Error::Conflict(_))
                 ));
                 fs::remove_file(dirty).expect("clean fixture");
                 let first =
-                    revisions::submit(conn, request(plan, None, "first", &head), SubmittedRoot)?;
+                    submit_revision(conn, request(plan, None, "first", &head), SubmittedRoot)?;
                 let retry =
-                    revisions::submit(conn, request(plan, None, "first", &head), SubmittedRoot)?;
+                    submit_revision(conn, request(plan, None, "first", &head), SubmittedRoot)?;
                 assert_eq!(first.revision_id, retry.revision_id);
                 assert_eq!(first.base_sha, base);
                 assert_eq!(first.target_sha, base);
                 assert_eq!(first.head_sha, head);
+                assert_eq!(
+                    first
+                        .run
+                        .agent
+                        .as_ref()
+                        .and_then(|agent| agent.model.as_deref()),
+                    Some("test/code-model")
+                );
+                assert_eq!(
+                    first
+                        .run
+                        .requester
+                        .as_ref()
+                        .map(|requester| requester.name.as_str()),
+                    Some("Code Submitter")
+                );
+                assert_eq!(
+                    first
+                        .run
+                        .mcp_client
+                        .as_ref()
+                        .map(|client| client.name.as_str()),
+                    Some("test bridge")
+                );
+                assert_eq!(first.run, retry.run);
+                let mut changed_model = request(plan, None, "first", &head);
+                changed_model.agent_model = "different/model".into();
+                assert!(matches!(
+                    submit_revision(conn, changed_model, SubmittedRoot),
+                    Err(Error::Conflict(_))
+                ));
                 let mut different = request(plan, None, "first", &head);
                 different.checks.clear();
                 assert!(matches!(
-                    revisions::submit(conn, different, SubmittedRoot),
+                    submit_revision(conn, different, SubmittedRoot),
                     Err(Error::Conflict(_))
                 ));
                 Ok((plan, first.revision_id))
@@ -969,19 +1054,19 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
     let second = db
         .run(move |conn| {
             assert!(matches!(
-                revisions::submit(
+                submit_revision(
                     conn,
                     request(plan, None, "second", &next_head),
                     SubmittedRoot
                 ),
                 Err(Error::Conflict(_))
             ));
-            let second = revisions::submit(
+            let second = submit_revision(
                 conn,
                 request(plan, Some(first), "second", &next_head),
                 SubmittedRoot,
             )?;
-            let retry = revisions::submit(
+            let retry = submit_revision(
                 conn,
                 request(plan, Some(first), "second", &next_head),
                 SubmittedRoot,
@@ -1028,6 +1113,7 @@ fn revision_submission_requires_structured_checks() {
             "head_sha": "eccb6f3a681d0f9f09a90e9422d0b77c4122c028",
             "target_ref": "refs/heads/main",
             "idempotency_key": "first",
+            "agent_model": "test/model",
             "checks": checks,
         });
         assert_eq!(
