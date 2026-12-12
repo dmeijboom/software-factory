@@ -1,0 +1,19 @@
+# Copy this file and prompts/ to a trusted server directory outside the reviewed checkouts.
+pi = "/absolute/path/to/pi"
+pi_agent_dir = "/absolute/path/to/dedicated/pi-agent-config"
+credential_env = ["ANTHROPIC_API_KEY"]
+
+[agents.adr-review]
+runner = "pi"
+model = "anthropic/claude-sonnet-4-6"
+prompt_file = "prompts/adr-review.md"
+tools = "snapshot-readonly"
+output = "review-findings"
+timeout_seconds = 180
+
+[[workflows]]
+on = "revision.submitted"
+agent = "adr-review"
+input = "revision-snapshot"
+repositories = ["/absolute/path/to/a/repository/checkout"]
+adr_paths = ["docs/adr/0001-example.md"]

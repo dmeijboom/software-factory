@@ -861,7 +861,10 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
 
 #[tokio::test]
 async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Result<()> {
-    use crate::{git::RequesterWorktree::SubmittedRoot, revisions};
+    use crate::{
+        agent_config::Config, agent_runs, git::RequesterWorktree::SubmittedRoot, revisions,
+    };
+    use std::os::unix::fs::PermissionsExt;
     use std::{fs, path::Path, process::Command, time::Duration};
 
     fn git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
@@ -889,6 +892,7 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
         conn: &mut rusqlite::Connection,
         input: revisions::Submission,
         worktree: crate::git::RequesterWorktree,
+        config: &Config,
     ) -> Result<revisions::Status, Error> {
         revisions::submit(
             conn,
@@ -902,6 +906,7 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
                 name: "test bridge".into(),
                 version: "2".into(),
             },
+            Some(config),
         )
     }
 
@@ -916,13 +921,67 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
     git(&root, &["init", "-b", "main"])?;
     git(&root, &["config", "user.name", "Code Submitter"])?;
     git(&root, &["config", "user.email", "code@example.test"])?;
-    git(&root, &["commit", "--allow-empty", "-m", "Plan base"])?;
+    fs::write(root.join("ADR.md"), "approved constraint")?;
+    git(&root, &["add", "ADR.md"])?;
+    git(&root, &["commit", "-m", "Plan base"])?;
     let base = git(&root, &["rev-parse", "HEAD"])?;
     git(&root, &["switch", "-c", "work"])?;
     fs::write(root.join("feature.txt"), "first\n")?;
-    git(&root, &["add", "feature.txt"])?;
+    fs::write(root.join("ADR.md"), "proposed constraint")?;
+    git(&root, &["add", "feature.txt", "ADR.md"])?;
     git(&root, &["commit", "-m", "Implement plan"])?;
     let head = git(&root, &["rev-parse", "HEAD"])?;
+    let pi = dir.path().join("fake-pi");
+    let shell = Command::new("sh").args(["-c", "command -v sh"]).output()?;
+    anyhow::ensure!(shell.status.success(), "could not locate test shell");
+    fs::write(
+        &pi,
+        format!(
+            "#!{}\n{}",
+            String::from_utf8(shell.stdout)?.trim(),
+            r#"
+case " $* " in *' --no-tools '* ) ;; *) exit 1 ;; esac
+IFS= read -r model || exit 1
+case "$model" in *'"modelId":"review-model"'* ) ;; *) exit 1 ;; esac
+printf '%s\n' '{"type":"response","id":"model","success":true}'
+IFS= read -r prompt || exit 1
+case "$prompt" in *'target_adrs\":[{\"path\":\"ADR.md\",\"text\":\"approved constraint\"}]'* ) ;; *) exit 1 ;; esac
+printf '%s\n' '{"type":"response","id":"review","success":true,"data":{"disposition":"started"}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"findings\":[{\"severity\":\"medium\",\"title\":\"ADR conflict\",\"evidence\":\"<not HTML>\",\"path\":\"feature.txt\",\"line\":1,\"adr\":\"ADR.md\"}]}"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+IFS= read -r end || exit 0
+"#
+        ),
+    )?;
+    fs::set_permissions(&pi, fs::Permissions::from_mode(0o700))?;
+    fs::write(dir.path().join("review.md"), "Review the ADRs.")?;
+    let config_file = dir.path().join("factory.toml");
+    fs::write(
+        &config_file,
+        format!(
+            r#"
+pi = {:?}
+pi_agent_dir = {:?}
+[agents.adr-review]
+runner = "pi"
+model = "fixture/review-model"
+prompt_file = "review.md"
+tools = "snapshot-readonly"
+output = "review-findings"
+timeout_seconds = 5
+[[workflows]]
+on = "revision.submitted"
+agent = "adr-review"
+input = "revision-snapshot"
+repositories = [{:?}]
+adr_paths = ["ADR.md"]
+"#,
+            pi,
+            dir.path(),
+            root
+        ),
+    )?;
+    let config = Config::load(&config_file)?;
     let db = Store::open(dir.path().join("plans.db"))?;
     let request = move |plan_version_id,
                         expected_revision,
@@ -949,6 +1008,7 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
         .run({
             let (base, head, root, request) =
                 (base.clone(), head.clone(), root.clone(), request.clone());
+            let config = config.clone();
             move |conn| {
                 let mut input = submission("plan", None, "Implement feature");
                 input.workspace.root = request(0, None, "", "").worktree_root;
@@ -956,32 +1016,58 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
                 let plan = submit(conn, input)?.version;
                 assert!(revisions::latest_status(conn, "ticket-1")?.is_none());
                 assert!(matches!(
-                    submit_revision(conn, request(plan, None, "first", &head), SubmittedRoot),
+                    submit_revision(
+                        conn,
+                        request(plan, None, "first", &head),
+                        SubmittedRoot,
+                        &config
+                    ),
                     Err(Error::Conflict(_))
                 ));
                 store::decide(conn, plan, Decision::Approved, "Reviewer")?;
                 let mut wrong_tree = request(plan, None, "first", &head);
                 wrong_tree.worktree_root.push_str("/elsewhere");
                 assert!(matches!(
-                    submit_revision(conn, wrong_tree, SubmittedRoot),
+                    submit_revision(conn, wrong_tree, SubmittedRoot, &config),
                     Err(Error::Conflict(_))
                 ));
                 assert!(matches!(
-                    submit_revision(conn, request(plan, None, "first", &base), SubmittedRoot),
+                    submit_revision(
+                        conn,
+                        request(plan, None, "first", &base),
+                        SubmittedRoot,
+                        &config
+                    ),
                     Err(Error::Conflict(_))
                 ));
                 let dirty = root.join("untracked.txt");
                 fs::write(&dirty, "untracked").expect("write fixture");
                 assert!(matches!(
-                    submit_revision(conn, request(plan, None, "first", &head), SubmittedRoot),
+                    submit_revision(
+                        conn,
+                        request(plan, None, "first", &head),
+                        SubmittedRoot,
+                        &config
+                    ),
                     Err(Error::Conflict(_))
                 ));
                 fs::remove_file(dirty).expect("clean fixture");
-                let first =
-                    submit_revision(conn, request(plan, None, "first", &head), SubmittedRoot)?;
-                let retry =
-                    submit_revision(conn, request(plan, None, "first", &head), SubmittedRoot)?;
+                let first = submit_revision(
+                    conn,
+                    request(plan, None, "first", &head),
+                    SubmittedRoot,
+                    &config,
+                )?;
+                let retry = submit_revision(
+                    conn,
+                    request(plan, None, "first", &head),
+                    SubmittedRoot,
+                    &config,
+                )?;
                 assert_eq!(first.revision_id, retry.revision_id);
+                let runs = agent_runs::list(conn, first.revision_id)?;
+                assert_eq!(runs.len(), 1);
+                assert_eq!(runs[0].state, "queued");
                 assert_eq!(first.base_sha, base);
                 assert_eq!(first.target_sha, base);
                 assert_eq!(first.head_sha, head);
@@ -1013,19 +1099,54 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
                 let mut changed_model = request(plan, None, "first", &head);
                 changed_model.agent_model = "different/model".into();
                 assert!(matches!(
-                    submit_revision(conn, changed_model, SubmittedRoot),
+                    submit_revision(conn, changed_model, SubmittedRoot, &config),
                     Err(Error::Conflict(_))
                 ));
                 let mut different = request(plan, None, "first", &head);
                 different.checks.clear();
                 assert!(matches!(
-                    submit_revision(conn, different, SubmittedRoot),
+                    submit_revision(conn, different, SubmittedRoot, &config),
                     Err(Error::Conflict(_))
                 ));
                 Ok((plan, first.revision_id))
             }
         })
         .await?;
+    let worker = tokio::spawn(agent_runs::work(db.clone(), config.clone()));
+    let result = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let runs = db
+                .run(move |conn| Ok(agent_runs::list(conn, first)?))
+                .await?;
+            if runs[0].state == "errored" || runs[0].state == "completed" {
+                break Ok::<_, Error>(runs);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    let runs = result??;
+    assert_eq!(runs[0].state, "completed", "{:?}", runs[0].error);
+    assert_eq!(runs[0].findings[0].title, "ADR conflict");
+    let response = web::router(db.clone(), vec!["127.0.0.1:8401".into()], None)
+        .oneshot(
+            Request::builder()
+                .uri(format!("/revisions/{first}"))
+                .header("host", "127.0.0.1:8401")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+    for value in [
+        "adr-review",
+        "fixture/review-model",
+        "ADR conflict",
+        "&lt;not HTML&gt;",
+    ] {
+        assert!(body.contains(value), "missing {value}");
+    }
     for sha in [&head, &base] {
         assert_eq!(
             git(
@@ -1063,7 +1184,8 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
                 submit_revision(
                     conn,
                     request(plan, None, "second", &next_head),
-                    SubmittedRoot
+                    SubmittedRoot,
+                    &config
                 ),
                 Err(Error::Conflict(_))
             ));
@@ -1071,11 +1193,13 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
                 conn,
                 request(plan, Some(first), "second", &next_head),
                 SubmittedRoot,
+                &config,
             )?;
             let retry = submit_revision(
                 conn,
                 request(plan, Some(first), "second", &next_head),
                 SubmittedRoot,
+                &config,
             )?;
             assert_eq!(second.revision_id, retry.revision_id);
             assert_eq!(second.number, 2);

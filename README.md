@@ -73,6 +73,21 @@ After implementing the current approved plan, the Pi skill submits the clean, co
 
 The Pi skill checks approval and the published head and target before letting the normal PR workflow proceed. Software Factory does not intercept manual Git pushes. The web server reads the diff from the recorded worktree on its host. Keep it private: anyone with access to this unauthenticated server can read the diffs and record decisions.
 
+## Run configured agents
+
+Agent runs are off by default. To enable them, copy [`examples/factory.toml`](examples/factory.toml) and [`examples/prompts/`](examples/prompts/) into a trusted server directory outside the reviewed checkouts, and edit the example paths and model. Configure an installed Pi with RPC support and give it a dedicated `pi_agent_dir`. Provider API keys explicitly listed under `credential_env` are forwarded from the web process environment; Pi can also use its dedicated auth configuration. Don’t point it at the implementer’s Pi profile.
+
+Start Web and MCP with the same database and config, for example:
+
+```sh
+nix run . -- --config /absolute/path/to/factory.toml
+nix run . -- mcp-http --config /absolute/path/to/factory.toml
+```
+
+`AGENTS_CONFIG` can be used instead of `--config`. MCP enqueues runs transactionally when a new revision is submitted; the web process runs at most one at a time per database. Workflows match exact local Git repositories (including their linked worktrees), not remote URLs supplied in a plan. Each new run records the configured profile and prompt, and uses the revision's pinned diff, approved plan, and explicitly listed ADR files from the recorded target commit. Omit `adr_paths` if none are needed. A configured ADR that cannot be read is a run error. Restart both processes after config changes; queued runs keep their original profile and prompt.
+
+The worker starts a fresh, tool-free Pi RPC session in a temporary directory, with extensions, MCP, and project context disabled. The model receives the review inputs, so enable only repositories whose contents may be sent to that provider. This is not an OS sandbox; run the server with a suitably restricted account. The UI shows queued, running, completed, or errored runs in **Checks**. Refresh the tab to see updates. Results are advisory, and runs lost to a worker crash are marked errored once their lease expires rather than retried silently. There is no arbitrary prompt or manual launch endpoint.
+
 ## Checks
 
 ```sh

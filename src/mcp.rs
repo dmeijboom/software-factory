@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -17,6 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    agent_config::Config,
     git::RequesterWorktree,
     revisions,
     store::{self, Attribution, ClientIdentity, Error, Store, Submission, Version},
@@ -28,6 +29,7 @@ struct Server {
     base_url: String,
     tool_router: ToolRouter<Self>,
     requester_worktree: RequesterWorktree,
+    config: Option<Arc<Config>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -163,9 +165,12 @@ impl Server {
     ) -> Result<Json<RevisionStatus>, ErrorData> {
         let (harness, peer) = submission_identities(input.harness.as_ref(), &context)?;
         let worktree = self.requester_worktree;
+        let config = self.config.clone();
         let revision = self
             .store
-            .run(move |conn| revisions::submit(conn, input, worktree, harness, peer))
+            .run(move |conn| {
+                revisions::submit(conn, input, worktree, harness, peer, config.as_deref())
+            })
             .await
             .map_err(tool_error)?;
         Ok(Json(self.revision_status(revision)))
@@ -253,12 +258,17 @@ fn tool_error(error: Error) -> ErrorData {
     }
 }
 
-pub async fn serve_stdio(store: Store, base_url: String) -> anyhow::Result<()> {
+pub async fn serve_stdio(
+    store: Store,
+    base_url: String,
+    config: Option<Config>,
+) -> anyhow::Result<()> {
     let server = Server {
         store,
         base_url,
         tool_router: Server::tool_router(),
         requester_worktree: RequesterWorktree::LaunchDirectory,
+        config: config.map(Arc::new),
     };
     server
         .serve(rmcp::transport::stdio())
@@ -268,7 +278,17 @@ pub async fn serve_stdio(store: Store, base_url: String) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn http_router(store: Store, base_url: String) -> axum::Router {
+    http_router_with_config(store, base_url, None)
+}
+
+pub fn http_router_with_config(
+    store: Store,
+    base_url: String,
+    config: Option<Config>,
+) -> axum::Router {
+    let config = config.map(Arc::new);
     let service = StreamableHttpService::new(
         move || {
             Ok(Server {
@@ -276,6 +296,7 @@ pub fn http_router(store: Store, base_url: String) -> axum::Router {
                 base_url: base_url.clone(),
                 tool_router: Server::tool_router(),
                 requester_worktree: RequesterWorktree::SubmittedRoot,
+                config: config.clone(),
             })
         },
         LocalSessionManager::default().into(),

@@ -1,3 +1,5 @@
+mod agent_config;
+mod agent_runs;
 mod directory;
 mod git;
 mod harness;
@@ -31,6 +33,9 @@ struct Args {
     /// Browser hostname for review links and allowed requests (without a port).
     #[arg(long, global = true, env = "AGENTS_REVIEW_HOST", value_parser = parse_review_host)]
     review_host: Option<String>,
+    /// Trusted, absolute TOML config path. Required in both Web and MCP to enable agents.
+    #[arg(long, global = true, env = "AGENTS_CONFIG")]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -75,6 +80,11 @@ async fn main() -> anyhow::Result<()> {
     let base_url = format!("http://{review_authority}");
     let store = store::Store::open(args.db.clone())
         .with_context(|| format!("opening database {}", args.db.display()))?;
+    let config = args
+        .config
+        .as_deref()
+        .map(agent_config::Config::load)
+        .transpose()?;
     match command {
         Command::Web => {
             let listener = TcpListener::bind((args.bind, args.port))
@@ -91,19 +101,28 @@ async fn main() -> anyhow::Result<()> {
                 "Software Factory listening on {}:{}; review URL: {base_url}",
                 args.bind, args.port
             );
-            axum::serve(
+            let worker = config.map(|config| tokio::spawn(agent_runs::work(store.clone(), config)));
+            let served = axum::serve(
                 listener,
                 web::router(store, allowed_hosts, git::reviewer_name()),
             )
-            .await?;
+            .await;
+            if let Some(worker) = worker {
+                worker.abort();
+            }
+            served?;
         }
-        Command::Mcp => mcp::serve_stdio(store, base_url).await?,
+        Command::Mcp => mcp::serve_stdio(store, base_url, config).await?,
         Command::McpHttp { mcp_port } => {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, mcp_port))
                 .await
                 .context("binding loopback MCP server")?;
             eprintln!("MCP listening at http://127.0.0.1:{mcp_port}/mcp; review URL: {base_url}");
-            axum::serve(listener, mcp::http_router(store, base_url)).await?;
+            axum::serve(
+                listener,
+                mcp::http_router_with_config(store, base_url, config),
+            )
+            .await?;
         }
     }
     Ok(())

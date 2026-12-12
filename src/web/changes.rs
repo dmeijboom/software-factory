@@ -203,6 +203,54 @@ fn check_results(checks: &[Check]) -> maud::Markup {
     }
 }
 
+fn agent_results(runs: &[crate::agent_runs::Run], url: &str) -> maud::Markup {
+    html! {
+        @if !runs.is_empty() {
+            section.card aria-label="Automated agent runs" {
+                header {
+                    h2 { "Agent runs" }
+                    p { "Advisory findings. The review decision is yours." }
+                    @if runs.iter().any(|run| matches!(run.state.as_str(), "queued" | "running")) {
+                        a.btn data-variant="outline" data-size="sm" href=(url) { "Refresh status" }
+                    }
+                }
+                ul.check-rows {
+                    @for run in runs {
+                        @let label = match run.state.as_str() {
+                            "queued" => "Queued", "running" => "Running", "completed" => "Completed",
+                            "errored" => "Errored", _ => "Unknown",
+                        };
+                        li.check-row {
+                            span aria-hidden="true" {}
+                            div.check-description {
+                                strong { (run.agent) }
+                                p.review-meta { (run.model) }
+                                @if let Some(error) = &run.error { p { (error) } }
+                                @if run.state == "completed" && run.findings.is_empty() { p { "No findings reported." } }
+                                @if !run.findings.is_empty() {
+                                    ul {
+                                        @for finding in &run.findings {
+                                            li {
+                                                strong { (finding.severity.label()) ": " (finding.title) }
+                                                @if let Some(path) = &finding.path {
+                                                    p.review-meta { (path) @if let Some(line) = finding.line { ":" (line) } }
+                                                }
+                                                @if let Some(adr) = &finding.adr { p.review-meta { "ADR: " (adr) } }
+                                                p { (finding.evidence) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            span.badge data-variant="outline" { (label) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn render(
     id: i64,
     revision: &Revision,
@@ -280,7 +328,7 @@ fn render(
                     nav.review-tabs aria-label="Revision content" {
                         a href=(ReviewQuery::link(&path, &Tab::Checks, &query.meta)) aria-current=[(query.tab == Tab::Checks).then_some("page")] {
                             "Checks"
-                            span.badge data-variant="outline" { (revision.checks.len()) }
+                            span.badge data-variant="outline" { (revision.checks.len() + revision.agent_runs.len()) }
                         }
                         a href=(ReviewQuery::link(&path, &Tab::Changes, &query.meta)) aria-current=[(query.tab == Tab::Changes).then_some("page")] {
                             "Changes"
@@ -296,6 +344,7 @@ fn render(
                         }
                     } @else {
                         (check_results(&revision.checks))
+                        (agent_results(&revision.agent_runs, &ReviewQuery::link(&path, &Tab::Checks, &query.meta)))
                     }
                 }
                 div.review-aside.review-sidebar {

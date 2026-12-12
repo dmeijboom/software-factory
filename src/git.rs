@@ -352,3 +352,48 @@ pub fn retain_snapshot(root: &str, shas: &[&str]) -> Result<(), crate::store::Er
     }
     Ok(())
 }
+
+pub fn common_dir(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = std::str::from_utf8(&output.stdout)
+        .ok()?
+        .strip_suffix('\n')?;
+    std::path::Path::new(path).canonicalize().ok()
+}
+
+pub fn target_document(root: &str, target: &str, path: &str) -> Result<String, &'static str> {
+    use std::{io::Read, process::Stdio};
+    const MAX: u64 = 32 * 1024;
+    let error =
+        "A configured ADR could not be read as UTF-8 from the target commit (32 KiB limit).";
+    if !full_sha(target) {
+        return Err(error);
+    }
+    let mut child = snapshot_git(root)
+        .args(["cat-file", "blob", &format!("{target}:{path}")])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| error)?;
+    let mut bytes = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .ok_or(error)?
+        .take(MAX + 1)
+        .read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() as u64 > MAX {
+        let _ = child.kill();
+    }
+    if !child.wait().map_err(|_| error)?.success() || read.is_err() || bytes.len() as u64 > MAX {
+        return Err(error);
+    }
+    String::from_utf8(bytes).map_err(|_| error)
+}

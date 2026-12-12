@@ -1,0 +1,232 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+use anyhow::{Context, ensure};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub pi: PathBuf,
+    pub pi_agent_dir: PathBuf,
+    pub credential_env: Vec<String>,
+    pub workflows: Vec<Workflow>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Workflow {
+    pub agent: String,
+    pub profile: Profile,
+    pub repositories: Vec<PathBuf>,
+    pub adr_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Runner {
+    Pi,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Tools {
+    SnapshotReadonly,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Output {
+    ReviewFindings,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Input {
+    RevisionSnapshot,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+enum Event {
+    #[serde(rename = "revision.submitted")]
+    RevisionSubmitted,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub runner: Runner,
+    pub model: String,
+    pub tools: Tools,
+    pub output: Output,
+    pub timeout_seconds: u32,
+    pub prompt: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Agent {
+    runner: Runner,
+    model: String,
+    prompt_file: PathBuf,
+    tools: Tools,
+    output: Output,
+    timeout_seconds: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rule {
+    on: Event,
+    agent: String,
+    input: Input,
+    repositories: Vec<PathBuf>,
+    #[serde(default)]
+    adr_paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    pi: PathBuf,
+    pi_agent_dir: PathBuf,
+    #[serde(default)]
+    credential_env: Vec<String>,
+    agents: BTreeMap<String, Agent>,
+    workflows: Vec<Rule>,
+}
+
+pub const MAX_TIMEOUT: u32 = 600;
+
+impl Config {
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        ensure!(path.is_absolute(), "agent config path must be absolute");
+        let path = path.canonicalize().context("resolving agent config")?;
+        let dir = path
+            .parent()
+            .context("agent config needs a parent directory")?;
+        let file: File = toml::from_str(&fs::read_to_string(&path)?)?;
+        ensure!(
+            file.pi.is_absolute() && file.pi.is_file(),
+            "pi must be an absolute executable path"
+        );
+        ensure!(
+            file.pi_agent_dir.is_absolute() && file.pi_agent_dir.is_dir(),
+            "pi_agent_dir must be an existing absolute directory"
+        );
+        ensure!(
+            file.credential_env.iter().all(|key| key.len() <= 80
+                && key.ends_with("_API_KEY")
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')),
+            "credential_env only accepts provider *_API_KEY names"
+        );
+        let mut profiles = BTreeMap::new();
+        for (name, agent) in file.agents {
+            ensure!(
+                !name.is_empty()
+                    && name.len() <= 80
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+                "invalid agent name: {name}"
+            );
+            ensure!(
+                (1..=MAX_TIMEOUT).contains(&agent.timeout_seconds),
+                "invalid timeout for {name}"
+            );
+            ensure!(
+                agent
+                    .model
+                    .split_once('/')
+                    .is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())
+                    && agent.model.len() <= 256
+                    && !agent.model.chars().any(char::is_whitespace),
+                "model for {name} must be provider/model-id"
+            );
+            let prompt_path = dir
+                .join(&agent.prompt_file)
+                .canonicalize()
+                .with_context(|| format!("resolving prompt for {name}"))?;
+            ensure!(
+                prompt_path.starts_with(dir)
+                    && prompt_path.is_file()
+                    && fs::metadata(&prompt_path)?.len() <= 16 * 1024,
+                "prompt for {name} must be a file of at most 16 KiB inside the config directory"
+            );
+            let prompt = fs::read_to_string(prompt_path)?;
+            ensure!(
+                !prompt.trim().is_empty(),
+                "prompt for {name} cannot be empty"
+            );
+            profiles.insert(
+                name,
+                Profile {
+                    runner: agent.runner,
+                    model: agent.model,
+                    tools: agent.tools,
+                    output: agent.output,
+                    timeout_seconds: agent.timeout_seconds,
+                    prompt,
+                },
+            );
+        }
+        let mut workflows = Vec::new();
+        let mut matches = BTreeSet::new();
+        for rule in file.workflows {
+            let (Event::RevisionSubmitted, Input::RevisionSnapshot) = (rule.on, rule.input);
+            let profile = profiles
+                .get(&rule.agent)
+                .with_context(|| format!("unknown agent: {}", rule.agent))?
+                .clone();
+            ensure!(
+                !rule.repositories.is_empty(),
+                "workflow for {} needs at least one repository",
+                rule.agent
+            );
+            ensure!(
+                rule.adr_paths.len() <= 16
+                    && rule.adr_paths.iter().all(|path| !path.is_empty()
+                        && path.len() <= 512
+                        && !path.chars().any(char::is_control)
+                        && Path::new(path)
+                            .components()
+                            .all(|part| matches!(part, Component::Normal(_)))),
+                "invalid ADR paths for {}",
+                rule.agent
+            );
+            let repositories = rule
+                .repositories
+                .into_iter()
+                .map(|root| {
+                    ensure!(
+                        root.is_absolute(),
+                        "repository checkout paths must be absolute"
+                    );
+                    let git_dir = crate::git::common_dir(&root).with_context(|| {
+                        format!("resolving Git directory for {}", root.display())
+                    })?;
+                    ensure!(
+                        matches.insert((rule.agent.clone(), git_dir.clone())),
+                        "duplicate workflow for {} and {}",
+                        rule.agent,
+                        root.display()
+                    );
+                    Ok(git_dir)
+                })
+                .collect::<anyhow::Result<_>>()?;
+            workflows.push(Workflow {
+                agent: rule.agent,
+                profile,
+                repositories,
+                adr_paths: rule.adr_paths,
+            });
+        }
+        Ok(Self {
+            pi: file.pi,
+            pi_agent_dir: file.pi_agent_dir,
+            credential_env: file.credential_env,
+            workflows,
+        })
+    }
+}

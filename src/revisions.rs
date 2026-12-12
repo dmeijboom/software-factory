@@ -18,6 +18,7 @@ pub struct Revision {
     pub head_sha: String,
     pub source_branch: Option<String>,
     pub checks: Vec<Check>,
+    pub agent_runs: Vec<crate::agent_runs::Run>,
     pub submitted_at: String,
     pub feedback: Option<String>,
     pub reviewed_by: Option<String>,
@@ -147,6 +148,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         head_sha,
         source_branch,
         checks,
+        agent_runs: crate::agent_runs::list(conn, id)?,
         submitted_at,
         feedback,
         reviewed_by,
@@ -322,6 +324,7 @@ pub fn submit(
     worktree: crate::git::RequesterWorktree,
     harness: ClientIdentity,
     peer: ClientIdentity,
+    config: Option<&crate::agent_config::Config>,
 ) -> Result<Status, Error> {
     use crate::git;
     if input.idempotency_key.trim().is_empty()
@@ -435,6 +438,9 @@ pub fn submit(
     )?;
     run.save(&tx, RunOwner::Revision(id))?;
     git::retain_snapshot(root, &[&snapshot.target, &snapshot.base, &input.head_sha])?;
+    if let Some(config) = config {
+        crate::agent_runs::enqueue(&tx, config, id, root)?;
+    }
     let submitted = status(&tx, id)?;
     tx.commit()?;
     Ok(submitted)
