@@ -13,8 +13,8 @@ use crate::{
 #[serde(rename_all = "snake_case")]
 enum Tab {
     #[default]
-    Changes,
     Checks,
+    Changes,
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -118,6 +118,10 @@ fn snapshot_bar(revision: &Revision, patch: Option<&super::diff::Patch<'_>>) -> 
     }
 }
 
+fn check_tag(tone: &str, label: &str) -> maud::Markup {
+    html! { span.check-tag data-check-state=(tone) { (label) } }
+}
+
 fn check_results(raw: &str, checks: Option<&[CheckResult]>) -> maud::Markup {
     let (mut passed, mut failed, mut skipped, mut legacy) = (0, 0, 0, 0);
     for result in checks.unwrap_or_default() {
@@ -130,52 +134,58 @@ fn check_results(raw: &str, checks: Option<&[CheckResult]>) -> maud::Markup {
             CheckResult::Legacy(_) => legacy += 1,
         }
     }
+    let (tone, icon, summary) = match (failed, passed, skipped, legacy) {
+        (1, _, _, _) => ("failed", "×", "1 check failed".to_owned()),
+        (n, _, _, _) if n > 1 => ("failed", "×", format!("{n} checks failed")),
+        (0, n, 0, 0) if n > 0 => ("passed", "✓", "All checks passed".to_owned()),
+        (0, 0, n, 0) if n > 0 => ("skipped", "−", "All checks skipped".to_owned()),
+        _ => ("unclassified", "·", "Submitted results".to_owned()),
+    };
     html! {
         section.card.check-card aria-labelledby="submitted-checks" {
-            header {
-                h2 id="submitted-checks" { "Submitted checks" }
-                @if passed + failed + skipped + legacy > 0 {
-                    p.check-summary {
-                        @if failed > 0 { span { (failed) " failed" } }
-                        @if passed > 0 { span { (passed) " passed" } }
-                        @if skipped > 0 { span { (skipped) " skipped" } }
-                        @if legacy > 0 { span { (legacy) " unclassified" } }
-                    }
-                }
-            }
-            @match checks {
-                Some([]) => { div.review-meta { "No check results submitted." } }
-                Some(items) => {
-                    ul.check-rows {
-                        @for item in items {
-                            @match item {
-                                CheckResult::Structured(check) => {
-                                    @let (status, icon, key) = match check.status {
-                                        CheckStatus::Passed => ("Passed", "✓", "passed"),
-                                        CheckStatus::Failed => ("Failed", "×", "failed"),
-                                        CheckStatus::Skipped => ("Skipped", "−", "skipped"),
-                                    };
-                                    li.check-row {
-                                        span.check-icon data-status=(key) aria-hidden="true" { (icon) }
-                                        div.check-description {
-                                            strong { (check.name) }
-                                            @if let Some(details) = &check.details { p.review-meta { (details) } }
-                                        }
-                                        span.review-meta.check-status { (status) }
-                                    }
+            header { h2 id="submitted-checks" { "Submitted checks" } }
+            div {
+                @match checks {
+                    Some([]) => { p.check-empty.review-meta { "No checks were submitted for this revision." } }
+                    Some(items) => {
+                        div.check-overview data-check-state=(tone) {
+                            span.check-icon.check-overview-icon aria-hidden="true" { (icon) }
+                            div {
+                                p.check-headline { (summary) }
+                                div.check-summary {
+                                    @if failed > 0 { (check_tag("failed", &format!("{failed} failed"))) }
+                                    @if passed > 0 { (check_tag("passed", &format!("{passed} passed"))) }
+                                    @if skipped > 0 { (check_tag("skipped", &format!("{skipped} skipped"))) }
+                                    @if legacy > 0 { (check_tag("unclassified", &format!("{legacy} unclassified"))) }
                                 }
-                                CheckResult::Legacy(text) => {
-                                    li.check-row {
-                                        span.check-icon aria-hidden="true" { "?" }
-                                        div.check-description { (text) }
-                                        span.review-meta.check-status { "Unclassified" }
+                            }
+                        }
+                        ul.check-rows aria-label="Check results" {
+                            @for item in items {
+                                @let (name, details, status, icon, key) = match item {
+                                    CheckResult::Structured(check) => {
+                                        let (status, icon, key) = match check.status {
+                                            CheckStatus::Passed => ("Passed", "✓", "passed"),
+                                            CheckStatus::Failed => ("Failed", "×", "failed"),
+                                            CheckStatus::Skipped => ("Skipped", "−", "skipped"),
+                                        };
+                                        (check.name.as_str(), check.details.as_deref(), status, icon, key)
                                     }
+                                    CheckResult::Legacy(text) => (text.as_str(), None, "Unclassified", "?", "unclassified"),
+                                };
+                                li.check-row {
+                                    span.check-icon data-check-state=(key) aria-hidden="true" { (icon) }
+                                    div.check-description {
+                                        strong { (name) }
+                                        @if let Some(details) = details { p.review-meta { (details) } }
+                                    }
+                                    (check_tag(key, status))
                                 }
                             }
                         }
                     }
+                    None => { pre.check-description { (raw) } }
                 }
-                None => { div { pre.check-description { (raw) } } }
             }
         }
     }
@@ -241,10 +251,12 @@ fn render(
             div.review-grid {
                 div.review-content {
                     nav.review-tabs aria-label="Revision content" {
-                        a href=(&path) aria-current=[(tab == Tab::Changes).then_some("page")] { "Changes" }
-                        a href=(format!("{path}?tab=checks")) aria-current=[(tab == Tab::Checks).then_some("page")] {
+                        a href=(&path) aria-current=[(tab == Tab::Checks).then_some("page")] {
                             "Checks"
                             @if let Some(checks) = &checks { span.badge data-variant="outline" { (checks.len()) } }
+                        }
+                        a href=(format!("{path}?tab=changes")) aria-current=[(tab == Tab::Changes).then_some("page")] {
+                            "Changes"
                         }
                     }
                     @if tab == Tab::Changes {
@@ -252,10 +264,7 @@ fn render(
                             header { h2 id="git-diff" { "Git diff" } }
                             div {
                                 @if let Some(patch) = &patch {
-                                    details.diff-disclosure {
-                                        summary.btn { span.diff-label-closed { "View diff" } span.diff-label-open { "Hide diff" } }
-                                        div.diff-body { (patch.render()) }
-                                    }
+                                    div.diff-body { (patch.render()) }
                                 } @else if let Err(message) = diff {
                                     p role="status" { (message) }
                                 } @else {

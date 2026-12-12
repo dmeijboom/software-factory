@@ -763,15 +763,22 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             "Approve revision 1",
         ),
         ("/".into(), "Revision history (2)", "Review change"),
-        ("/revisions/2".into(), "Your decision", "Submitted checks"),
+        ("/revisions/2".into(), "1 check failed", "Git diff"),
         ("/revisions/2?tab=checks".into(), "&lt;check&gt;", "<check>"),
+        (
+            "/revisions/2?tab=changes".into(),
+            "Git diff",
+            "Submitted checks",
+        ),
     ] {
         let response = app.clone().oneshot(request(&path, None, origin)?).await?;
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 262_144).await?;
         let body = std::str::from_utf8(&body)?;
         assert!(body.contains(expected), "{path}: {expected}");
-        if path.ends_with("?tab=checks") {
+        if path == "/revisions/2" || path.ends_with("?tab=checks") {
+            assert!(body.contains("href=\"/revisions/2\" aria-current=\"page\""));
+            assert!(body.contains("class=\"check-tag\" data-check-state=\"failed\""));
             for text in [
                 "1 passed",
                 "1 failed",
