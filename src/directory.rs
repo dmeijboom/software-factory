@@ -75,10 +75,7 @@ pub async fn home(
     Ok(review_layout(
         "Reviews",
         html! {
-            header.review-header {
-                div.review-title { h1 { "Reviews" } }
-                p.review-meta { "Browse implementation plans and code reviews by ticket." }
-            }
+            header.review-title.directory-heading { h1 { "Reviews" } }
             @if has_plans {
                 form.directory-filters method="get" action="/" aria-label="Filter reviews" {
                     div.field.directory-search {
@@ -131,62 +128,44 @@ pub async fn home(
                 p.directory-count.review-meta {
                     (plans.len()) " " @if plans.len() == 1 { "ticket" } @else { "tickets" }
                 }
-                ul.directory-list aria-label="Tickets" {
-                    @for (plan, repo) in plans {
-                        @let key = plan.ticket_key.as_deref().unwrap_or(&plan.ticket_id);
-                        @let title = plan.title.as_deref().unwrap_or(key);
-                        @let history = revisions.get(&plan.ticket_id).map(Vec::as_slice).unwrap_or_default();
-                        li.directory-ticket {
-                            header.directory-ticket-header {
-                                div.review-meta.directory-ticket-context {
-                                    span.directory-ticket-key { (key) }
-                                    (repository_link(&repo))
-                                    @if let Some(board) = plan.board_name.as_ref().or(plan.board_id.as_ref()) { span { (board) } }
+                div.directory-results {
+                    div.directory-columns aria-hidden="true" {
+                        span { "Ticket" }
+                        span { "Plan" }
+                        span { "Code review" }
+                    }
+                    ul.directory-list aria-label="Tickets" {
+                        @for (plan, repo) in plans {
+                            @let key = plan.ticket_key.as_deref().unwrap_or(&plan.ticket_id);
+                            @let title = plan.title.as_deref().unwrap_or(key);
+                            @let history = revisions.get(&plan.ticket_id).map(Vec::as_slice).unwrap_or_default();
+                            li.directory-ticket {
+                                header.directory-ticket-header {
+                                    h2 { a href=(format!("/reviews/{}", plan.version)) { (title) } }
+                                    div.review-meta.directory-ticket-context {
+                                        @if key != title { span.directory-ticket-key { (key) } }
+                                        (repository_link(&repo))
+                                        @if let Some(board) = plan.board_name.as_ref().or(plan.board_id.as_ref()) { span { (board) } }
+                                    }
                                 }
-                                h2 { a href=(format!("/reviews/{}", plan.version)) { (title) } }
-                            }
-                            div.directory-stages {
                                 section.directory-stage aria-label="Plan review" {
-                                    div.directory-stage-head {
-                                        div {
-                                            h3 { "Plan" }
-                                            p.review-meta { "Version " (plan.number) }
-                                        }
+                                    h3 { "Plan" }
+                                    div.directory-stage-line {
+                                        a href=(format!("/reviews/{}", plan.version)) aria-label=(format!("Open plan version {} for {key}", plan.number)) { "Version " (plan.number) }
                                         (status_badge(&plan.state))
                                     }
-                                    a.btn data-variant="outline" data-size="sm" href=(format!("/reviews/{}", plan.version)) { "Open plan" }
                                 }
                                 section.directory-stage aria-label="Code review" {
-                                    div.directory-stage-head {
-                                        div {
-                                            h3 { "Code review" }
-                                            @if let Some(revision) = history.first() {
-                                                p.review-meta { "Revision " (revision.number) }
-                                            } @else {
-                                                p.review-meta { "No revision yet" }
-                                            }
-                                        }
-                                        @if let Some(revision) = history.first() {
+                                    h3 { "Code review" }
+                                    @if let Some(revision) = history.first() {
+                                        div.directory-stage-line {
+                                            a href=(format!("/revisions/{}", revision.id)) aria-label=(format!("Review code: revision {} for {key}", revision.number)) { "Revision " (revision.number) }
                                             (status_badge(&revision.state))
                                         }
+                                        (revision_history_disclosure(history))
+                                    } @else {
+                                        p.review-meta { "No revision yet" }
                                     }
-                                    @if let Some(revision) = history.first() {
-                                        div.directory-stage-actions {
-                                            a.btn data-size="sm" href=(format!("/revisions/{}", revision.id)) { "Review code" }
-                                            (revision_history_disclosure(history))
-                                        }
-                                    }
-                                }
-                            }
-                            @if plan.requester.is_some() || plan.submitted_by.is_some() || plan.agent.is_some() || plan.reviewed_by.is_some() {
-                                footer.directory-ticket-footer.review-meta {
-                                    @if let Some(requester) = &plan.requester { span { "Requested by " (requester) } }
-                                    @else if let Some(submitter) = &plan.submitted_by { span { "Submitted by " (submitter) } }
-                                    @if let Some(agent) = plan.agent.as_deref().filter(|name| !crate::harness::is_plan_review_bridge(name)) {
-                                        @let harness = crate::harness::Harness::from_client(agent);
-                                        span.directory-harness { (harness.icon()) (harness.name) }
-                                    }
-                                    @if let Some(reviewer) = &plan.reviewed_by { span { "Plan reviewed by " (reviewer) } }
                                 }
                             }
                         }
