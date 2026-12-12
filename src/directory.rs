@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::{
     store::{self, REVIEW_STATES, Store},
-    web::{WebError, layout, repository_link},
+    web::{WebError, layout, repository_link, revision_summary},
 };
 
 #[derive(Default, Deserialize)]
@@ -25,9 +25,16 @@ pub async fn home(
     State(db): State<Store>,
     Query(filters): Query<Filters>,
 ) -> Result<Html<String>, WebError> {
-    let mut plans: Vec<_> = db
-        .run(|conn| store::directory(conn))
-        .await?
+    let (plans, revisions) = db
+        .run(|conn| {
+            let tx = conn.transaction()?;
+            Ok((
+                store::directory(&tx)?,
+                crate::revisions::histories(&tx, None)?,
+            ))
+        })
+        .await?;
+    let mut plans: Vec<_> = plans
         .into_iter()
         .map(|plan| {
             let repo = crate::git::repository(&plan.repo);
@@ -70,7 +77,7 @@ pub async fn home(
         html! {
             header.review-header {
                 div.review-title { h1 { "Plans" } }
-                p.review-meta { "Browse the latest version of each implementation plan." }
+                p.review-meta { "Browse implementation plans and their code revisions." }
             }
             @if has_plans {
                 form.directory-filters method="get" action="/" aria-label="Filter plans" {
@@ -137,6 +144,9 @@ pub async fn home(
                                 div.card-action {
                                     span.badge data-variant=(variant) { (state) }
                                 }
+                            }
+                            @if let Some(history) = revisions.get(&plan.ticket_id) {
+                                div.directory-revisions { (revision_summary(history, false)) }
                             }
                             footer.review-meta {
                                 "Version " (plan.number)

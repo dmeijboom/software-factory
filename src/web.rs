@@ -1,4 +1,7 @@
 mod changes;
+mod diff;
+
+pub(crate) use changes::revision_summary;
 
 use axum::{
     Form, Router,
@@ -158,20 +161,22 @@ async fn review(
     Path(id): Path<i64>,
     Extension(reviewer): Extension<Option<String>>,
 ) -> Result<Response, WebError> {
-    let (version, history, latest_revision) = db
+    let (version, history, revisions) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let version = store::get(&tx, id)?;
             let history = store::history(&tx, &version.ticket_id)?;
-            let latest_revision = crate::revisions::latest_id(&tx, &version.ticket_id)?;
-            Ok((version, history, latest_revision))
+            let revisions = crate::revisions::histories(&tx, Some(&version.ticket_id))?
+                .remove(&version.ticket_id)
+                .unwrap_or_default();
+            Ok((version, history, revisions))
         })
         .await?;
     let (plan, diagrams) = markdown::render(&version.plan);
     let mut response = render_review(
         &version,
         &history,
-        latest_revision,
+        &revisions,
         plan,
         diagrams,
         reviewer.as_deref(),
@@ -188,7 +193,7 @@ async fn review(
 fn render_review(
     version: &Version,
     history: &[store::VersionEntry],
-    latest_revision: Option<i64>,
+    revisions: &[crate::revisions::Entry],
     plan: Markup,
     diagrams: bool,
     reviewer: Option<&str>,
@@ -240,9 +245,11 @@ fn render_review(
                     @if let Some(board) = version.kaneo.board_name.as_ref().or(version.kaneo.board_id.as_ref()) { span { (board) } }
                     @if let Some(branch) = &version.workspace.branch { code { (branch) } }
                     @if let Some(commit) = git_commit { code title=(commit) { (commit.get(..8).unwrap_or(commit)) } }
-                    @if let Some(revision) = latest_revision {
-                        a href=(format!("/revisions/{revision}")) { "Review change" }
-                    }
+                }
+            }
+            @if !revisions.is_empty() {
+                section.card.code-review-callout aria-label="Code review" {
+                    div { (revision_summary(revisions, true)) }
                 }
             }
             (run_trace(version))

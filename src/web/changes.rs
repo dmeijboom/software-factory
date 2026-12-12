@@ -36,6 +36,86 @@ fn status(state: &str, latest: bool) -> (&str, &str) {
         })
 }
 
+pub(crate) fn revision_summary(history: &[revisions::Entry], prominent: bool) -> maud::Markup {
+    html! {
+        @if let Some(latest) = history.first() {
+            @let (label, variant) = status(&latest.state, true);
+            div.revision-summary {
+                div.revision-overview {
+                    @if prominent { h2 { "Code review" } }
+                    span { "Revision " (latest.number) }
+                    span.badge data-variant=(variant) { (label) }
+                }
+                a.btn href=(format!("/revisions/{}", latest.id)) data-variant=[(!prominent).then_some("outline")] data-size="sm" { "Review code" }
+                @if history.len() > 1 {
+                    details.revision-disclosure {
+                        summary { "Revision history (" (history.len()) ")" }
+                        (history_list(history, None))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn history_list(history: &[revisions::Entry], selected: Option<i64>) -> maud::Markup {
+    html! {
+        ol.version-list {
+            @for (index, item) in history.iter().enumerate() {
+                @let (label, variant) = status(&item.state, index == 0);
+                li {
+                    div {
+                        @if selected == Some(item.id) {
+                            span aria-current="page" { "Revision " (item.number) }
+                        } @else {
+                            a href=(format!("/revisions/{}", item.id)) { "Revision " (item.number) }
+                        }
+                        @if index == 0 { small.review-meta { "Latest" } }
+                    }
+                    span.badge data-variant=(variant) { (label) }
+                }
+            }
+        }
+    }
+}
+
+fn snapshot_bar(revision: &Revision, patch: Option<&super::diff::Patch<'_>>) -> maud::Markup {
+    let target = revision
+        .target_branch
+        .strip_prefix("refs/remotes/")
+        .or_else(|| revision.target_branch.strip_prefix("refs/heads/"))
+        .unwrap_or(&revision.target_branch);
+    html! {
+        section.run-trace aria-label="Revision information" {
+            dl.run-facts {
+                div { dt { "Source branch" } dd { code { (revision.source_branch.as_deref().unwrap_or("Detached HEAD")) } } }
+                div { dt { "Target branch" } dd { code title=(&revision.target_branch) { (target) } " @ " (short_sha(&revision.target_sha)) } }
+                div { dt { "Reviewed range" } dd { (short_sha(&revision.base_sha)) " → " (short_sha(&revision.head_sha)) } }
+                @if let Some(patch) = patch { div { dt { "Changes" } dd { (patch.summary()) } } }
+            }
+            dl.run-context {
+                div { dt { "Submitted" } dd { (revision.submitted_at) " UTC" } }
+                @if let Some(by) = &revision.reviewed_by { div { dt { "Reviewer" } dd { (by) } } }
+            }
+        }
+    }
+}
+
+fn submitted_checks(raw: &str) -> maud::Markup {
+    html! {
+        section.card aria-labelledby="submitted-checks" {
+            header { h2 id="submitted-checks" { "Submitted checks" } }
+            div {
+                @match serde_json::from_str::<Vec<String>>(raw) {
+                    Ok(items) if items.is_empty() => { p.review-meta { "No check results submitted." } }
+                    Ok(items) => { ul.check-list { @for item in items { li { (item) } } } }
+                    Err(_) => { pre.check-list { (raw) } }
+                }
+            }
+        }
+    }
+}
+
 fn render(
     id: i64,
     revision: &Revision,
@@ -57,7 +137,12 @@ fn render(
         .or(plan.kaneo.ticket_key.as_deref())
         .unwrap_or(&plan.ticket_id);
     let path = format!("/revisions/{id}");
-    let can_approve = diff.as_ref().is_ok_and(|text| !text.is_empty());
+    let patch = diff
+        .as_ref()
+        .ok()
+        .filter(|text| !text.is_empty())
+        .map(|text| super::diff::Patch::parse(text));
+    let can_approve = patch.is_some();
     Ok(review_layout(
         title,
         html! {
@@ -70,49 +155,39 @@ fn render(
                 div.review-meta.review-context {
                     a href=(format!("/reviews/{}", plan.version)) { "Plan version " (plan.number) }
                     (super::repository_link(&crate::git::repository(&plan.workspace.repo)))
-                    span { "Submitted " (revision.submitted_at) " UTC" }
                 }
             }
-            @if entry.state == "pending" && !revision.can_decide(id) {
+            (snapshot_bar(revision, patch.as_ref()))
+            @if !latest || (entry.state == "pending" && !revision.can_decide(id)) {
                 section.card.notice {
                     header {
                         h2 { "This revision is read-only" }
                         p { "Only the latest revision of the current approved plan can receive a decision." }
+                        @if !latest {
+                            @if let Some(current) = revision.history.first() {
+                                a.card-action.btn data-variant="outline" data-size="sm" href=(format!("/revisions/{}", current.id)) { "Open latest revision" }
+                            }
+                        }
+                    }
+                }
+            }
+            section.card.diff-card aria-labelledby="git-diff" {
+                header { h2 id="git-diff" { "Git diff" } }
+                div {
+                    @if let Some(patch) = &patch {
+                        details.diff-disclosure {
+                            summary.btn { span.diff-label-closed { "View diff" } span.diff-label-open { "Hide diff" } }
+                            div.diff-body { (patch.render()) }
+                        }
+                    } @else if let Err(message) = diff {
+                        p role="status" { (message) }
+                    } @else {
+                        p { "No changes between the recorded base and head." }
                     }
                 }
             }
             div.review-grid {
-                article.card aria-labelledby="diff" {
-                    header { h2 id="diff" { "Git diff" } }
-                    div.change-diff {
-                        p.review-meta {
-                            "Target: " code { (revision.target_branch) } " @ " (short_sha(&revision.target_sha))
-                            " · Base: " (short_sha(&revision.base_sha)) " · Head: " (short_sha(&revision.head_sha))
-                            @if let Some(source) = &revision.source_branch {
-                                " · Source: " code { (source) }
-                            }
-                        }
-                        @match diff {
-                            Ok(text) if text.is_empty() => { p { "No changes between the recorded base and head." } }
-                            Ok(text) => {
-                                pre.diff-lines { @for line in text.lines() {
-                                    @let tone = if line.starts_with('+') { "addition" } else if line.starts_with('-') { "deletion" } else if line.starts_with("@@") { "hunk" } else { "" };
-                                    span data-tone=(tone) { (line) }
-                                } }
-                            }
-                            Err(message) => { p role="status" { (message) } }
-                        }
-                        details {
-                            summary { "Submitted checks" }
-                            @if revision.checks_json == "[]" {
-                                p.review-meta { "No check results submitted." }
-                            } @else {
-                                pre.diff-lines { (&revision.checks_json) }
-                            }
-                        }
-                    }
-                }
-                div.review-aside.review-sidebar {
+                div.review-sidebar {
                     @if let Some(by) = &revision.reviewed_by {
                         section.card {
                             header {
@@ -145,26 +220,12 @@ fn render(
                             }
                         }
                     }
+                }
+                div.review-aside.review-sidebar {
+                    (submitted_checks(&revision.checks_json))
                     nav.card aria-labelledby="revision-history" {
                         header { h2 id="revision-history" { "Revision history" } }
-                        div {
-                            ol.version-list {
-                                @for (index, item) in revision.history.iter().enumerate() {
-                                    @let (label, variant) = status(&item.state, index == 0);
-                                    li {
-                                        div {
-                                            @if item.id == id {
-                                                span aria-current="page" { "Revision " (item.number) }
-                                            } @else {
-                                                a href=(format!("/revisions/{}", item.id)) { "Revision " (item.number) }
-                                            }
-                                            @if index == 0 { small.review-meta { "Latest" } }
-                                        }
-                                        span.badge data-variant=(variant) { (label) }
-                                    }
-                                }
-                            }
-                        }
+                        div { (history_list(&revision.history, Some(id))) }
                     }
                 }
             }

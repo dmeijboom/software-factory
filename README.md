@@ -67,7 +67,7 @@ Plan bodies render Markdown and fenced `mermaid` diagrams. Raw HTML is displayed
 
 ## Review changes locally
 
-Once a ticket has a recorded revision, open **Review change** from its plan page. The change review shows the Git diff between the recorded base and head, any submitted check results, and revision history. Only the latest pending revision of the current approved plan can receive a decision. Approval requires a readable, non-empty diff.
+Once a ticket has a recorded revision, open **Review code** from the overview or its plan page. Both show the latest revision and let you browse earlier rounds from **Revision history**. On a revision page, select **View diff** to expand the file-by-file Git diff. The info bar shows the reviewed range and change counts; submitted checks are listed separately. Only the latest pending revision of the current approved plan can receive a decision. Approval requires a readable, non-empty diff.
 
 After implementing the current approved plan, the Pi skill submits the clean, committed worktree via `submit_revision`. Pass the exact Git HEAD and the full local ref for the intended PR target, such as `refs/remotes/origin/main`. Software Factory computes the merge base and keeps the base, head, and target reachable under local `refs/software-factory/snapshots/` refs. It does not fetch, push, or open a PR. `get_revision_status` lets another session resume and `wait_for_revision_review` waits for the browser decision. Restart both the web and MCP servers from the updated checkout, then reload Pi to discover the new tools.
 

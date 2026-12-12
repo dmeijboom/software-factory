@@ -46,6 +46,34 @@ pub fn latest_id(conn: &Connection, ticket: &str) -> rusqlite::Result<Option<i64
     .optional()
 }
 
+pub fn histories(
+    conn: &Connection,
+    ticket: Option<&str>,
+) -> Result<std::collections::BTreeMap<String, Vec<Entry>>, Error> {
+    let mut statement = conn.prepare(
+        "SELECT c.ticket_id, r.id, r.number, r.state FROM changes c
+         JOIN revisions r ON r.change_id = c.id
+         WHERE ?1 IS NULL OR c.ticket_id = ?1
+         ORDER BY c.ticket_id, r.number DESC",
+    )?;
+    let rows = statement.query_map([ticket], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            Entry {
+                id: row.get(1)?,
+                number: row.get(2)?,
+                state: row.get(3)?,
+            },
+        ))
+    })?;
+    let mut histories = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for row in rows {
+        let (ticket, entry) = row?;
+        histories.entry(ticket).or_default().push(entry);
+    }
+    Ok(histories)
+}
+
 pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
     let (
         change,

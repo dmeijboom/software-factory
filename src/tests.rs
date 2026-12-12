@@ -753,14 +753,15 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
     for (path, expected, excluded) in [
         (
             format!("/reviews/{}", plan.version),
-            "href=\"/revisions/2\"",
-            "href=\"/revisions/1\"",
+            "Review code",
+            "Review change",
         ),
         (
             "/revisions/1".into(),
             "This revision is read-only",
             "Approve revision 1",
         ),
+        ("/".into(), "Revision history (2)", "Review change"),
         ("/revisions/2".into(), "&lt;check&gt;", "<check>"),
     ] {
         let response = app.clone().oneshot(request(&path, None, origin)?).await?;
@@ -768,6 +769,10 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         let body = to_bytes(response.into_body(), 262_144).await?;
         let body = std::str::from_utf8(&body)?;
         assert!(body.contains(expected), "{path}: {expected}");
+        if path == "/" || path.starts_with("/reviews/") {
+            assert!(body.contains("href=\"/revisions/2\""));
+            assert!(body.contains("href=\"/revisions/1\""));
+        }
         assert!(!body.contains(excluded), "{path}: {excluded}");
     }
     let feedback = Some("reviewer=Git+Reviewer&feedback=Please+resubmit");

@@ -1,0 +1,176 @@
+use maud::{Markup, html};
+
+#[derive(Default)]
+pub(super) struct Patch<'a> {
+    files: Vec<File<'a>>,
+    added: usize,
+    removed: usize,
+}
+
+struct File<'a> {
+    name: &'a str,
+    lines: Vec<Line<'a>>,
+    added: usize,
+    removed: usize,
+}
+
+struct Line<'a> {
+    text: &'a str,
+    tone: &'static str,
+    old: Option<u64>,
+    new: Option<u64>,
+}
+
+impl<'a> Patch<'a> {
+    pub fn parse(text: &'a str) -> Self {
+        let mut patch = Self::default();
+        let mut numbers = None;
+        for text in text.lines() {
+            if let Some(header) = text.strip_prefix("diff --git ") {
+                let name = header.rsplit_once(" b/").map_or(header, |(_, path)| path);
+                patch.files.push(File {
+                    name,
+                    lines: Vec::new(),
+                    added: 0,
+                    removed: 0,
+                });
+                numbers = None;
+                continue;
+            }
+            if patch.files.is_empty() {
+                patch.files.push(File {
+                    name: "Patch",
+                    lines: Vec::new(),
+                    added: 0,
+                    removed: 0,
+                });
+            }
+            let Some(file) = patch.files.last_mut() else {
+                continue;
+            };
+            let (tone, old, new) = if text.starts_with("@@ ") {
+                numbers = hunk_start(text);
+                ("hunk", None, None)
+            } else if let Some((old, new)) = &mut numbers {
+                match text.as_bytes().first() {
+                    Some(b'+') => {
+                        file.added += 1;
+                        patch.added += 1;
+                        let number = *new;
+                        *new += 1;
+                        ("addition", None, Some(number))
+                    }
+                    Some(b'-') => {
+                        file.removed += 1;
+                        patch.removed += 1;
+                        let number = *old;
+                        *old += 1;
+                        ("deletion", Some(number), None)
+                    }
+                    Some(b' ') => {
+                        let line = ("context", Some(*old), Some(*new));
+                        *old += 1;
+                        *new += 1;
+                        line
+                    }
+                    _ => ("meta", None, None),
+                }
+            } else {
+                if let Some(path) = text
+                    .strip_prefix("+++ ")
+                    .filter(|p| *p != "/dev/null")
+                    .map(|p| p.strip_prefix("b/").unwrap_or(p))
+                    .or_else(|| text.strip_prefix("rename to "))
+                    .or_else(|| text.strip_prefix("copy to "))
+                {
+                    let path = path.trim_end_matches('\t');
+                    file.name = path;
+                }
+                ("meta", None, None)
+            };
+            file.lines.push(Line {
+                text,
+                tone,
+                old,
+                new,
+            });
+        }
+        patch
+    }
+
+    pub fn summary(&self) -> Markup {
+        html! {
+            span.diff-counts {
+                span { (self.files.len()) " " @if self.files.len() == 1 { "file" } @else { "files" } }
+                (counts(self.added, self.removed))
+            }
+        }
+    }
+
+    pub fn render(&self) -> Markup {
+        html! {
+            @if self.files.len() > 1 {
+                nav.diff-index aria-label="Changed files" {
+                    ul {
+                        @for (i, file) in self.files.iter().enumerate() {
+                            li { a href=(format!("#file-{}", i + 1)) { (file.name) } (counts(file.added, file.removed)) }
+                        }
+                    }
+                }
+            }
+            @for (i, file) in self.files.iter().enumerate() {
+                section.diff-file id=(format!("file-{}", i + 1)) {
+                    header {
+                        h3 { (file.name) }
+                        span.diff-counts { (counts(file.added, file.removed)) }
+                    }
+                    pre.diff-lines tabindex="0" aria-label=(format!("Diff for {}", file.name)) {
+                        @for line in &file.lines {
+                            span.diff-line data-tone=(line.tone) {
+                                span.diff-number aria-hidden="true" { @if let Some(old) = line.old { (old) } }
+                                span.diff-number aria-hidden="true" { @if let Some(new) = line.new { (new) } }
+                                span.diff-text { (line.text) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn counts(added: usize, removed: usize) -> Markup {
+    html! {
+        span.diff-added aria-label=(format!("{added} additions")) { "+" (added) }
+        span.diff-removed aria-label=(format!("{removed} deletions")) { "−" (removed) }
+    }
+}
+
+fn hunk_start(header: &str) -> Option<(u64, u64)> {
+    let mut fields = header.strip_prefix("@@ ")?.split_whitespace();
+    let start = |range: &str, sign| range.strip_prefix(sign)?.split(',').next()?.parse().ok();
+    Some((start(fields.next()?, '-')?, start(fields.next()?, '+')?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_groups_files_and_counts_only_hunk_lines() {
+        let patch = Patch::parse(concat!(
+            "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -3,2 +5,2 @@\n context\n-old\n+<new>\n",
+            "\\ No newline at end of file\ndiff --git a/b b/b\nBinary files a/b and b/b differ\n",
+            "diff --git a/before b/after name\nsimilarity index 100%\nrename from before\nrename to after name\n",
+        ));
+        assert_eq!((patch.added, patch.removed), (1, 1));
+        assert_eq!(patch.files.len(), 3);
+        assert_eq!(patch.files[0].lines[4].old, Some(4));
+        assert_eq!(patch.files[0].lines[5].new, Some(6));
+        assert_eq!(patch.files[2].name, "after name");
+        let html = patch.render().into_string();
+        assert!(html.contains("&lt;new&gt;"));
+        assert!(html.contains("Binary files a/b and b/b differ"));
+        assert!(html.contains("href=\"#file-3\""));
+    }
+}
