@@ -733,7 +733,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
                   target_branch, target_sha, base_sha, head_sha, checks_json)
                  VALUES (1, ?1, ?2, ?1, 'main', ?3, ?3, 'unreadable', ?4)",
                     rusqlite::params![number, plan.version, plan.workspace.commit,
-                        r#"["<check>",{"name":"cargo test","status":"passed"},{"name":"lint","status":"failed","details":"<failure>"},{"name":"integration","status":"skipped"}]"#],
+                        r#"[{"name":"<check>","status":"passed"},{"name":"lint","status":"failed","details":"<failure>"},{"name":"integration","status":"skipped"}]"#],
                 )?;
             }
             Ok(plan)
@@ -783,7 +783,6 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
                 "1 passed",
                 "1 failed",
                 "1 skipped",
-                "1 unclassified",
                 "&lt;failure&gt;",
                 "Your decision",
             ] {

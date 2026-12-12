@@ -16,7 +16,7 @@ pub struct Revision {
     pub base_sha: String,
     pub head_sha: String,
     pub source_branch: Option<String>,
-    pub checks_json: String,
+    pub checks: Vec<Check>,
     pub submitted_at: String,
     pub feedback: Option<String>,
     pub reviewed_by: Option<String>,
@@ -83,7 +83,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         base_sha,
         head_sha,
         source_branch,
-        checks_json,
+        checks,
         submitted_at,
         feedback,
         reviewed_by,
@@ -106,7 +106,15 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
-                    r.get(7)?,
+                    serde_json::from_str::<Vec<Check>>(&r.get::<_, String>(7)?).map_err(
+                        |error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                7,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        },
+                    )?,
                     r.get(8)?,
                     r.get(9)?,
                     r.get(10)?,
@@ -136,7 +144,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         base_sha,
         head_sha,
         source_branch,
-        checks_json,
+        checks,
         submitted_at,
         feedback,
         reviewed_by,
@@ -194,14 +202,6 @@ pub struct Check {
     /// Optional result summary, not a full log or raw credentials.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-pub enum CheckResult {
-    Structured(Check),
-    /// Legacy text without a machine-readable status.
-    Legacy(String),
 }
 
 impl Check {

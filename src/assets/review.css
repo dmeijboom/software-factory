@@ -370,11 +370,6 @@ main.shell {
   --check-color: light-dark(#854d0e, #fcd34d);
   --check-tint: light-dark(#fff6db, #3e3218);
 }
-[data-check-state="unclassified"] {
-  --check-color: var(--muted-foreground);
-  --check-tint: var(--muted);
-}
-
 .check-overview {
   display: flex;
   align-items: flex-start;
