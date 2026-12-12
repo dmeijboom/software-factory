@@ -196,7 +196,7 @@ pub struct Check {
     pub details: Option<String>,
 }
 
-#[derive(Clone, Debug, schemars::JsonSchema, serde::Deserialize, serde::Serialize)]
+#[derive(serde::Deserialize)]
 #[serde(untagged)]
 pub enum CheckResult {
     Structured(Check),
@@ -204,20 +204,15 @@ pub enum CheckResult {
     Legacy(String),
 }
 
-impl CheckResult {
+impl Check {
     fn valid(&self) -> bool {
-        match self {
-            Self::Structured(check) => {
-                !check.name.trim().is_empty()
-                    && check.name.len() <= 256
-                    && !check.name.chars().any(char::is_control)
-                    && check
-                        .details
-                        .as_ref()
-                        .is_none_or(|details| details.len() <= 4096)
-            }
-            Self::Legacy(text) => text.len() <= 4096,
-        }
+        !self.name.trim().is_empty()
+            && self.name.len() <= 256
+            && !self.name.chars().any(char::is_control)
+            && self
+                .details
+                .as_ref()
+                .is_none_or(|details| details.len() <= 4096)
     }
 }
 
@@ -237,9 +232,10 @@ pub struct Submission {
     pub expected_revision: Option<i64>,
     /// Unique per submission. Reuse this key with the same payload on retry.
     pub idempotency_key: String,
-    /// Commands run against this head and their results, including failed or skipped checks.
+    /// Results for this head. Each entry must be an object with name, status (passed,
+    /// failed, or skipped), and optional details. Do not send plain-text strings.
     #[serde(default)]
-    pub checks: Vec<CheckResult>,
+    pub checks: Vec<Check>,
 }
 
 #[derive(schemars::JsonSchema, serde::Serialize)]

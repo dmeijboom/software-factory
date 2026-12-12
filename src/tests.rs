@@ -880,11 +880,11 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
         target_ref: "refs/heads/main".into(),
         expected_revision,
         idempotency_key: idempotency_key.into(),
-        checks: vec![revisions::CheckResult::Structured(revisions::Check {
+        checks: vec![revisions::Check {
             name: "cargo test".into(),
             status: revisions::CheckStatus::Passed,
             details: Some("12 tests passed".into()),
-        })],
+        }],
     };
     let (plan, first) = db
         .run({
@@ -1001,4 +1001,40 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
         .await?;
     assert!(matches!(poll(second).await, Err(Error::Conflict(_))));
     Ok(())
+}
+
+#[test]
+fn revision_submission_requires_structured_checks() {
+    use crate::revisions::Submission;
+    for (checks, accepted) in [
+        (serde_json::json!(["cargo test: passed"]), false),
+        (serde_json::json!([{"name": "cargo test"}]), false),
+        (
+            serde_json::json!([{"name": "cargo test", "status": "success"}]),
+            false,
+        ),
+        (
+            serde_json::json!([{"name": "cargo test", "status": "passed"}]),
+            true,
+        ),
+        (
+            serde_json::json!([{"name": "integration", "status": "skipped", "details": "Runner unavailable"}]),
+            true,
+        ),
+    ] {
+        let payload = serde_json::json!({
+            "ticket_id": "ticket-1",
+            "plan_version_id": 1,
+            "worktree_root": "/work/agents",
+            "head_sha": "eccb6f3a681d0f9f09a90e9422d0b77c4122c028",
+            "target_ref": "refs/heads/main",
+            "idempotency_key": "first",
+            "checks": checks,
+        });
+        assert_eq!(
+            serde_json::from_value::<Submission>(payload).is_ok(),
+            accepted,
+            "{checks}"
+        );
+    }
 }
