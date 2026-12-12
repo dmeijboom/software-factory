@@ -288,7 +288,7 @@ main.shell {
 .cancel-confirmation .textarea { min-height: 4.5rem; }
 
 
-.code-review-callout, .diff-card { margin-bottom: 1.5rem; }
+.code-review-callout { margin-bottom: 1.5rem; }
 .directory-revisions { border-top: 1px solid var(--border); }
 
 .revision-summary, .revision-overview {
@@ -345,5 +345,48 @@ main.shell {
 .diff-line[data-tone="deletion"] { background: light-dark(#ffe5e5, #502524); }
 .diff-line[data-tone="hunk"] { background: var(--muted); color: var(--muted-foreground); }
 .diff-line[data-tone="meta"] { color: var(--muted-foreground); }
-.check-list { white-space: pre-wrap; overflow-wrap: anywhere; }
-ul.check-list { list-style: disc; padding-inline-start: 1.25rem; }
+.review-content { min-width: 0; }
+.review-tabs {
+  display: flex;
+  gap: .75rem;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: .75rem;
+}
+.review-tabs a {
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  border-bottom: .125rem solid transparent;
+  padding: .5rem .75rem;
+  color: var(--muted-foreground);
+  font-size: .875rem;
+}
+.review-tabs a:hover { color: var(--foreground); }
+.review-tabs a[aria-current] { border-color: var(--primary); color: var(--foreground); font-weight: 600; }
+
+.check-summary { display: flex; flex-wrap: wrap; gap: .375rem .75rem; }
+.check-rows { padding: 0; }
+.check-row {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+  align-items: start;
+  gap: .625rem;
+  padding: .75rem 1rem;
+  border-top: 1px solid var(--border);
+  font-size: .875rem;
+}
+.check-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin-top: .125rem;
+  border-radius: 50%;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: .75rem;
+  font-weight: 700;
+}
+.check-icon[data-status="passed"] { background: light-dark(#dff4e3, #193c28); color: light-dark(#166534, #86efac); }
+.check-icon[data-status="failed"] { background: light-dark(#ffe5e5, #502524); color: light-dark(#991b1b, #fca5a5); }
+.check-description { white-space: pre-wrap; overflow-wrap: anywhere; }

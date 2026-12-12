@@ -177,6 +177,50 @@ pub fn decide(
     Ok(())
 }
 
+#[derive(Clone, Debug, schemars::JsonSchema, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStatus {
+    Passed,
+    Failed,
+    Skipped,
+}
+
+#[derive(Clone, Debug, schemars::JsonSchema, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    /// Check name or command, e.g. cargo test --locked.
+    pub name: String,
+    pub status: CheckStatus,
+    /// Optional result summary, not a full log or raw credentials.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+}
+
+#[derive(Clone, Debug, schemars::JsonSchema, serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub enum CheckResult {
+    Structured(Check),
+    /// Legacy text without a machine-readable status.
+    Legacy(String),
+}
+
+impl CheckResult {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Structured(check) => {
+                !check.name.trim().is_empty()
+                    && check.name.len() <= 256
+                    && !check.name.chars().any(char::is_control)
+                    && check
+                        .details
+                        .as_ref()
+                        .is_none_or(|details| details.len() <= 4096)
+            }
+            Self::Legacy(text) => text.len() <= 4096,
+        }
+    }
+}
+
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 pub struct Submission {
     /// Stable Kaneo ticket ID.
@@ -195,7 +239,7 @@ pub struct Submission {
     pub idempotency_key: String,
     /// Commands run against this head and their results, including failed or skipped checks.
     #[serde(default)]
-    pub checks: Vec<String>,
+    pub checks: Vec<CheckResult>,
 }
 
 #[derive(schemars::JsonSchema, serde::Serialize)]
@@ -275,11 +319,14 @@ pub fn submit(
         || input.target_ref.len() > 4096
         || input.worktree_root.len() > 4096
         || !git::full_sha(&input.head_sha)
-        || input.checks.len() > 64
-        || input.checks.iter().any(|entry| entry.len() > 4096)
     {
         return Err(Error::Invalid(
-            "Supply a full Git head, a nonempty idempotency key and at most 64 checks of 4,096 bytes each.",
+            "Supply a full Git head and a nonempty idempotency key.",
+        ));
+    }
+    if input.checks.len() > 64 || input.checks.iter().any(|entry| !entry.valid()) {
+        return Err(Error::Invalid(
+            "Submit up to 64 checks with names of 1–256 bytes and details of at most 4,096 bytes.",
         ));
     }
     let checks = serde_json::to_string(&input.checks)

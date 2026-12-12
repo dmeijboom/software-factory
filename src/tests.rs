@@ -731,8 +731,9 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
                 conn.execute(
                     "INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key,
                   target_branch, target_sha, base_sha, head_sha, checks_json)
-                 VALUES (1, ?1, ?2, ?1, 'main', ?3, ?3, 'unreadable', '[\"<check>\"]')",
-                    rusqlite::params![number, plan.version, plan.workspace.commit],
+                 VALUES (1, ?1, ?2, ?1, 'main', ?3, ?3, 'unreadable', ?4)",
+                    rusqlite::params![number, plan.version, plan.workspace.commit,
+                        r#"["<check>",{"name":"cargo test","status":"passed"},{"name":"lint","status":"failed","details":"<failure>"},{"name":"integration","status":"skipped"}]"#],
                 )?;
             }
             Ok(plan)
@@ -762,13 +763,27 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             "Approve revision 1",
         ),
         ("/".into(), "Revision history (2)", "Review change"),
-        ("/revisions/2".into(), "&lt;check&gt;", "<check>"),
+        ("/revisions/2".into(), "Your decision", "Submitted checks"),
+        ("/revisions/2?tab=checks".into(), "&lt;check&gt;", "<check>"),
     ] {
         let response = app.clone().oneshot(request(&path, None, origin)?).await?;
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 262_144).await?;
         let body = std::str::from_utf8(&body)?;
         assert!(body.contains(expected), "{path}: {expected}");
+        if path.ends_with("?tab=checks") {
+            for text in [
+                "1 passed",
+                "1 failed",
+                "1 skipped",
+                "1 unclassified",
+                "&lt;failure&gt;",
+                "Your decision",
+            ] {
+                assert!(body.contains(text), "{path}: {text}");
+            }
+            assert!(!body.contains("Git diff"));
+        }
         if path == "/" || path.starts_with("/reviews/") {
             assert!(body.contains("href=\"/revisions/2\""));
             assert!(body.contains("href=\"/revisions/1\""));
@@ -858,7 +873,11 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
         target_ref: "refs/heads/main".into(),
         expected_revision,
         idempotency_key: idempotency_key.into(),
-        checks: vec!["cargo test: passed".into()],
+        checks: vec![revisions::CheckResult::Structured(revisions::Check {
+            name: "cargo test".into(),
+            status: revisions::CheckStatus::Passed,
+            details: Some("12 tests passed".into()),
+        })],
     };
     let (plan, first) = db
         .run({

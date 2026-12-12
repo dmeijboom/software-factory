@@ -1,16 +1,33 @@
+use axum::extract::Query;
+
 use super::{
     Extension, Form, Html, Path, Redirect, ReviewForm, State, WebError, html, review_layout,
     reviewer_field,
 };
 use crate::{
-    revisions::{self, Revision},
+    revisions::{self, CheckResult, CheckStatus, Revision},
     store::{Decision, Error, REVIEW_STATES, Store},
 };
+
+#[derive(Default, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Tab {
+    #[default]
+    Changes,
+    Checks,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct ReviewQuery {
+    tab: Tab,
+}
 
 pub(super) async fn review(
     State(db): State<Store>,
     Path(id): Path<i64>,
     Extension(reviewer): Extension<Option<String>>,
+    Query(query): Query<ReviewQuery>,
 ) -> Result<Html<String>, WebError> {
     let (revision, diff) = db
         .run(move |conn| {
@@ -21,7 +38,7 @@ pub(super) async fn review(
             Ok((revision, diff))
         })
         .await?;
-    render(id, &revision, diff, reviewer.as_deref())
+    render(id, &revision, diff, reviewer.as_deref(), query.tab)
 }
 
 fn status(state: &str, latest: bool) -> (&str, &str) {
@@ -101,16 +118,64 @@ fn snapshot_bar(revision: &Revision, patch: Option<&super::diff::Patch<'_>>) -> 
     }
 }
 
-fn submitted_checks(raw: &str) -> maud::Markup {
+fn check_results(raw: &str, checks: Option<&[CheckResult]>) -> maud::Markup {
+    let (mut passed, mut failed, mut skipped, mut legacy) = (0, 0, 0, 0);
+    for result in checks.unwrap_or_default() {
+        match result {
+            CheckResult::Structured(check) => match check.status {
+                CheckStatus::Passed => passed += 1,
+                CheckStatus::Failed => failed += 1,
+                CheckStatus::Skipped => skipped += 1,
+            },
+            CheckResult::Legacy(_) => legacy += 1,
+        }
+    }
     html! {
-        section.card aria-labelledby="submitted-checks" {
-            header { h2 id="submitted-checks" { "Submitted checks" } }
-            div {
-                @match serde_json::from_str::<Vec<String>>(raw) {
-                    Ok(items) if items.is_empty() => { p.review-meta { "No check results submitted." } }
-                    Ok(items) => { ul.check-list { @for item in items { li { (item) } } } }
-                    Err(_) => { pre.check-list { (raw) } }
+        section.card.check-card aria-labelledby="submitted-checks" {
+            header {
+                h2 id="submitted-checks" { "Submitted checks" }
+                @if passed + failed + skipped + legacy > 0 {
+                    p.check-summary {
+                        @if failed > 0 { span { (failed) " failed" } }
+                        @if passed > 0 { span { (passed) " passed" } }
+                        @if skipped > 0 { span { (skipped) " skipped" } }
+                        @if legacy > 0 { span { (legacy) " unclassified" } }
+                    }
                 }
+            }
+            @match checks {
+                Some([]) => { div.review-meta { "No check results submitted." } }
+                Some(items) => {
+                    ul.check-rows {
+                        @for item in items {
+                            @match item {
+                                CheckResult::Structured(check) => {
+                                    @let (status, icon, key) = match check.status {
+                                        CheckStatus::Passed => ("Passed", "✓", "passed"),
+                                        CheckStatus::Failed => ("Failed", "×", "failed"),
+                                        CheckStatus::Skipped => ("Skipped", "−", "skipped"),
+                                    };
+                                    li.check-row {
+                                        span.check-icon data-status=(key) aria-hidden="true" { (icon) }
+                                        div.check-description {
+                                            strong { (check.name) }
+                                            @if let Some(details) = &check.details { p.review-meta { (details) } }
+                                        }
+                                        span.review-meta.check-status { (status) }
+                                    }
+                                }
+                                CheckResult::Legacy(text) => {
+                                    li.check-row {
+                                        span.check-icon aria-hidden="true" { "?" }
+                                        div.check-description { (text) }
+                                        span.review-meta.check-status { "Unclassified" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                None => { div { pre.check-description { (raw) } } }
             }
         }
     }
@@ -121,6 +186,7 @@ fn render(
     revision: &Revision,
     diff: Result<String, &str>,
     reviewer: Option<&str>,
+    tab: Tab,
 ) -> Result<Html<String>, WebError> {
     let entry = revision
         .history
@@ -143,6 +209,7 @@ fn render(
         .filter(|text| !text.is_empty())
         .map(|text| super::diff::Patch::parse(text));
     let can_approve = patch.is_some();
+    let checks = serde_json::from_str::<Vec<CheckResult>>(&revision.checks_json).ok();
     Ok(review_layout(
         title,
         html! {
@@ -171,23 +238,36 @@ fn render(
                     }
                 }
             }
-            section.card.diff-card aria-labelledby="git-diff" {
-                header { h2 id="git-diff" { "Git diff" } }
-                div {
-                    @if let Some(patch) = &patch {
-                        details.diff-disclosure {
-                            summary.btn { span.diff-label-closed { "View diff" } span.diff-label-open { "Hide diff" } }
-                            div.diff-body { (patch.render()) }
+            div.review-grid {
+                div.review-content {
+                    nav.review-tabs aria-label="Revision content" {
+                        a href=(&path) aria-current=[(tab == Tab::Changes).then_some("page")] { "Changes" }
+                        a href=(format!("{path}?tab=checks")) aria-current=[(tab == Tab::Checks).then_some("page")] {
+                            "Checks"
+                            @if let Some(checks) = &checks { span.badge data-variant="outline" { (checks.len()) } }
                         }
-                    } @else if let Err(message) = diff {
-                        p role="status" { (message) }
+                    }
+                    @if tab == Tab::Changes {
+                        section.card aria-labelledby="git-diff" {
+                            header { h2 id="git-diff" { "Git diff" } }
+                            div {
+                                @if let Some(patch) = &patch {
+                                    details.diff-disclosure {
+                                        summary.btn { span.diff-label-closed { "View diff" } span.diff-label-open { "Hide diff" } }
+                                        div.diff-body { (patch.render()) }
+                                    }
+                                } @else if let Err(message) = diff {
+                                    p role="status" { (message) }
+                                } @else {
+                                    p { "No changes between the recorded base and head." }
+                                }
+                            }
+                        }
                     } @else {
-                        p { "No changes between the recorded base and head." }
+                        (check_results(&revision.checks_json, checks.as_deref()))
                     }
                 }
-            }
-            div.review-grid {
-                div.review-sidebar {
+                div.review-aside.review-sidebar {
                     @if let Some(by) = &revision.reviewed_by {
                         section.card {
                             header {
@@ -220,9 +300,6 @@ fn render(
                             }
                         }
                     }
-                }
-                div.review-aside.review-sidebar {
-                    (submitted_checks(&revision.checks_json))
                     nav.card aria-labelledby="revision-history" {
                         header { h2 id="revision-history" { "Revision history" } }
                         div { (history_list(&revision.history, Some(id))) }
