@@ -209,7 +209,7 @@ async fn review(
         &history,
         &revisions,
         query.tab,
-        reviewer.as_deref(),
+        reviewer.is_some(),
     ))
 }
 
@@ -218,7 +218,7 @@ fn render_review(
     history: &[store::VersionEntry],
     revisions: &[crate::revisions::Entry],
     tab: PlanTab,
-    reviewer: Option<&str>,
+    has_reviewer: bool,
 ) -> Response {
     let current = version.version == version.current_version;
     let pending = current && version.decision == Decision::Pending;
@@ -336,7 +336,7 @@ fn render_review(
                             }
                         }
                         @if cancellable {
-                            (decision_card(&path, version.number, pending, git_commit.is_some(), reviewer))
+                            (decision_card(&path, version.number, pending, git_commit.is_some(), has_reviewer))
                         }
                         @if history.len() > 1 {
                             (version_history(version, history))
@@ -432,13 +432,11 @@ fn run_facts(trace: RunTrace<'_>) -> Markup {
     }
 }
 
-fn reviewer_field(reviewer: Option<&str>) -> Markup {
-    html! {
-        div.field {
-            label.label for="reviewer" { "Your Git name" }
-            input.input id="reviewer" name="reviewer" required maxlength="120" autocomplete="name" value=(reviewer.unwrap_or_default());
-        }
-    }
+const MISSING_REVIEWER: &str =
+    "Configure a valid Git user.name for the web server and restart it to record review decisions.";
+
+fn reviewer_identity(reviewer: Option<String>) -> Result<String, Error> {
+    reviewer.ok_or(Error::Invalid(MISSING_REVIEWER))
 }
 
 fn decision_card(
@@ -446,12 +444,13 @@ fn decision_card(
     number: i64,
     pending: bool,
     git_bound: bool,
-    reviewer: Option<&str>,
+    has_reviewer: bool,
 ) -> Markup {
     html! {
         article.card aria-labelledby="decision" {
             header {
                 h2 id="decision" { @if pending { "Your decision" } @else { "Review actions" } }
+                @if !has_reviewer { p { (MISSING_REVIEWER) } }
                 @if pending && !git_bound {
                     p { "Submit a Git-based revision to enable approval." }
                 }
@@ -459,26 +458,24 @@ fn decision_card(
             div {
                 form.decision-actions method="post" action=(format!("{path}/changes")) {
                     @if pending {
-                        (reviewer_field(reviewer))
                         div.field {
                             label.label for="feedback" { "Feedback" }
                             textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" placeholder="Required when requesting changes" {}
                         }
                         div.review-buttons {
-                            button.btn type="submit" { "Request changes" }
-                            button.btn type="submit" formaction=(format!("{path}/approve")) data-variant="outline" disabled[!git_bound] { "Approve version " (number) }
+                            button.btn type="submit" disabled[!has_reviewer] { "Request changes" }
+                            button.btn type="submit" formaction=(format!("{path}/approve")) data-variant="outline" disabled[!git_bound || !has_reviewer] { "Approve version " (number) }
                         }
                     }
                     details.cancel-panel {
                         summary { "Cancel plan" }
                         div.cancel-confirmation {
                             p.review-meta { "Cancellation is final. It revokes approval but won’t undo work already started." }
-                            @if !pending { (reviewer_field(reviewer)) }
                             div.field {
                                 label.label for="cancel-reason" { "Reason (optional)" }
                                 textarea.textarea id="cancel-reason" name="reason" rows="3" maxlength="1024" {}
                             }
-                            button.btn type="submit" formaction=(format!("{path}/cancel")) data-variant="destructive" { "Confirm cancellation" }
+                            button.btn type="submit" formaction=(format!("{path}/cancel")) data-variant="destructive" disabled[!has_reviewer] { "Confirm cancellation" }
                         }
                     }
                 }
@@ -520,7 +517,6 @@ fn version_history(version: &Version, history: &[store::VersionEntry]) -> Markup
 
 #[derive(Deserialize)]
 struct ReviewForm {
-    reviewer: String,
     #[serde(default)]
     feedback: String,
 }
@@ -528,28 +524,28 @@ struct ReviewForm {
 async fn approve(
     State(db): State<Store>,
     Path(id): Path<i64>,
-    Form(form): Form<ReviewForm>,
+    Extension(reviewer): Extension<Option<String>>,
 ) -> Result<Redirect, WebError> {
-    record(db, id, Decision::Approved, form.reviewer).await
+    record(db, id, Decision::Approved, reviewer_identity(reviewer)?).await
 }
 
 async fn request_changes(
     State(db): State<Store>,
     Path(id): Path<i64>,
+    Extension(reviewer): Extension<Option<String>>,
     Form(form): Form<ReviewForm>,
 ) -> Result<Redirect, WebError> {
     record(
         db,
         id,
         Decision::request_changes(&form.feedback)?,
-        form.reviewer,
+        reviewer_identity(reviewer)?,
     )
     .await
 }
 
 #[derive(Deserialize)]
 struct CancellationForm {
-    reviewer: String,
     #[serde(default)]
     reason: String,
 }
@@ -557,9 +553,11 @@ struct CancellationForm {
 async fn cancel(
     State(db): State<Store>,
     Path(id): Path<i64>,
+    Extension(reviewer): Extension<Option<String>>,
     Form(form): Form<CancellationForm>,
 ) -> Result<Redirect, WebError> {
-    db.run(move |conn| store::cancel(conn, id, &form.reviewer, &form.reason))
+    let reviewer = reviewer_identity(reviewer)?;
+    db.run(move |conn| store::cancel(conn, id, &reviewer, &form.reason))
         .await?;
     Ok(Redirect::to(&format!("/reviews/{id}")))
 }

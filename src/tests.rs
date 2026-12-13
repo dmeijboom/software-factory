@@ -217,7 +217,6 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(!body.contains("Check results"));
     assert!(body.contains("Approve version 1"));
     assert!(body.contains("https://github.com/example/agents"));
-    assert!(body.contains("value=\"Configured Git Name\""));
     assert!(body.contains("aria-label=\"Run provenance\""));
     assert!(body.contains("<dt>Requester</dt><dd><strong>Plan Requester</strong>"));
     assert!(body.contains("requester@example.test"));
@@ -228,7 +227,8 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(body.contains("<dt>Model</dt><dd><code>test/model</code></dd>"));
     assert!(body.contains("<dt>Reasoning</dt><dd>high</dd>"));
     assert!(body.contains("<dt>Session</dt><dd><code>test-session</code></dd>"));
-    assert_eq!(body.matches("name=\"reviewer\"").count(), 1);
+    assert!(!body.contains("name=\"reviewer\""));
+    assert!(!body.contains("Your Git name"));
     let (decision_form, _) = body
         .split_once("</form>")
         .ok_or_else(|| anyhow::anyhow!("Missing decision form"))?;
@@ -274,9 +274,8 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
             .await?;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
-    let missing_reviewer = app
-        .clone()
-        .oneshot(req("POST", &approve, host, origin, "reviewer=")?)
+    let missing_reviewer = web::router(db.clone(), vec![host.into()], None)
+        .oneshot(req("POST", &approve, host, origin, "reviewer=Forged")?)
         .await?;
     assert_eq!(missing_reviewer.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let blank = app
@@ -310,6 +309,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
                     feedback: "Add tests".into()
                 }
             );
+            assert_eq!(v1.reviewed_by.as_deref(), Some("Configured Git Name"));
             submit(
                 conn,
                 submission("second", Some(v1.version), "Add unit tests"),
@@ -358,7 +358,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
         .await?;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let latest = db.run(|conn| store::latest(conn, "ticket-1")).await?;
-    assert_eq!(latest.reviewed_by.as_deref(), Some("Another Reviewer"));
+    assert_eq!(latest.reviewed_by.as_deref(), Some("Configured Git Name"));
     assert_eq!(
         (latest.version, latest.decision),
         (second.version, Decision::Approved)
@@ -398,6 +398,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(body.contains("Plan cancelled"));
     assert!(body.contains("Previously approved"));
     assert!(body.contains("No longer needed"));
+    assert!(!body.contains("Review Owner"));
     assert!(!body.contains("Confirm cancellation"));
     let body = app
         .oneshot(req("GET", "/?state=cancelled", host, None, "")?)
@@ -623,7 +624,7 @@ async fn review_wait_observes_browser_decisions_and_rejects_stale_versions() -> 
     let db = Store::open(path.clone())?;
     let web_db = Store::open(path)?;
     let host = "localhost:8401";
-    let app = web::router(web_db.clone(), vec![host.into()], None);
+    let app = web::router(web_db.clone(), vec![host.into()], Some("Reviewer".into()));
     let first = db
         .run(|conn| submit(conn, submission("first", None, "Initial plan")))
         .await?;
@@ -972,6 +973,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         let body = std::str::from_utf8(&body)?;
         assert!(body.contains(expected), "{path}: {expected}");
         if path == "/revisions/2" || path.ends_with("?tab=checks") {
+            assert!(!body.contains("Your Git name"));
             assert!(body.contains("href=\"/revisions/2\" aria-current=\"page\""));
             assert!(body.contains("class=\"check-tag\" data-check-state=\"failed\""));
             for text in [
@@ -1004,7 +1006,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             "{path}"
         );
     }
-    let feedback = Some("reviewer=Git+Reviewer&feedback=Please+resubmit");
+    let feedback = Some("reviewer=Forged&feedback=Please+resubmit");
     for (path, origin, status) in [
         (
             "/revisions/2/changes",

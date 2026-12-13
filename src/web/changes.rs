@@ -1,8 +1,8 @@
 use axum::extract::Query;
 
 use super::{
-    Extension, Form, Html, Path, Redirect, ReviewForm, RunTrace, State, WebError, html,
-    review_layout, review_tab, reviewer_field, run_facts,
+    Extension, Form, Html, MISSING_REVIEWER, Path, Redirect, ReviewForm, RunTrace, State, WebError,
+    html, review_layout, review_tab, reviewer_identity, run_facts,
 };
 use crate::{
     checks::{Check, Kind, Status},
@@ -67,7 +67,7 @@ pub(super) async fn review(
             Ok((revision, diff, can_approve))
         })
         .await?;
-    render(id, &revision, diff, can_approve, reviewer.as_deref(), query)
+    render(id, &revision, diff, can_approve, reviewer.is_some(), query)
 }
 
 pub(super) async fn download_patch(
@@ -364,7 +364,7 @@ fn render(
     revision: &Revision,
     diff: Option<Result<String, &str>>,
     can_approve: bool,
-    reviewer: Option<&str>,
+    has_reviewer: bool,
     query: ReviewQuery,
 ) -> Result<Html<String>, WebError> {
     let entry = revision
@@ -476,18 +476,18 @@ fn render(
                         section.card aria-labelledby="decision" {
                             header {
                                 h2 id="decision" { "Your decision" }
+                                @if !has_reviewer { p { (MISSING_REVIEWER) } }
                                 @if !can_approve { p { "Approval requires readable Git snapshots with changes." } }
                             }
                             div {
                                 form.decision-actions method="post" action=(format!("{path}/changes")) {
-                                    (reviewer_field(reviewer))
                                     div.field {
                                         label.label for="feedback" { "Feedback" }
                                         textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" placeholder="Required when requesting changes" {}
                                     }
                                     div.review-buttons {
-                                        button.btn type="submit" { "Request changes" }
-                                        button.btn type="submit" formaction=(format!("{path}/approve")) data-variant="outline" disabled[!can_approve] {
+                                        button.btn type="submit" disabled[!has_reviewer] { "Request changes" }
+                                        button.btn type="submit" formaction=(format!("{path}/approve")) data-variant="outline" disabled[!can_approve || !has_reviewer] {
                                             "Approve revision " (entry.number)
                                         }
                                     }
@@ -514,21 +514,22 @@ fn short_sha(sha: &str) -> maud::Markup {
 pub(super) async fn approve(
     State(db): State<Store>,
     Path(id): Path<i64>,
-    Form(form): Form<ReviewForm>,
+    Extension(reviewer): Extension<Option<String>>,
 ) -> Result<Redirect, WebError> {
-    record(db, id, Decision::Approved, form.reviewer).await
+    record(db, id, Decision::Approved, reviewer_identity(reviewer)?).await
 }
 
 pub(super) async fn request_changes(
     State(db): State<Store>,
     Path(id): Path<i64>,
+    Extension(reviewer): Extension<Option<String>>,
     Form(form): Form<ReviewForm>,
 ) -> Result<Redirect, WebError> {
     record(
         db,
         id,
         Decision::request_changes(&form.feedback)?,
-        form.reviewer,
+        reviewer_identity(reviewer)?,
     )
     .await
 }
