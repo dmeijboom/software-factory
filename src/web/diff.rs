@@ -143,26 +143,20 @@ impl<'a> Patch<'a> {
     }
 
     pub fn render(&self, download: &str) -> Markup {
+        let expand_by_default = self.files.len() <= 5;
         html! {
-            @if self.files.len() > 1 {
-                nav.diff-index aria-label="Changed files" {
-                    ul {
-                        @for (i, file) in self.files.iter().enumerate() {
-                            li { a href=(format!("#file-{}", i + 1)) { (file.name) } (counts(file.added, file.removed)) }
-                        }
-                    }
-                }
-            }
             @for (i, file) in self.files.iter().enumerate() {
-                details.diff-file id=(format!("file-{}", i + 1)) open {
+                details.diff-file open[expand_by_default] {
                     summary {
                         span.diff-file-name { (file.name) }
                         span.diff-counts { (counts(file.added, file.removed)) }
                     }
-                    @if let Some(notice) = file.notice {
-                        p.diff-notice { (notice) " " a href=(download) { "Download the full patch." } }
-                    } @else {
-                        (render_lines(&file.lines, &format!("Diff for {}", file.name)))
+                    div id=(format!("file-{}", i + 1)) {
+                        @if let Some(notice) = file.notice {
+                            p.diff-notice { (notice) " " a href=(download) { "Download the full patch." } }
+                        } @else {
+                            (render_lines(&file.lines, &format!("Diff for {}", file.name)))
+                        }
                     }
                 }
             }
@@ -219,8 +213,21 @@ mod tests {
         let html = patch.render("/patch").into_string();
         assert!(html.contains("&lt;new&gt;"));
         assert!(html.contains("Binary files a/b and b/b differ"));
-        assert!(html.contains("href=\"#file-3\""));
+        assert_eq!(patch.file_anchor("after name").as_deref(), Some("file-3"));
+        assert!(html.contains("id=\"file-3\""));
+        assert!(!html.contains("Changed files"));
         assert_eq!(html.matches("<details class=\"diff-file\"").count(), 3);
         assert_eq!(html.matches(" open><summary>").count(), 3);
+    }
+    #[test]
+    fn diffs_start_collapsed_only_above_five_files() {
+        for (files, expanded) in [(5, 5), (6, 0)] {
+            let text = (0..files)
+                .map(|i| format!("diff --git a/{i} b/{i}\n@@ -0,0 +1 @@\n+file {i}\n"))
+                .collect::<String>();
+            let html = Patch::parse(&text).render("/patch").into_string();
+            assert_eq!(html.matches("<details class=\"diff-file\"").count(), files);
+            assert_eq!(html.matches(" open><summary>").count(), expanded);
+        }
     }
 }

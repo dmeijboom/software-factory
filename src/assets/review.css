@@ -380,8 +380,7 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .revision-disclosure .version-list { margin-top: .375rem; }
 
 .diff-body { display: grid; gap: 1rem; }
-.diff-index ul { border: 1px solid var(--border); border-radius: var(--radius); }
-.diff-index li, .diff-file summary {
+.diff-file summary {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -391,8 +390,6 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   overflow-wrap: anywhere;
   font-size: .875rem;
 }
-.diff-index li + li { border-top: 1px solid var(--border); }
-.diff-index a { text-decoration: underline; text-underline-offset: .15em; }
 .diff-file { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
 .diff-file summary { cursor: pointer; list-style: none; border-radius: inherit; background: var(--muted); }
 .diff-file summary::-webkit-details-marker { display: none; }
@@ -409,13 +406,11 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   transform: rotate(-45deg);
 }
 .diff-file[open] .diff-file-name::before { transform: translateY(-.1rem) rotate(45deg); }
-.diff-file:not([open]) .diff-lines { display: none; }
 .diff-notice { padding: .75rem; }
 .diff-notice a { text-decoration: underline; }
 .diff-counts { display: inline-flex; gap: .5rem; }
 .diff-added { color: light-dark(#166534, #86efac); }
 .diff-removed { color: light-dark(#991b1b, #fca5a5); }
-.diff-index li .diff-added { margin-inline-start: auto; }
 
 .diff-lines {
   overflow-x: auto;
