@@ -20,6 +20,8 @@ pub struct Revision {
     pub head_sha: String,
     pub source_branch: Option<String>,
     pub checks: Vec<Check>,
+    verification: Option<Verification>,
+    legacy_checks: Vec<Check>,
     pub submitted_at: String,
     pub feedback: Option<String>,
     pub reviewed_by: Option<String>,
@@ -27,6 +29,26 @@ pub struct Revision {
 }
 
 impl Revision {
+    pub fn verification(&self) -> Option<Verification> {
+        self.verification.clone().or_else(|| {
+            if self.legacy_checks.is_empty() {
+                return None;
+            }
+            let mut note = String::from("Previously submitted results (self-reported):");
+            for check in &self.legacy_checks {
+                note.push_str(&format!("\n- {}: {}", check.name, check.status.as_str()));
+                if let Some(details) = &check.details {
+                    note.push_str(": ");
+                    note.push_str(details);
+                }
+            }
+            Some(Verification {
+                note,
+                earlier_revisions: Vec::new(),
+            })
+        })
+    }
+
     pub fn can_decide(&self, id: i64) -> bool {
         self.history
             .first()
@@ -95,11 +117,12 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         feedback,
         reviewed_by,
         decided_at,
+        verification,
     ) = conn
         .query_row(
             "SELECT r.change_id, r.plan_version_id, r.target_branch, r.target_sha, r.base_sha,
                 r.head_sha, r.source_branch, r.submitted_at, r.feedback,
-                r.reviewed_by, r.decided_at
+                r.reviewed_by, r.decided_at, r.verification_json
          FROM revisions r JOIN changes c ON c.id = r.change_id
          JOIN versions v ON v.id = r.plan_version_id AND v.ticket_id = c.ticket_id
          WHERE r.id = ?1",
@@ -117,6 +140,11 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                     r.get(8)?,
                     r.get(9)?,
                     r.get(10)?,
+                    if matches!(r.get_ref(11)?, rusqlite::types::ValueRef::Null) {
+                        None
+                    } else {
+                        Some(checks::decode(r, 11)?)
+                    },
                 ))
             },
         )
@@ -135,6 +163,9 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
+    let (checks, legacy_checks) = checks::list(conn, RunOwner::Revision(id))?
+        .into_iter()
+        .partition(|check| check.kind == Kind::Agent);
     Ok(Revision {
         plan: store::get(conn, plan_id)?,
         run: RunProvenance::for_revision(conn, id)?,
@@ -144,7 +175,9 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         base_sha,
         head_sha,
         source_branch,
-        checks: checks::list(conn, RunOwner::Revision(id))?,
+        checks,
+        legacy_checks,
+        verification,
         submitted_at,
         feedback,
         reviewed_by,
@@ -185,6 +218,16 @@ pub fn decide(
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, schemars::JsonSchema, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Verification {
+    /// What ran for this exact head, the outcome, and what was not verified. At most 4,096 bytes; no raw logs or secrets.
+    pub note: String,
+    /// Up to five earlier revision IDs for the same ticket. Link to old evidence rather than copying it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_revisions: Vec<i64>,
+}
+
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 pub struct Submission {
     /// Stable Kaneo ticket ID.
@@ -209,8 +252,9 @@ pub struct Submission {
     pub agent_session_id: Option<String>,
     /// Effective reasoning level for this run, if the harness reports it.
     pub agent_reasoning: Option<String>,
-    /// Results for this head. Each entry must be an object with name, status (passed,
-    /// failed, or skipped), and optional details. Do not send plain-text strings.
+    /// Self-reported verification for the exact submitted head, not Factory-run checks.
+    pub verification: Option<Verification>,
+    #[schemars(skip)]
     #[serde(default)]
     pub checks: Vec<Check>,
 }
@@ -223,6 +267,8 @@ pub struct Status {
     pub plan_version_id: i64,
     pub plan_current_and_approved: bool,
     pub checks: Vec<Check>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Verification>,
     pub run: RunProvenance,
     pub worktree_root: String,
     pub head_sha: String,
@@ -243,6 +289,11 @@ impl Revision {
 
 fn status(conn: &Connection, id: i64) -> Result<Status, Error> {
     let revision = get(conn, id)?;
+    revision_status(id, revision)
+}
+
+fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
+    let verification = revision.verification();
     let latest = revision.history.first().ok_or(Error::NotFound)?;
     let entry = revision
         .history
@@ -275,6 +326,7 @@ fn status(conn: &Connection, id: i64) -> Result<Status, Error> {
         decision,
         reviewed_by: revision.reviewed_by,
         checks: revision.checks,
+        verification,
     })
 }
 
@@ -308,6 +360,29 @@ pub fn submit(
         return Err(Error::Invalid(
             "Submit up to 64 submitted checks with passed, failed, or skipped status, names of 1–256 bytes, and details of at most 4,096 bytes.",
         ));
+    }
+    if let Some(verification) = &input.verification {
+        if !input.checks.is_empty()
+            || verification.note.trim().is_empty()
+            || verification.note.len() > 4096
+        {
+            return Err(Error::Invalid(
+                "Supply a verification note of 1–4,096 bytes without legacy checks.",
+            ));
+        }
+        let earlier = &verification.earlier_revisions;
+        if earlier.len() > 5
+            || earlier
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != earlier.len()
+        {
+            return Err(Error::Invalid(
+                "Link up to five distinct earlier revisions.",
+            ));
+        }
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let plan = store::latest(&tx, &input.ticket_id)?;
@@ -356,24 +431,42 @@ pub fn submit(
         )
         .optional()?;
     if let Some((id, same_payload)) = retry {
-        let saved = status(&tx, id)?;
-        let same_checks = saved
-            .checks
-            .iter()
-            .filter(|check| check.kind == Kind::Submitted)
-            .eq(&input.checks);
-        if !same_payload || !same_checks || saved.run.agent != run.agent {
+        let saved = get(&tx, id)?;
+        if !same_payload
+            || saved.legacy_checks != input.checks
+            || saved.verification != input.verification
+            || saved.run.agent != run.agent
+        {
             return Err(Error::Conflict(
                 "This revision idempotency key was already used with a different payload.",
             ));
         }
-        return Ok(saved);
+        return revision_status(id, saved);
     }
     if latest_id(&tx, &input.ticket_id)? != input.expected_revision {
         return Err(Error::Conflict(
             "Revision changed; fetch its status before submitting.",
         ));
     }
+    if let Some(verification) = &input.verification {
+        for id in &verification.earlier_revisions {
+            if !tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM revisions r JOIN changes c ON c.id = r.change_id
+                                WHERE r.id = ?1 AND c.ticket_id = ?2)",
+                params![id, input.ticket_id],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(Error::Invalid(
+                    "Verification can link only to earlier revisions for this ticket.",
+                ));
+            }
+        }
+    }
+    let verification_json = input
+        .verification
+        .as_ref()
+        .map(checks::encode)
+        .transpose()?;
     let snapshot = git::snapshot(root, plan_base, &input.head_sha, &input.target_ref)?;
     if !git::has_revision_changes(root, &snapshot.base, &input.head_sha).map_err(Error::Invalid)? {
         return Err(Error::Invalid(
@@ -386,9 +479,9 @@ pub fn submit(
     )?;
     let id = tx.query_row(
         "INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch,
-          target_sha, base_sha, head_sha, source_branch)
+          target_sha, base_sha, head_sha, source_branch, verification_json)
          SELECT c.id, COALESCE((SELECT MAX(number) FROM revisions WHERE change_id = c.id), 0) + 1,
-                ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
+                ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
         params![
             input.ticket_id,
             input.plan_version_id,
@@ -397,7 +490,8 @@ pub fn submit(
             snapshot.target,
             snapshot.base,
             input.head_sha,
-            snapshot.source
+            snapshot.source,
+            verification_json,
         ],
         |row| row.get(0),
     )?;

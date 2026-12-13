@@ -312,6 +312,7 @@ impl Store {
             include_str!("plan_agent_runs.sql"),
             include_str!("checks.sql"),
             include_str!("implementation.sql"),
+            include_str!("verification.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");

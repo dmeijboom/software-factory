@@ -1033,11 +1033,13 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         if path == "/revisions/2" || path.ends_with("?tab=checks") {
             assert!(!body.contains("Your Git name"));
             assert!(body.contains("href=\"/revisions/2\" aria-current=\"page\""));
-            assert!(body.contains("class=\"check-tag\" data-check-state=\"failed\""));
+            assert!(!body.contains("class=\"check-tag\""));
+            assert!(!body.contains("Submitted checks"));
             for text in [
-                "1 passed",
-                "1 failed",
-                "1 skipped",
+                "Verification",
+                "Previously submitted results",
+                "lint: failed",
+                "integration: skipped",
                 "&lt;failure&gt;",
                 "Your decision",
             ] {
@@ -1242,6 +1244,14 @@ if [ -e package-lock.json ]; then
 elif [ -e feature.txt ]; then
   case "$prompt" in *'\"previous_human_feedback\"'*) exit 1 ;; esac
 fi
+if [ -e feature.txt ]; then
+  case "$prompt" in *'\"submitted_checks\"'*) exit 1 ;; esac
+  if [ -e package-lock.json ]; then
+    case "$prompt" in *'\"verification\"'*'\"earlier_revisions\"'*'21 tests passed'*) ;; *) exit 1 ;; esac
+  else
+    case "$prompt" in *'\"verification\"'*'12 tests passed'*) ;; *) exit 1 ;; esac
+  fi
+fi
 case "$*" in
   *'exact approved plan'*)
     case "$prompt" in
@@ -1264,7 +1274,6 @@ case "$prompt" in
       *) exit 1 ;;
     esac ;;
   *'target_adrs\":[{\"path\":\"ADR.md\",\"text\":\"approved constraint\"}]'*)
-    case "$prompt" in *'\"submitted_checks\"'*'12 tests passed'*) ;; *) exit 1 ;; esac
     case "$*" in *'Do not turn uncertainty into a finding'*) ;; *) exit 1 ;; esac
     title='ADR conflict' ;;
   *) exit 1 ;;
@@ -1353,15 +1362,16 @@ repositories = ["github:example/review-repo"]
         agent_model: "test/code-model".into(),
         agent_session_id: Some("code-session".into()),
         agent_reasoning: Some("medium".into()),
-        checks: vec![Check {
-            name: "cargo test".into(),
-            status: Status::Passed,
-            kind: Kind::Submitted,
-            model: None,
-            error: None,
-            findings: Vec::new(),
-            details: Some("12 tests passed".into()),
-        }],
+        verification: Some(revisions::Verification {
+            note: if expected_revision.is_some() {
+                "21 tests passed. Production <ingress> not verified."
+            } else {
+                "12 tests passed."
+            }
+            .into(),
+            earlier_revisions: expected_revision.into_iter().collect(),
+        }),
+        checks: Vec::new(),
     };
     let dir_for_unmatched = tempfile::tempdir()?;
     git(dir_for_unmatched.path(), &["init"])?;
@@ -1458,13 +1468,15 @@ repositories = ["github:example/review-repo"]
                 )?;
                 assert_eq!(first.revision_id, retry.revision_id);
                 let runs = checks::list(conn, store::RunOwner::Revision(first.revision_id))?;
-                assert_eq!(runs.len(), 3);
-                assert_eq!(runs[0].kind, Kind::Submitted);
-                assert_eq!(runs[0].status, Status::Passed);
-                assert_eq!(runs[2].name, "builtin:plan-alignment");
+                assert_eq!(runs.len(), 2);
+                assert_eq!(first.checks.len(), 2);
+                assert_eq!(
+                    first.verification.as_ref().map(|v| v.note.as_str()),
+                    Some("12 tests passed.")
+                );
+                assert_eq!(runs[1].name, "builtin:plan-alignment");
                 assert!(
-                    runs[1..]
-                        .iter()
+                    runs.iter()
                         .all(|check| check.kind == Kind::Agent && check.status == Status::Queued)
                 );
                 assert_eq!(first.base_sha, base);
@@ -1502,7 +1514,7 @@ repositories = ["github:example/review-repo"]
                     Err(Error::Conflict(_))
                 ));
                 let mut different = request(plan, None, "first", &head);
-                different.checks.clear();
+                different.verification = None;
                 assert!(matches!(
                     submit_revision(conn, different, SubmittedRoot, &config),
                     Err(Error::Conflict(_))
@@ -1574,11 +1586,10 @@ repositories = ["github:example/review-repo"]
     git(&root, &["switch", "work"])?;
     fs::remove_file(root.join("untracked.txt"))?;
     let runs = result??;
-    assert_eq!(runs[0].status, Status::Passed);
+    assert_eq!(runs[0].status, Status::Failed, "{:?}", runs[0].error);
+    assert_eq!(runs[0].findings[0].title, "ADR conflict");
     assert_eq!(runs[1].status, Status::Failed, "{:?}", runs[1].error);
-    assert_eq!(runs[1].findings[0].title, "ADR conflict");
-    assert_eq!(runs[2].status, Status::Failed, "{:?}", runs[2].error);
-    assert_eq!(runs[2].findings[0].title, "Plan mismatch");
+    assert_eq!(runs[1].findings[0].title, "Plan mismatch");
     let (status, body) = review_watch(&db, serde_json::json!({
         "kind":"revision", "ticket_id":"ticket-1", "revision_id":first, "check_cursor":initial_cursor,
     })).await?;
@@ -1672,6 +1683,16 @@ repositories = ["github:example/review-repo"]
                 ),
                 Err(Error::Conflict(_))
             ));
+            let mut invalid = request(plan, Some(first), "second", &next_head);
+            invalid
+                .verification
+                .as_mut()
+                .expect("verification fixture")
+                .earlier_revisions = vec![i64::MAX];
+            assert!(matches!(
+                submit_revision(conn, invalid, SubmittedRoot, &config),
+                Err(Error::Invalid(_))
+            ));
             let second = submit_revision(
                 conn,
                 request(plan, Some(first), "second", &next_head),
@@ -1694,10 +1715,14 @@ repositories = ["github:example/review-repo"]
 
     worker.abort();
     let runs = result??;
+    assert_eq!(runs[0].status, Status::Failed, "{:?}", runs[0].error);
+    assert_eq!(runs[0].findings[0].title, "ADR conflict");
     assert_eq!(runs[1].status, Status::Failed, "{:?}", runs[1].error);
-    assert_eq!(runs[1].findings[0].title, "ADR conflict");
-    assert_eq!(runs[2].status, Status::Failed, "{:?}", runs[2].error);
-    assert_eq!(runs[2].findings[0].title, "Plan mismatch");
+    assert_eq!(runs[1].findings[0].title, "Plan mismatch");
+    let body = review_page(format!("/revisions/{second}")).await?;
+    assert!(body.contains("21 tests passed. Production &lt;ingress&gt; not verified."));
+    assert!(body.contains(&format!("href=\"/revisions/{first}#verification\"")));
+    assert!(!body.contains("Submitted checks"));
     let large_revision = review_page(format!("/revisions/{second}?tab=changes")).await?;
     assert!(large_revision.contains("too large for the inline preview"));
     assert!(large_revision.contains("Download patch"));

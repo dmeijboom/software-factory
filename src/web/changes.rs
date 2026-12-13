@@ -5,7 +5,7 @@ use super::{
     html, review_layout, review_tab, reviewer_identity, run_facts,
 };
 use crate::{
-    checks::{Check, Kind, Status},
+    checks::{Check, Status},
     revisions::{self, Revision},
     store::{Decision, Error, REVIEW_STATES, Store},
 };
@@ -192,18 +192,6 @@ pub(super) fn check_results(
 ) -> maud::Markup {
     let pending = checks.iter().filter(|check| check.status.pending()).count();
     let total = |status| checks.iter().filter(|check| check.status == status).count();
-    let (agents, submitted): (Vec<_>, Vec<_>) =
-        checks.iter().partition(|check| check.kind == Kind::Agent);
-    const ROUTINE_CHECK_LIMIT: usize = 5;
-    let mut routine_count = 0;
-    let (visible, overflow): (Vec<_>, Vec<_>) = submitted.into_iter().partition(|check| {
-        if matches!(check.status, Status::Passed | Status::Skipped) {
-            routine_count += 1;
-            routine_count <= ROUTINE_CHECK_LIMIT
-        } else {
-            true
-        }
-    });
     html! {
         section.card.check-card aria-labelledby="check-results" {
             header {
@@ -225,23 +213,11 @@ pub(super) fn check_results(
                 @if checks.is_empty() {
                     p.check-empty.review-meta { "No checks for this review." }
                 }
-                @if !agents.is_empty() {
+                @if !checks.is_empty() {
                     section.check-group aria-labelledby="agent-checks" {
                         h3 id="agent-checks" { "Agent checks" }
                         ul.check-rows {
-                            @for check in agents { (agent_check(check, patch)) }
-                        }
-                    }
-                }
-                @if !visible.is_empty() {
-                    section.check-group aria-labelledby="submitted-checks" {
-                        h3 id="submitted-checks" { "Submitted checks" }
-                        (submitted_checks(&visible))
-                        @if !overflow.is_empty() {
-                            details.check-overflow {
-                                summary { "Show " (overflow.len()) " more submitted " (if overflow.len() == 1 { "check" } else { "checks" }) }
-                                (submitted_checks(&overflow))
-                            }
+                            @for check in checks { (agent_check(check, patch)) }
                         }
                     }
                 }
@@ -250,19 +226,28 @@ pub(super) fn check_results(
     }
 }
 
-fn submitted_checks(checks: &[&Check]) -> maud::Markup {
+fn verification(revision: &Revision) -> maud::Markup {
     html! {
-        ul.check-rows {
-            @for check in checks {
-                @let (tone, label) = check_badge(check.status);
-                @let icon = match check.status { Status::Passed => "✓", Status::Failed => "×", _ => "−" };
-                li.check-row {
-                    span.check-icon data-check-state=(tone) aria-hidden="true" { (icon) }
-                    div.check-description {
-                        strong { (check.name) }
-                        @if let Some(details) = &check.details { p.review-meta { (details) } }
+        section.card id="verification" aria-labelledby="verification-heading" {
+            header {
+                h2 id="verification-heading" { "Verification" }
+                p { "Reported by the submitter, not run by Software Factory." }
+            }
+            div {
+                @if let Some(verification) = revision.verification() {
+                    p.plan-text { (verification.note) }
+                    @if !verification.earlier_revisions.is_empty() {
+                        p { "Earlier evidence:" }
+                        ul {
+                            @for id in verification.earlier_revisions {
+                                @if let Some(entry) = revision.history.iter().find(|entry| entry.id == id) {
+                                    li { a href=(format!("/revisions/{id}#verification")) { "Revision " (entry.number) } }
+                                }
+                            }
+                        }
                     }
-                    (check_tag(tone, label))
+                } @else {
+                    p.review-meta { "No verification note was submitted." }
                 }
             }
         }
@@ -460,6 +445,7 @@ fn render(
                     } @else {
                         @let changes = ReviewQuery::link(&path, &Tab::Changes, &query.meta);
                         (check_results(&revision.checks, &ReviewQuery::link(&path, &Tab::Checks, &query.meta), patch.as_ref().map(|patch| (changes.as_str(), patch))))
+                        (verification(revision))
                     }
                 }
                 div.review-aside.review-sidebar {
@@ -543,54 +529,4 @@ async fn record(
     db.run(move |conn| revisions::decide(conn, id, decision, &reviewer))
         .await?;
     Ok(Redirect::to(&format!("/revisions/{id}")))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn agent_checks_precede_submitted_checks_and_only_routine_checks_overflow() {
-        let check = |name: &str, kind, status| Check {
-            name: name.into(),
-            kind,
-            status,
-            details: None,
-            model: None,
-            findings: Vec::new(),
-            error: None,
-        };
-        let mut checks: Vec<_> = (1..=6)
-            .map(|n| check(&format!("routine-{n}"), Kind::Submitted, Status::Passed))
-            .collect();
-        checks.extend([
-            check("skipped-check", Kind::Submitted, Status::Skipped),
-            check("failed-check", Kind::Submitted, Status::Failed),
-            check("agent-review", Kind::Agent, Status::Running),
-        ]);
-
-        let body = check_results(&checks, "/revisions/1", None).into_string();
-        let (visible, overflow) = body
-            .split_once("<details class=\"check-overflow\">")
-            .unwrap();
-        assert!(visible.find("agent-review").unwrap() < visible.find("Submitted checks").unwrap());
-        assert!(visible.contains("Agent checks"));
-        assert!(visible.contains("6 passed"));
-        assert!(visible.contains("1 skipped"));
-        assert!(visible.contains("Refresh status"));
-        for n in 1..=5 {
-            assert!(visible.contains(&format!("routine-{n}")));
-        }
-        assert!(visible.contains("failed-check"));
-        assert!(!visible.contains("routine-6"));
-        assert!(!visible.contains("skipped-check"));
-        assert!(overflow.contains("Show 2 more submitted checks"));
-        assert!(overflow.contains("routine-6"));
-        assert!(overflow.contains("skipped-check"));
-        assert!(!overflow.contains("failed-check"));
-
-        let short = check_results(&checks[..5], "/revisions/1", None).into_string();
-        assert!(!short.contains("Agent checks"));
-        assert!(!short.contains("check-overflow"));
-    }
 }

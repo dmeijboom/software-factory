@@ -7,7 +7,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::{
     agent_config::{Config, Event, MAX_TIMEOUT, Output, Profile, Repository, Runner},
-    checks::{Finding, Kind, Severity, Status, decode, encode},
+    checks::{Finding, Severity, Status, decode, encode},
     git, revisions,
     store::{self, Error, RunOwner, Store},
 };
@@ -200,10 +200,9 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                     (|| {
                         let adrs = snapshot_adrs(&job, &revision.plan.workspace.root, Some(&revision.target_sha))?;
                         let (paths, truncated) = git::changed_paths(&revision.plan.workspace.root, &revision.base_sha, &revision.head_sha)?;
-                        let submitted_checks = revision.checks.iter().filter(|check| check.kind == Kind::Submitted).collect::<Vec<_>>();
                         let input = json!({"plan_version": revision.plan.version, "plan": revision.plan.plan,
                             "base": revision.base_sha, "head": revision.head_sha, "target": revision.target_sha,
-                            "changed_paths": paths, "changed_paths_truncated": truncated, "target_adrs": adrs, "submitted_checks": submitted_checks});
+                            "changed_paths": paths, "changed_paths_truncated": truncated, "target_adrs": adrs, "verification": revision.verification()});
                         Ok((input, Some(revision.head_sha)))
                     })()
                 }
