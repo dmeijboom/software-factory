@@ -620,6 +620,18 @@ pub struct VersionEntry {
     pub state: String,
 }
 
+pub fn previous_plan_text(conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT prior.plan FROM versions current
+         JOIN versions prior ON prior.id = current.previous_version
+                            AND prior.ticket_id = current.ticket_id
+         WHERE current.id = ?1",
+        [id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 pub fn history(conn: &Connection, ticket: &str) -> Result<Vec<VersionEntry>> {
     let mut statement = conn.prepare(
         "SELECT id, number, CASE WHEN cancelled_at IS NOT NULL THEN 'cancelled' ELSE state END

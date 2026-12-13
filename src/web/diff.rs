@@ -114,6 +114,12 @@ impl<'a> Patch<'a> {
             .map(|i| format!("file-{}", i + 1))
     }
 
+    pub fn render_plan(&self) -> Markup {
+        self.files.first().map_or_else(Markup::default, |file| {
+            render_lines(&file.lines, "Plan diff")
+        })
+    }
+
     pub fn render(&self) -> Markup {
         html! {
             @if self.files.len() > 1 {
@@ -131,15 +137,21 @@ impl<'a> Patch<'a> {
                         span.diff-file-name { (file.name) }
                         span.diff-counts { (counts(file.added, file.removed)) }
                     }
-                    pre.diff-lines tabindex="0" aria-label=(format!("Diff for {}", file.name)) {
-                        @for line in &file.lines {
-                            span.diff-line data-tone=(line.tone) {
-                                span.diff-number aria-hidden="true" { @if let Some(old) = line.old { (old) } }
-                                span.diff-number aria-hidden="true" { @if let Some(new) = line.new { (new) } }
-                                span.diff-text { (line.text) }
-                            }
-                        }
-                    }
+                    (render_lines(&file.lines, &format!("Diff for {}", file.name)))
+                }
+            }
+        }
+    }
+}
+
+fn render_lines(lines: &[Line<'_>], label: &str) -> Markup {
+    html! {
+        pre.diff-lines tabindex="0" aria-label=(label) {
+            @for line in lines {
+                span.diff-line data-tone=(line.tone) {
+                    span.diff-number aria-hidden="true" { @if let Some(old) = line.old { (old) } }
+                    span.diff-number aria-hidden="true" { @if let Some(new) = line.new { (new) } }
+                    span.diff-text { (line.text) }
                 }
             }
         }

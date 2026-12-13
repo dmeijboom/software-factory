@@ -173,12 +173,13 @@ fn review_tab(label: &str, href: &str, selected: bool, count: Option<usize>) -> 
     }
 }
 
-#[derive(Default, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum PlanTab {
     #[default]
     Plan,
     Checks,
+    Changes,
 }
 
 #[derive(Deserialize)]
@@ -193,7 +194,7 @@ async fn review(
     Extension(reviewer): Extension<Option<String>>,
     Query(query): Query<PlanQuery>,
 ) -> Result<Response, WebError> {
-    let (version, history, revisions) = db
+    let (version, history, revisions, plan_diff) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let version = store::get(&tx, id)?;
@@ -201,7 +202,15 @@ async fn review(
             let revisions = crate::revisions::histories(&tx, Some(&version.ticket_id))?
                 .remove(&version.ticket_id)
                 .unwrap_or_default();
-            Ok((version, history, revisions))
+            let previous = if query.tab == PlanTab::Changes {
+                store::previous_plan_text(&tx, id)?
+            } else {
+                None
+            };
+            tx.commit()?;
+            let plan_diff =
+                previous.map(|previous| crate::git::plan_diff(&previous, &version.plan));
+            Ok((version, history, revisions, plan_diff))
         })
         .await?;
     Ok(render_review(
@@ -209,6 +218,7 @@ async fn review(
         &history,
         &revisions,
         query.tab,
+        plan_diff,
         reviewer.is_some(),
     ))
 }
@@ -218,6 +228,7 @@ fn render_review(
     history: &[store::VersionEntry],
     revisions: &[crate::revisions::Entry],
     tab: PlanTab,
+    plan_diff: Option<std::io::Result<String>>,
     has_reviewer: bool,
 ) -> Response {
     let current = version.version == version.current_version;
@@ -249,6 +260,7 @@ fn render_review(
     let git_commit = version.workspace.commit.as_deref();
     let path = format!("/reviews/{}", version.version);
     let checks_path = format!("{path}?tab=checks");
+    let changes_path = format!("{path}?tab=changes");
     let (content, diagrams) = match tab {
         PlanTab::Plan => {
             let (plan, diagrams) = markdown::render(&version.plan);
@@ -262,6 +274,22 @@ fn render_review(
                 diagrams,
             )
         }
+        PlanTab::Changes => (
+            html! {
+                article.card aria-labelledby="plan-changes" {
+                    header { h2 id="plan-changes" { "Plan changes" } }
+                    div {
+                        @match plan_diff {
+                            None => { p { "This is the first version. There is no previous plan to compare." } }
+                            Some(Err(_)) => { p { "Could not compare the plan versions." } }
+                            Some(Ok(patch)) if patch.is_empty() => { p { "No changes to the plan text." } }
+                            Some(Ok(patch)) => { (diff::Patch::parse(&patch).render_plan()) }
+                        }
+                    }
+                }
+            },
+            false,
+        ),
         PlanTab::Checks => (
             changes::check_results(&version.checks, &checks_path, None),
             false,
@@ -308,6 +336,7 @@ fn render_review(
                 div.review-content {
                     nav.review-tabs aria-label="Plan content" {
                         (review_tab("Plan", &path, tab == PlanTab::Plan, None))
+                        (review_tab("Changes", &changes_path, tab == PlanTab::Changes, None))
                         (review_tab("Checks", &checks_path, tab == PlanTab::Checks, Some(version.checks.len())))
                     }
                     (content)

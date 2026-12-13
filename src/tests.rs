@@ -616,6 +616,64 @@ fn requires_harness_identity_when_peer_is_a_bridge() {
 }
 
 #[tokio::test]
+async fn plan_changes_compares_each_version_to_its_predecessor() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("plans.db"))?;
+    let ids = db
+        .run(|conn| {
+            let first = submit(conn, submission("first", None, "Keep this\nRemove this\n"))?;
+            let second = submit(
+                conn,
+                submission(
+                    "second",
+                    Some(first.version),
+                    "Keep this\n<script>added</script>\n",
+                ),
+            )?;
+            let third = submit(
+                conn,
+                submission(
+                    "third",
+                    Some(second.version),
+                    "Keep this\n<script>added</script>\n",
+                ),
+            )?;
+            Ok([first.version, second.version, third.version])
+        })
+        .await?;
+    let host = "localhost:8401";
+    let app = web::router(db, vec![host.into()], None);
+    for (id, expected) in [
+        (ids[0], "There is no previous plan to compare."),
+        (ids[1], "+&lt;script&gt;added&lt;/script&gt;"),
+        (ids[2], "No changes to the plan text."),
+    ] {
+        let path = format!("/reviews/{id}?tab=changes");
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(&path)
+                    .header("host", host)
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 262_144).await?;
+        let body = std::str::from_utf8(&body)?;
+        assert!(body.contains(&format!("href=\"{path}\" aria-current=\"page\">Changes")));
+        assert!(body.contains(expected), "{path}: {expected}");
+        assert!(!body.contains("<script>added</script>"));
+        assert!(!body.contains("plan-markdown"));
+        if id == ids[1] {
+            assert!(body.contains("-Remove this"));
+            assert!(body.contains("data-tone=\"addition\""));
+            assert!(body.contains("data-tone=\"deletion\""));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn review_wait_observes_browser_decisions_and_rejects_stale_versions() -> anyhow::Result<()> {
     use std::time::Duration;
 

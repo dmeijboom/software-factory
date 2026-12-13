@@ -183,6 +183,40 @@ pub fn full_sha(sha: &str) -> bool {
 const SNAPSHOT_UNAVAILABLE: &str =
     "The reviewed Git snapshots could not be read from the recorded worktree.";
 
+pub fn plan_diff(previous: &str, current: &str) -> std::io::Result<String> {
+    if previous == current {
+        return Ok(String::new());
+    }
+    let scratch = tempfile::tempdir()?;
+    std::fs::write(scratch.path().join("previous.md"), previous)?;
+    std::fs::write(scratch.path().join("current.md"), current)?;
+    let output = Command::new("git")
+        .current_dir(scratch.path())
+        .args([
+            "--no-pager",
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--text",
+            "--unified=3",
+            "--",
+            "previous.md",
+            "current.md",
+        ])
+        .output()?;
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        return Err(std::io::Error::other(
+            "Git could not compare the plan versions",
+        ));
+    }
+    let diff = String::from_utf8_lossy(&output.stdout);
+    Ok(diff
+        .split_once("\n@@ ")
+        .map_or_else(String::new, |(_, hunks)| format!("@@ {hunks}")))
+}
+
 fn revision_diff_command(
     root: &str,
     base: &str,
