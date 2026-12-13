@@ -484,7 +484,7 @@ async fn migrates_existing_plan_database() -> anyhow::Result<()> {
 
 #[test]
 fn renders_finding_paragraphs_without_active_content() {
-    let rendered = crate::markdown::render_finding(
+    let rendered = crate::markdown::render_note(
         "A restore can discard writes.\n\n**Fix:** Keep writes frozen.\n\n- Verify the result in `v4`.\n- [Example](https://example.test) ![diagram](https://example.test/a.png)\n\n<script>alert(1)</script>",
     ).0;
     for expected in [
@@ -1057,7 +1057,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(!body.contains("Check results"));
             for text in [
                 "Previously submitted results",
-                "lint: failed",
+                "<li>lint: failed:",
                 "integration: skipped",
                 "&lt;failure&gt;",
                 "Your decision",
@@ -1382,7 +1382,7 @@ repositories = ["github:example/review-repo"]
         agent_reasoning: Some("medium".into()),
         verification: Some(revisions::Verification {
             note: if expected_revision.is_some() {
-                "21 tests passed. Production <ingress> not verified."
+                "- **21 tests passed** via `cargo test`.\n- Production <ingress> not verified."
             } else {
                 "12 tests passed."
             }
@@ -1738,7 +1738,10 @@ repositories = ["github:example/review-repo"]
     assert_eq!(runs[1].status, Status::Failed, "{:?}", runs[1].error);
     assert_eq!(runs[1].findings[0].title, "Plan mismatch");
     let body = review_page(format!("/revisions/{second}?tab=verification")).await?;
-    assert!(body.contains("21 tests passed. Production &lt;ingress&gt; not verified."));
+    assert!(
+        body.contains("<li><strong>21 tests passed</strong> via <code>cargo test</code>.</li>")
+    );
+    assert!(body.contains("<li>Production &lt;ingress&gt; not verified.</li>"));
     assert!(body.contains(&format!(
         "href=\"/revisions/{first}?tab=verification#verification\""
     )));

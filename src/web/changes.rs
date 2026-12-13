@@ -241,7 +241,7 @@ fn verification(revision: &Revision) -> maud::Markup {
             }
             div {
                 @if let Some(verification) = revision.verification() {
-                    p.plan-text { (verification.note) }
+                    div.verification-note { (crate::markdown::render_note(&verification.note)) }
                     @if !verification.earlier_revisions.is_empty() {
                         p { "Earlier evidence:" }
                         ul {
@@ -335,7 +335,7 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                                         }
                                     }
                                     @if let Some(adr) = &finding.adr { p.review-meta { "ADR: " (adr) } }
-                                    div.finding-evidence { (crate::markdown::render_finding(&finding.evidence)) }
+                                    div.finding-evidence { (crate::markdown::render_note(&finding.evidence)) }
                                 }
                             }
                         }

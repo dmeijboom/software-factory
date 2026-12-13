@@ -34,7 +34,7 @@ impl Revision {
             if self.legacy_checks.is_empty() {
                 return None;
             }
-            let mut note = String::from("Previously submitted results (self-reported):");
+            let mut note = String::from("Previously submitted results (self-reported):\n");
             for check in &self.legacy_checks {
                 note.push_str(&format!("\n- {}: {}", check.name, check.status.as_str()));
                 if let Some(details) = &check.details {
@@ -221,7 +221,7 @@ pub fn decide(
 #[derive(Clone, Debug, PartialEq, schemars::JsonSchema, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Verification {
-    /// What ran for this exact head, the outcome, and what was not verified. At most 4,096 bytes; no raw logs or secrets.
+    /// Short Markdown note: what ran for this exact head, the outcome, and what was not verified. At most 4,096 bytes; no raw logs or secrets.
     pub note: String,
     /// Up to five earlier revision IDs for the same ticket. Link to old evidence rather than copying it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -509,10 +509,12 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .check-outcome { display: block; margin-top: .375rem; }
 .agent-findings > li { padding: .75rem; border: 1px solid var(--border); border-radius: var(--radius); }
 .agent-findings > li > p, .finding-evidence { margin-top: .375rem; }
-.finding-evidence > * + * { margin-top: .5rem; }
-.finding-evidence :is(ul, ol) { padding-inline-start: 1.25rem; }
-.finding-evidence ul { list-style: disc; }
-.finding-evidence ol { list-style: decimal; }
-.finding-evidence pre { overflow-x: auto; }
+:is(.finding-evidence, .verification-note) > * + * { margin-top: .5rem; }
+:is(.finding-evidence, .verification-note) :is(ul, ol) { padding-inline-start: 1.25rem; }
+:is(.finding-evidence, .verification-note) ul { list-style: disc; }
+:is(.finding-evidence, .verification-note) ol { list-style: decimal; }
+:is(.finding-evidence, .verification-note) pre { overflow-x: auto; }
+
+.verification-note { overflow-wrap: anywhere; }
 
 .agent-finding-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: .5rem; }
