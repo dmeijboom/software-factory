@@ -440,7 +440,7 @@ fn render(
                     }
                     @if query.tab == Tab::Changes {
                         @if can_approve {
-                            a.btn data-variant="outline" data-size="sm" href=(format!("{path}/patch")) { "Download patch" }
+                            a.btn.patch-download data-variant="outline" data-size="sm" href=(format!("{path}/patch")) { "Download patch" }
                         }
                         @if let Some(patch) = &patch {
                             div.diff-body { (patch.render(&format!("{path}/patch"))) }

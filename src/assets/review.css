@@ -379,6 +379,7 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .revision-disclosure summary { cursor: pointer; color: var(--muted-foreground); font-size: .875rem; }
 .revision-disclosure .version-list { margin-top: .375rem; }
 
+.patch-download { margin-block-end: 1rem; }
 .diff-body { display: grid; gap: 1rem; }
 .diff-file summary {
   display: flex;
