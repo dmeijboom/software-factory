@@ -996,6 +996,10 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(body.contains("href=\"/revisions/1\""));
         }
         assert!(!body.contains(excluded), "{path}: {excluded}");
+        assert!(
+            !body.contains("A newer plan supersedes this review"),
+            "{path}"
+        );
     }
     let feedback = Some("reviewer=Git+Reviewer&feedback=Please+resubmit");
     for (path, origin, status) in [
@@ -1023,6 +1027,30 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         Ok(())
     })
     .await?;
+    let newer = db
+        .run(move |conn| {
+            submit(
+                conn,
+                submission("second", Some(plan.version), "Updated plan"),
+            )
+        })
+        .await?;
+    for path in ["/revisions/1", "/revisions/2?tab=changes"] {
+        let response = app.clone().oneshot(request(path, None, origin)?).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 262_144).await?;
+        let body = std::str::from_utf8(&body)?;
+        assert!(
+            body.contains("A newer plan supersedes this review"),
+            "{path}"
+        );
+        assert!(body.contains("This revision is read-only. It was submitted for plan version 1."));
+        assert!(body.contains(&format!(
+            "href=\"/reviews/{}\">Open current plan",
+            newer.version
+        )));
+        assert!(!body.contains("Your decision"));
+    }
     Ok(())
 }
 

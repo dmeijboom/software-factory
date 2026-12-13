@@ -373,8 +373,9 @@ fn render(
         .find(|entry| entry.id == id)
         .ok_or(Error::NotFound)?;
     let latest = revision.history.first().is_some_and(|entry| entry.id == id);
-    let (label, variant) = status(&entry.state, latest);
     let plan = &revision.plan;
+    let plan_superseded = plan.version != plan.current_version;
+    let (label, variant) = status(&entry.state, latest && !plan_superseded);
     let title = plan
         .kaneo
         .title
@@ -418,7 +419,15 @@ fn render(
                     p.run-facts.review-meta { "No run provenance was recorded for this revision." }
                 }
             }
-            @if !latest || (entry.state == "pending" && !revision.can_decide(id)) {
+            @if plan_superseded {
+                section.card.notice aria-label="Superseded plan" {
+                    header {
+                        h2 { "A newer plan supersedes this review" }
+                        p { "This revision is read-only. It was submitted for plan version " (plan.number) "." }
+                        a.card-action.btn data-variant="outline" data-size="sm" href=(format!("/reviews/{}", plan.current_version)) { "Open current plan" }
+                    }
+                }
+            } @else if !latest || (entry.state == "pending" && !revision.can_decide(id)) {
                 section.card.notice {
                     header {
                         h2 { "This revision is read-only" }
