@@ -13,6 +13,7 @@ type Review = {
   check_cursor: string;
   continue_workflow: boolean;
   wake_on_findings: boolean;
+  revision_limit_reached?: boolean;
 };
 
 type Update =
@@ -70,7 +71,7 @@ async function reportTurn(pi: ExtensionAPI, watch: Implementation, cwd: string, 
 export default function (pi: ExtensionAPI, report = reportTurn, request = fetch, retryDelay = delay) {
   const statusKey = "software-factory";
   let implementation: Implementation | undefined;
-  let watch: { controller: AbortController; label: string; notice?: string; decided?: boolean } | undefined;
+  let watch: { controller: AbortController; label: string; waiting: string; notice?: string; decided?: boolean } | undefined;
 
   function stop(ctx: ExtensionContext) {
     watch?.controller.abort();
@@ -135,16 +136,16 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
         if (update.status === "checks_changed") {
           cursor = update.check_cursor;
           const agents = update.checks.filter((check) => check.kind === "agent");
-          if (agents.some((check) => check.status === "queued" || check.status === "running")) {
+          if (!review.revision_limit_reached && agents.some((check) => check.status === "queued" || check.status === "running")) {
             ctx.ui.setStatus(statusKey, `${current.label} · Agent checks running`);
             continue;
           }
-          if (review.continue_workflow && review.wake_on_findings && agents.some((check) => check.status === "failed")) {
-            current.notice = `Agent checks finished with findings for ${current.label} (${JSON.stringify(subject)}). Fetch its current status and follow the factory-submit skill. Assess concrete findings against the existing scope and automatic revision limit. If no further automatic edits are warranted, rearm factory_watch_review with wake_on_findings=false. Do not push without approval.`;
+          if (!review.revision_limit_reached && review.continue_workflow && review.wake_on_findings && agents.some((check) => check.status === "failed")) {
+            current.notice = `Agent checks finished with findings for ${current.label} (${JSON.stringify(subject)}). Fetch its current status and follow the factory-submit skill. Assess concrete findings against the existing scope and automatic revision limit. If no further automatic edits are warranted, rearm factory_watch_review with wake_on_findings=false. If the limit was reached, also pass revision_limit_reached=true. Do not push without approval.`;
             deliver(ctx);
           }
         }
-        ctx.ui.setStatus(statusKey, `${current.label} · Awaiting browser review`);
+        ctx.ui.setStatus(statusKey, current.waiting);
       }
     } catch (error) {
       if (!signal.aborted) {
@@ -168,7 +169,8 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
         id: { type: "integer", minimum: 1, description: "Exact plan version ID or code revision ID, not its display number." },
         check_cursor: { type: "string" },
         continue_workflow: { type: "boolean", description: "True only for a user-authorized full workflow, not a status-only wait." },
-        wake_on_findings: { type: "boolean", description: "False when only a browser decision can unblock this review." },
+        wake_on_findings: { type: "boolean", description: "False when only a human decision can unblock this review." },
+        revision_limit_reached: { type: "boolean", description: "True only when the three automatic revision limit was reached. Shows why a manual review is needed and waits for a human decision." },
       },
     } as const,
     async execute(_id, args, signal, _onUpdate, ctx) {
@@ -178,21 +180,23 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
       const url = factoryUrl("review-wait");
       stop(ctx);
       const label = `${review.kind === "plan" ? "Plan" : "Revision"} ${review.id}`;
-      const current = { controller: new AbortController(), label };
+      const reason = review.revision_limit_reached ? "Three-revision limit reached. Please review manually." : undefined;
+      const current = { controller: new AbortController(), label, waiting: `${label} · ${reason ?? "Awaiting your decision"}` };
       watch = current;
-      ctx.ui.setStatus(statusKey, `${label} · Awaiting browser review`);
+      ctx.ui.setStatus(statusKey, current.waiting);
       void follow(review, url, ctx, current);
-      return { content: [{ type: "text", text: `Watching ${label} in the background. End the turn without polling.` }], details: undefined, terminate: true };
+      const text = `${reason ? `${reason} ` : ""}Watching ${label} in the background. End the turn without polling.`;
+      return { content: [{ type: "text", text }], details: undefined, terminate: true };
     },
   });
 
   pi.registerCommand("factory-follow-status", {
     description: "Show the current Software Factory review watch",
-    handler: (_args, ctx) => ctx.ui.notify(watch ? `Watching ${watch.label}.` : "No Factory review watch is active.", "info"),
+    handler: async (_args, ctx) => ctx.ui.notify(watch?.waiting ?? "No Factory review watch is active.", "info"),
   });
   pi.registerCommand("factory-follow-stop", {
     description: "Stop the current Software Factory review watch",
-    handler: (_args, ctx) => stop(ctx),
+    handler: async (_args, ctx) => stop(ctx),
   });
 
   pi.on("tool_result", (event) => {
@@ -200,10 +204,10 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
     if (!match) return;
     const [, server] = match;
     const output = event.structuredContent;
-    if (event.isError || !output || typeof output !== "object" || Array.isArray(output)) return;
+    if (event.isError || !output || typeof output !== "object" || !("ticket_id" in output)) return;
     const { ticket_id: ticket, version, current_version: current, decision } = output;
     if (typeof ticket !== "string") return;
-    const approved = decision && typeof decision === "object" && !Array.isArray(decision) && decision.status === "approved";
+    const approved = decision && typeof decision === "object" && "status" in decision && decision.status === "approved";
     if (implementation?.server === server && implementation.ticket === ticket
         && (!approved || version !== implementation.version || current !== version)) implementation = undefined;
     if (event.input.resume_implementation === true && typeof version === "number" && version === current && approved) {

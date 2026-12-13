@@ -52,7 +52,7 @@ test("review waits outlive the model turn and wake only for meaningful updates",
   const f = fixture();
   assert.equal((await f.watch()).terminate, true);
   assert.equal(f.requests[0].revision_id, 7);
-  assert.match(f.status(), /Revision 7 · Awaiting browser review/);
+  assert.match(f.status(), /Revision 7 · Awaiting your decision/);
   f.settle();
   f.requests[0].resolve(update("pending"));
   await setImmediate();
@@ -88,6 +88,23 @@ for (const options of [{ wake_on_findings: false }, { continue_workflow: false }
     assert.match(f.messages[0].content, options.continue_workflow === false ? /status-only/ : /authorized/);
   });
 }
+
+test("shows the three-revision limit and still wakes for a human decision", async () => {
+  const f = fixture();
+  const result = await f.watch({ revision_limit_reached: true });
+  const reason = "Three-revision limit reached. Please review manually.";
+  assert.match(result.content[0].text, /Three-revision limit reached/);
+  assert.equal(f.status(), `Revision 7 · ${reason}`);
+  f.settle();
+  f.requests[0].resolve(checks("failed", "failed"));
+  await setImmediate();
+  assert.equal(f.status(), `Revision 7 · ${reason}`);
+  assert.equal(f.messages.length, 0);
+  f.requests[1].resolve(update("decided"));
+  await setImmediate();
+  assert.match(f.messages[0].content, /browser decision/);
+  assert.equal(f.status(), undefined);
+});
 
 test("retries transient errors, but stops on supersession", async () => {
   const f = fixture();
