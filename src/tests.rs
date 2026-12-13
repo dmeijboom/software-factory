@@ -1160,7 +1160,11 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
 case " $* " in
   *' --no-tools '*) [ -z "$(ls -A)" ] || exit 1 ;;
   *' --no-builtin-tools --tools read,grep,find,ls --extension '*)
-    [ "$(cat feature.txt)" = first ] || exit 1
+    if [ -e package-lock.json ]; then
+      [ "$(cat feature.txt)" = second ] || exit 1
+    else
+      [ "$(cat feature.txt)" = first ] || exit 1
+    fi
     [ "$(cat ADR.md)" = 'proposed constraint' ] || exit 1
     [ ! -L link.txt ] && [ "$(cat link.txt)" = /etc/passwd ] || exit 1
     [ ! -e .git ] && [ ! -e untracked.txt ] || exit 1 ;;
@@ -1172,6 +1176,12 @@ case "$model" in *'"modelId":"review-model"'* ) ;; *) exit 1 ;; esac
 printf '%s\n' '{"type":"response","id":"model","success":true}'
 IFS= read -r prompt || exit 1
 case "$prompt" in *'\"diff\"'*|*'diff --git'*) exit 1 ;; esac
+if [ -e package-lock.json ]; then
+  case "$prompt" in *'\"previous_human_feedback\"'*'Add a case'*'\"revision_id\":'*) ;; *) exit 1 ;; esac
+  case "$*" in *'reviewer'*) ;; *) exit 1 ;; esac
+elif [ -e feature.txt ]; then
+  case "$prompt" in *'\"previous_human_feedback\"'*) exit 1 ;; esac
+fi
 case "$*" in
   *'exact approved plan'*)
     case "$prompt" in
@@ -1184,11 +1194,12 @@ case "$prompt" in
     case "$prompt" in *'\"diff\"'*) exit 1 ;; esac
     case "$prompt" in
       *'\"plan\":\"Draft feature\"'*)
-        case "$prompt" in *'\"previous_review\"'*) exit 1 ;; esac
+        case "$prompt" in *'\"previous_review\"'*|*'\"previous_human_feedback\"'*) exit 1 ;; esac
         title='Draft finding' ;;
       *'\"plan\":\"Implement feature\"'*)
         case "$prompt" in *'\"previous_review\"'*'Draft finding'*) ;; *) exit 1 ;; esac
-        case "$*" in *'verify each previous finding'*) ;; *) exit 1 ;; esac
+        case "$prompt" in *'\"previous_human_feedback\"'*'Clarify the scope'*'\"plan_version\":'*) ;; *) exit 1 ;; esac
+        case "$*" in *'verify each previous finding'*'reviewer'*) ;; *) exit 1 ;; esac
         title='Plan finding' ;;
       *) exit 1 ;;
     esac ;;
@@ -1314,6 +1325,12 @@ repositories = ["github:example/review-repo"]
                 let draft =
                     submit_plan(conn, input("draft", None, "Draft feature"), Some(&config))?
                         .version;
+                store::decide(
+                    conn,
+                    draft,
+                    Decision::request_changes("Clarify the scope")?,
+                    "Reviewer",
+                )?;
                 let plan = submit_plan(
                     conn,
                     input("plan", Some(draft), "Implement feature"),
@@ -1478,18 +1495,21 @@ repositories = ["github:example/review-repo"]
     .await??;
     assert_eq!(updated.decision, Decision::Pending);
     assert_ne!(checks::cursor(&updated.checks), initial_cursor);
-    let result = tokio::time::timeout(Duration::from_secs(8), async {
-        loop {
-            let runs = db
-                .run(move |conn| Ok(checks::list(conn, store::RunOwner::Revision(first))?))
-                .await?;
-            if runs.iter().all(|check| !check.status.pending()) {
-                break Ok::<_, Error>(runs);
+    let db_ref = &db;
+    let completed_checks = |id| {
+        tokio::time::timeout(Duration::from_secs(8), async move {
+            loop {
+                let runs = db_ref
+                    .run(move |conn| Ok(checks::list(conn, store::RunOwner::Revision(id))?))
+                    .await?;
+                if runs.iter().all(|check| !check.status.pending()) {
+                    break Ok::<_, Error>(runs);
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await;
+        })
+    };
+    let result = completed_checks(first).await;
     worker.abort();
     git(&root, &["switch", "work"])?;
     fs::remove_file(root.join("untracked.txt"))?;
@@ -1580,6 +1600,7 @@ repositories = ["github:example/review-repo"]
     git(&root, &["add", "feature.txt", "package-lock.json"])?;
     git(&root, &["commit", "-m", "Address feedback"])?;
     let next_head = git(&root, &["rev-parse", "HEAD"])?;
+    let worker_config = config.clone();
     let second = db
         .run(move |conn| {
             assert!(matches!(
@@ -1608,6 +1629,15 @@ repositories = ["github:example/review-repo"]
             Ok(second.revision_id)
         })
         .await?;
+    let worker = tokio::spawn(check_worker::work(db.clone(), worker_config));
+    let result = completed_checks(second).await;
+
+    worker.abort();
+    let runs = result??;
+    assert_eq!(runs[1].status, Status::Failed, "{:?}", runs[1].error);
+    assert_eq!(runs[1].findings[0].title, "ADR conflict");
+    assert_eq!(runs[2].status, Status::Failed, "{:?}", runs[2].error);
+    assert_eq!(runs[2].findings[0].title, "Plan mismatch");
     let large_revision = review_page(format!("/revisions/{second}?tab=changes")).await?;
     assert!(large_revision.contains("too large for the inline preview"));
     assert!(large_revision.contains("Download patch"));
