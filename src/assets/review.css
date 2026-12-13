@@ -274,6 +274,16 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 }
 
 .version-list li + li { border-top: 1px solid var(--border); }
+.version-list li[hidden] { display: none; }
+.history-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .375rem;
+  margin-top: .5rem;
+}
+.history-pagination button[aria-disabled="true"] { opacity: .5; cursor: default; }
 .version-list small { margin-inline-start: .5rem; }
 .version-list a { text-decoration: underline; text-underline-offset: .15em; }
 .version-list [aria-current] { font-weight: 600; }

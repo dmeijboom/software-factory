@@ -1,0 +1,47 @@
+for (const list of document.querySelectorAll('[data-history]')) {
+  const pageSize = 5;
+  const rows = Array.from(list.children);
+  if (rows.length <= pageSize) continue;
+
+  const pageCount = Math.ceil(rows.length / pageSize);
+  const selected = rows.findIndex(row => row.querySelector('[aria-current="page"]'));
+  let page = selected < 0 ? 0 : Math.floor(selected / pageSize);
+
+  const controls = document.createElement('nav');
+  controls.className = 'history-pagination';
+  controls.setAttribute('aria-label', `${list.dataset.history} pagination`);
+  const button = (label, step) => {
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.className = 'btn';
+    control.dataset.variant = 'outline';
+    control.dataset.size = 'sm';
+    control.textContent = label;
+    control.addEventListener('click', () => {
+      const next = page + step;
+      if (next >= 0 && next < pageCount) {
+        page = next;
+        render();
+      }
+    });
+    return control;
+  };
+  const newer = button('Newer', -1);
+  const older = button('Older', 1);
+  const range = document.createElement('span');
+  range.className = 'review-meta';
+  range.setAttribute('role', 'status');
+
+  function render() {
+    const start = page * pageSize;
+    const end = Math.min(start + pageSize, rows.length);
+    rows.forEach((row, i) => { row.hidden = i < start || i >= end; });
+    newer.setAttribute('aria-disabled', String(page === 0));
+    older.setAttribute('aria-disabled', String(page === pageCount - 1));
+    range.textContent = `${start + 1}–${end} of ${rows.length}`;
+  }
+
+  controls.append(newer, range, older);
+  list.after(controls);
+  render();
+}

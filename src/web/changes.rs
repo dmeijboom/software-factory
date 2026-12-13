@@ -152,7 +152,7 @@ pub(crate) fn revision_history_disclosure(history: &[revisions::Entry]) -> maud:
 
 fn history_list(history: &[revisions::Entry], selected: Option<i64>) -> maud::Markup {
     html! {
-        ol.version-list {
+        ol.version-list data-history="Revision history" {
             @for (index, item) in history.iter().enumerate() {
                 @let (label, variant) = status(&item.state, index == 0);
                 li {

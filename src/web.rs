@@ -31,6 +31,10 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             get(async || js(include_str!("assets/diagrams.js"))),
         )
         .route(
+            "/assets/history.js",
+            get(async || js(include_str!("assets/history.js"))),
+        )
+        .route(
             "/assets/basecoat.css",
             get(async || css(include_str!("assets/basecoat-vega.min.css"))),
         )
@@ -79,7 +83,7 @@ async fn review_browser(
     }
     let mut response = next.run(request).await;
     response.headers_mut().entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(
-        "default-src 'none'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     ));
     response
         .headers_mut()
@@ -118,6 +122,7 @@ pub(crate) fn review_layout(
                     title { (title) " · Software Factory" }
                     link rel="stylesheet" href="/assets/basecoat.css";
                     link rel="stylesheet" href="/assets/review.css";
+                    script src="/assets/history.js" defer {}
                     @if diagrams {
                         script src="/assets/mermaid.js" defer {}
                         script src="/assets/diagrams.js" defer {}
@@ -518,7 +523,7 @@ fn version_history(version: &Version, history: &[store::VersionEntry]) -> Markup
         nav.card aria-labelledby="version-history" {
             header { h2 id="version-history" { "Version history" } }
             div {
-                ol.version-list {
+                ol.version-list data-history="Version history" {
                     @for entry in history {
                         @let latest = entry.id == version.current_version;
                         @let (_, label, variant) = if entry.state == "pending" && !latest {
