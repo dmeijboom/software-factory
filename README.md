@@ -6,7 +6,7 @@ The `software-factory` binary serves the web UI and the `plan_review` MCP tools.
 
 ## Start all three services
 
-From this checkout, run `devenv up`. It builds Software Factory once and starts `factory-web` (port 8401), `factory-mcp` (port 8402), and `factory-worker` against the same `.agents/plans.sqlite3`. The worker stays idle if no workflows are configured. Stop any manually started instances first, or set `AGENTS_PORT` and `AGENTS_MCP_PORT` to free ports before running `devenv up`.
+From this checkout, run `devenv up`. It builds Software Factory once and starts `factory-web` (port 8401), `factory-mcp` (port 8402), and `factory-worker` against the same `.agents/plans.sqlite3`. The worker stays idle if no agent runner is configured. Stop any manually started instances first, or set `AGENTS_PORT` and `AGENTS_MCP_PORT` to free ports before running `devenv up`.
 
 ## Start the review server
 
@@ -84,7 +84,7 @@ Other harnesses can call `report_implementation` with `ticket_id`, `plan_version
 
 ## Run configured agents
 
-Software Factory automatically reads `~/.config/software-factory/factory.toml` at startup. Copy [`examples/factory.toml`](examples/factory.toml) and [`examples/prompts/`](examples/prompts/) into that directory, outside the reviewed checkouts, and edit the example paths and model. A config with workflow definitions enables agent runs automatically; a missing file or a config without workflows leaves them disabled. `--config /absolute/path/to/factory.toml` or `AGENTS_CONFIG` overrides the default location.
+Software Factory automatically reads `~/.config/software-factory/factory.toml` at startup. Copy [`examples/factory.toml`](examples/factory.toml) and [`examples/prompts/`](examples/prompts/) into that directory, outside the reviewed checkouts, and edit the example paths and model. Setting `pi` and `pi_agent_dir` enables the built-in checks without any workflow entries. Without a configured runner, agent checks stay off. `--config /absolute/path/to/factory.toml` or `AGENTS_CONFIG` overrides the default location.
 
 Configure an installed Pi with RPC support and give it a dedicated `pi_agent_dir`. Provider API keys explicitly listed under `credential_env` are forwarded from the worker process environment; Pi can also use its dedicated auth configuration. Don’t point it at the implementer’s Pi profile.
 
@@ -95,7 +95,17 @@ MCP enqueues runs transactionally for each new plan version or code revision tha
 - `on = "plan.submitted"` reviews the exact submitted plan version. Optional `adr_paths` are read from the plan's recorded base commit. Pi gets the plan as input and starts with an empty working directory and no tools. No diff or source checkout is included. Open **Checks** next to **Plan** on that version’s review page to see the results.
 - `on = "revision.submitted"` receives the approved plan, the verification note, and a bounded list of changed paths with statuses, not a textual diff. Optional `adr_paths` are read from the revision's recorded target commit. Pi runs in a fresh checkout of the exact submitted head commit, not the current branch or live checkout. Results appear on the **Checks** tab.
 
-To check that the implementation matches the plan, configure `[builtin_agents.plan-alignment]` with `model`, `tools`, and `timeout_seconds`, then reference `agent = "builtin:plan-alignment"` in a `revision.submitted` workflow for the repositories you want checked. No prompt file is needed. It inspects the pinned source checkout against the exact approved plan version linked to that revision (not an earlier draft), and reports material gaps, contradictions, or out-of-scope changes as advisory findings on **Checks**.
+Built-in checks run on new code revisions in every submitted repository unless disabled or scoped explicitly. Only submit repositories whose source the configured model provider may receive.
+
+| Built-in agent | When it runs | What it reviews |
+| --- | --- | --- |
+| `builtin:plan-alignment` | Every revision | The pinned implementation against the exact approved plan. |
+| `builtin:language-go` | Changed paths match `**/*.go` | Material Go issues, using [Effective Go](https://go.dev/doc/effective_go/) as a guide. |
+| `builtin:language-rust` | Changed paths match `**/*.rs` | Material Rust issues, using the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/) as a guide. |
+
+Language globs are repository-relative Git globs. They include tests and deletions and filter the changed-path list before its size limit is applied. A mixed revision can run both checks. Reviewers can still read related files in the pinned checkout.
+
+The built-ins default to `anthropic/claude-sonnet-4-6`, read-only source tools, and a 180-second timeout. Set `review_model` in the top-level config to choose a shared built-in model. Add only the fields you want to override under `[builtin_agents.<name>]`: `model`, `tools`, `timeout_seconds`, `path_globs` (an empty list matches every revision), or `enabled = false`. To restrict a built-in to specific repositories, add explicit `revision.submitted` workflow rules for it; these replace its all-repository default. Remove old built-in workflow rules if you want the new default scope.
 
 Follow-up plan and code reviews receive the most recent earlier **Request changes** comment from the same plan or code review history, even if an intervening submission had no human decision. Agents use the comment to interpret the current submission, not to replace the approved plan. A comment doesn’t rerun an existing check.
 

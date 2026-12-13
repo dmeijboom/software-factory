@@ -264,16 +264,18 @@ pub fn changed_paths(
     root: &str,
     base: &str,
     head: &str,
+    path_globs: &[String],
 ) -> Result<(Vec<ChangedPath>, bool), &'static str> {
-    const MAX_PATHS: usize = 256;
     let output = revision_diff_command(root, base, head, &["--name-status", "--no-renames", "-z"])?
+        .args(path_globs.iter().map(|glob| format!(":(top,glob){glob}")))
         .output()
         .map_err(|_| SNAPSHOT_UNAVAILABLE)?;
     if !output.status.success() {
         return Err(SNAPSHOT_UNAVAILABLE);
     }
-    let bytes = output.stdout.strip_suffix(&[0]).unwrap_or(&output.stdout);
-    let mut fields = bytes
+    const MAX_PATHS: usize = 256;
+    let mut fields = output
+        .stdout
         .split(|byte| *byte == 0)
         .filter(|field| !field.is_empty());
     let mut paths = Vec::new();

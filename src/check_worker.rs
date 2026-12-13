@@ -48,13 +48,27 @@ pub fn enqueue(
     let (plan, revision) = owner.ids();
     let mut matched = BTreeSet::new();
     for workflow in workflows {
-        let applies = workflow.repositories.iter().any(|repo| match repo {
-            Repository::Local(path) => path == &git_dir,
-            Repository::Github(slug) => github.as_ref() == Some(slug),
-        });
-        if applies && matched.insert(&workflow.agent) {
-            conn.execute("INSERT INTO checks (plan_version_id, revision_id, kind, name, status, profile_json, git_dir, adr_paths_json) VALUES (?1, ?2, 'agent', ?3, 'queued', ?4, ?5, ?6)", params![plan, revision, workflow.agent, encode(&workflow.profile)?, git_dir.to_str(), encode(&workflow.adr_paths)?])?;
+        let applies = workflow.repositories.is_empty()
+            || workflow.repositories.iter().any(|repo| match repo {
+                Repository::Local(path) => path == &git_dir,
+                Repository::Github(slug) => github.as_ref() == Some(slug),
+            });
+        if !applies || !matched.insert(&workflow.agent) {
+            continue;
         }
+        if !workflow.profile.path_globs.is_empty() {
+            let (base, head): (String, String) = conn.query_row(
+                "SELECT base_sha, head_sha FROM revisions WHERE id = ?1",
+                [revision],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let (paths, _) = git::changed_paths(root, &base, &head, &workflow.profile.path_globs)
+                .map_err(Error::Invalid)?;
+            if paths.is_empty() {
+                continue;
+            }
+        }
+        conn.execute("INSERT INTO checks (plan_version_id, revision_id, kind, name, status, profile_json, git_dir, adr_paths_json) VALUES (?1, ?2, 'agent', ?3, 'queued', ?4, ?5, ?6)", params![plan, revision, workflow.agent, encode(&workflow.profile)?, git_dir.to_str(), encode(&workflow.adr_paths)?])?;
     }
     Ok(())
 }
@@ -199,7 +213,12 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                     let revision = revisions::get(conn, id)?;
                     (|| {
                         let adrs = snapshot_adrs(&job, &revision.plan.workspace.root, Some(&revision.target_sha))?;
-                        let (paths, truncated) = git::changed_paths(&revision.plan.workspace.root, &revision.base_sha, &revision.head_sha)?;
+                        let (paths, truncated) = git::changed_paths(
+                            &revision.plan.workspace.root,
+                            &revision.base_sha,
+                            &revision.head_sha,
+                            &job.profile.path_globs,
+                        )?;
                         let input = json!({"plan_version": revision.plan.version, "plan": revision.plan.plan,
                             "base": revision.base_sha, "head": revision.head_sha, "target": revision.target_sha,
                             "changed_paths": paths, "changed_paths_truncated": truncated, "target_adrs": adrs, "verification": revision.verification()});

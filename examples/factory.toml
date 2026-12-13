@@ -3,16 +3,6 @@ pi = "/absolute/path/to/pi"
 pi_agent_dir = "/absolute/path/to/dedicated/pi-agent-config"
 credential_env = ["ANTHROPIC_API_KEY"]
 
-[builtin_agents.plan-alignment]
-tools = ["read", "grep", "find", "ls"]
-model = "anthropic/claude-sonnet-4-6"
-timeout_seconds = 180
-
-[[workflows]]
-on = "revision.submitted"
-agent = "builtin:plan-alignment"
-repositories = ["github:example/repo"]
-
 [agents.adr-review]
 runner = "pi"
 model = "anthropic/claude-sonnet-4-6"

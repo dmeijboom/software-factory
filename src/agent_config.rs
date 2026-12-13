@@ -102,6 +102,8 @@ pub struct Profile {
     pub output: Output,
     pub timeout_seconds: u32,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_globs: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -119,26 +121,45 @@ struct Agent {
 #[serde(rename_all = "kebab-case")]
 enum Builtin {
     PlanAlignment,
+    LanguageGo,
+    LanguageRust,
 }
 
 impl Builtin {
-    fn definition(self) -> (&'static str, Event, &'static str) {
+    const ALL: [Self; 3] = [Self::PlanAlignment, Self::LanguageGo, Self::LanguageRust];
+
+    fn definition(self) -> (&'static str, Event, &'static str, &'static [&'static str]) {
         match self {
             Self::PlanAlignment => (
                 "builtin:plan-alignment",
                 Event::RevisionSubmitted,
                 include_str!("prompts/plan-alignment.md"),
+                &[],
+            ),
+            Self::LanguageGo => (
+                "builtin:language-go",
+                Event::RevisionSubmitted,
+                include_str!("prompts/language-go.md"),
+                &["**/*.go"],
+            ),
+            Self::LanguageRust => (
+                "builtin:language-rust",
+                Event::RevisionSubmitted,
+                include_str!("prompts/language-rust.md"),
+                &["**/*.rs"],
             ),
         }
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BuiltinSettings {
-    model: String,
-    tools: Vec<Tool>,
-    timeout_seconds: u32,
+    enabled: Option<bool>,
+    model: Option<String>,
+    tools: Option<Vec<Tool>>,
+    timeout_seconds: Option<u32>,
+    path_globs: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +177,7 @@ struct Rule {
 struct File {
     pi: Option<PathBuf>,
     pi_agent_dir: Option<PathBuf>,
+    review_model: Option<String>,
     #[serde(default)]
     credential_env: Vec<String>,
     #[serde(default)]
@@ -211,16 +233,14 @@ impl Config {
         let dir = path
             .parent()
             .context("agent config needs a parent directory")?;
-        let file: File = toml::from_str(&fs::read_to_string(&path)?)?;
-        if file.workflows.is_empty() {
+        let mut file: File = toml::from_str(&fs::read_to_string(&path)?)?;
+        if file.workflows.is_empty() && file.pi.is_none() && file.pi_agent_dir.is_none() {
             return Ok(None);
         }
-        let pi = file
-            .pi
-            .context("pi is required when workflows are configured")?;
+        let pi = file.pi.context("pi is required for agent reviews")?;
         let pi_agent_dir = file
             .pi_agent_dir
-            .context("pi_agent_dir is required when workflows are configured")?;
+            .context("pi_agent_dir is required for agent reviews")?;
         ensure!(
             pi.is_absolute() && pi.is_file(),
             "pi must be an absolute executable path"
@@ -270,35 +290,66 @@ impl Config {
                     output: agent.output,
                     timeout_seconds: agent.timeout_seconds,
                     prompt,
+                    path_globs: Vec::new(),
                 },
             );
         }
-        let mut builtin_events = BTreeMap::new();
-        for (builtin, settings) in file.builtin_agents {
-            let (name, event, prompt) = builtin.definition();
-            validate_settings(name, &settings.model, settings.timeout_seconds)?;
-            builtin_events.insert(name, event);
+        let mut builtin_agents = BTreeMap::new();
+        let review_model = file
+            .review_model
+            .as_deref()
+            .unwrap_or("anthropic/claude-sonnet-4-6");
+        for builtin in Builtin::ALL {
+            let (name, event, prompt, globs) = builtin.definition();
+            let settings = file.builtin_agents.remove(&builtin).unwrap_or_default();
+            let enabled = settings.enabled.unwrap_or(true);
+            let model = settings.model.unwrap_or_else(|| review_model.to_owned());
+            let timeout_seconds = settings.timeout_seconds.unwrap_or(180);
+            validate_settings(name, &model, timeout_seconds)?;
+            let path_globs = settings
+                .path_globs
+                .unwrap_or_else(|| globs.iter().map(|glob| (*glob).to_owned()).collect());
+            ensure!(
+                path_globs.len() <= 32
+                    && path_globs.iter().all(|glob| {
+                        !glob.trim().is_empty()
+                            && glob.len() <= 512
+                            && !glob.starts_with('/')
+                            && !glob.chars().any(char::is_control)
+                            && !glob.split('/').any(|part| matches!(part, "." | ".."))
+                    }),
+                "invalid path_globs for {name}"
+            );
+            builtin_agents.insert(name, (event, enabled));
             profiles.insert(
                 name.to_owned(),
                 Profile {
                     runner: Runner::Pi,
-                    model: settings.model,
-                    tools: settings.tools,
+                    model,
+                    tools: settings
+                        .tools
+                        .unwrap_or_else(|| vec![Tool::Read, Tool::Grep, Tool::Find, Tool::Ls]),
                     output: Output::ReviewFindings,
-                    timeout_seconds: settings.timeout_seconds,
+                    timeout_seconds,
                     prompt: prompt.to_owned(),
+                    path_globs,
                 },
             );
         }
         let mut workflows = Vec::new();
         let mut matches = BTreeSet::new();
+        let mut scoped = BTreeSet::new();
         for rule in file.workflows {
             let profile = profiles
                 .get(&rule.agent)
                 .with_context(|| format!("unknown agent: {}", rule.agent))?
                 .clone();
-            if let Some(event) = builtin_events.get(rule.agent.as_str()) {
-                ensure!(rule.on == *event, "{} requires {event:?}", rule.agent);
+            if let Some(&(event, enabled)) = builtin_agents.get(rule.agent.as_str()) {
+                ensure!(rule.on == event, "{} requires {event:?}", rule.agent);
+                if !enabled {
+                    continue;
+                }
+                scoped.insert(rule.agent.clone());
             }
             ensure!(
                 rule.on != Event::PlanSubmitted || profile.tools.is_empty(),
@@ -355,6 +406,17 @@ impl Config {
                 adr_paths: rule.adr_paths,
             });
         }
+        for (name, (event, enabled)) in builtin_agents {
+            if enabled && !scoped.contains(name) {
+                workflows.push(Workflow {
+                    event,
+                    agent: name.to_owned(),
+                    profile: profiles.remove(name).context("missing built-in profile")?,
+                    repositories: Vec::new(),
+                    adr_paths: Vec::new(),
+                });
+            }
+        }
         Ok(Some(Self {
             pi,
             pi_agent_dir,
@@ -379,6 +441,49 @@ mod tests {
             "prompt": "Review the snapshot."
         }))?;
         assert!(profile.tools.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn builtin_overrides_disable_and_scope_defaults() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let pi = dir.path().join("pi");
+        fs::write(&pi, "")?;
+        let path = dir.path().join("factory.toml");
+        fs::write(
+            &path,
+            format!(
+                r#"
+pi = {pi:?}
+pi_agent_dir = {:?}
+review_model = "fixture/shared"
+[builtin_agents.language-go]
+enabled = false
+[builtin_agents.language-rust]
+timeout_seconds = 42
+path_globs = ["crates/**/*.rs"]
+[[workflows]]
+on = "revision.submitted"
+agent = "builtin:language-rust"
+repositories = ["github:example/repo"]
+"#,
+                dir.path()
+            ),
+        )?;
+        let config = Config::discover(Some(&path), None)?.context("missing config")?;
+        assert_eq!(config.workflows.len(), 2);
+        let rust = &config.workflows[0];
+        assert_eq!(rust.agent, "builtin:language-rust");
+        assert_eq!(rust.profile.timeout_seconds, 42);
+        assert_eq!(rust.profile.model, "fixture/shared");
+        assert_eq!(rust.profile.tools.len(), 4);
+        assert_eq!(rust.profile.path_globs, ["crates/**/*.rs"]);
+        assert_eq!(
+            rust.repositories,
+            [Repository::Github("example/repo".into())]
+        );
+        assert_eq!(config.workflows[1].agent, "builtin:plan-alignment");
+        assert!(config.workflows[1].repositories.is_empty());
         Ok(())
     }
 

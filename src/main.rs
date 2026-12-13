@@ -127,9 +127,7 @@ async fn main() -> anyhow::Result<()> {
                 eprintln!("Software Factory agent worker running.");
                 check_worker::work(store, config).await;
             } else {
-                eprintln!(
-                    "Software Factory agent worker idle: no workflows configured. Restart after adding workflows."
-                );
+                eprintln!("Software Factory agent worker idle: no agent runner configured.");
                 std::future::pending::<()>().await;
             }
         }

@@ -1275,6 +1275,16 @@ if [ -e feature.txt ]; then
   fi
 fi
 case "$*" in
+  *'Effective Go'*)
+    case "$prompt" in *'z_language_test.go'*) ;; *) exit 1 ;; esac
+    case "$prompt" in *'nested/z_language.rs'*|*'feature.txt'*) exit 1 ;; esac
+    [ -f z_language_test.go ] || exit 1
+    title='Go finding' ;;
+  *'Rust API Guidelines'*)
+    case "$prompt" in *'nested/z_language.rs'*) ;; *) exit 1 ;; esac
+    case "$prompt" in *'z_language_test.go'*|*'feature.txt'*) exit 1 ;; esac
+    [ -f nested/z_language.rs ] || exit 1
+    title='Rust finding' ;;
   *'exact approved plan'*)
     case "$prompt" in
       *'\"changed_paths\"'*'feature.txt'*'\"plan\":\"Implement feature\"'*) title='Plan mismatch' ;;
@@ -1320,6 +1330,7 @@ IFS= read -r end || exit 0
             r#"
 pi = {:?}
 pi_agent_dir = {:?}
+review_model = "fixture/review-model"
 [agents.adr-review]
 runner = "pi"
 model = "fixture/review-model"
@@ -1344,14 +1355,6 @@ on = "plan.submitted"
 agent = "plan-review"
 repositories = ["github:example/review-repo"]
 adr_paths = ["ADR.md"]
-[builtin_agents.plan-alignment]
-tools = ["read", "grep", "find", "ls"]
-model = "fixture/review-model"
-timeout_seconds = 5
-[[workflows]]
-on = "revision.submitted"
-agent = "builtin:plan-alignment"
-repositories = ["github:example/review-repo"]
 "#,
             pi,
             dir.path()
@@ -1360,10 +1363,13 @@ repositories = ["github:example/review-repo"]
     let config = Config::discover(None, Some(dir.path()))?
         .ok_or_else(|| anyhow::anyhow!("default agent workflow should be active"))?;
     let invalid_config = config_dir.join("invalid.toml");
-    let invalid = fs::read_to_string(&config_file)?.replace(
-        "on = \"revision.submitted\"\nagent = \"builtin:plan-alignment\"",
-        "on = \"plan.submitted\"\nagent = \"builtin:plan-alignment\"",
-    );
+    let invalid = fs::read_to_string(&config_file)?
+        + r#"
+[[workflows]]
+on = "plan.submitted"
+agent = "builtin:plan-alignment"
+repositories = ["github:example/review-repo"]
+"#;
     fs::write(&invalid_config, invalid)?;
     let error = Config::discover(Some(&invalid_config), None)
         .expect_err("plan alignment requires a revision");
@@ -1694,10 +1700,10 @@ repositories = ["github:example/review-repo"]
         root.join("z-smoke.txt"),
         "Visible after the oversized diff\n",
     )?;
-    git(
-        &root,
-        &["add", "feature.txt", "package-lock.json", "z-smoke.txt"],
-    )?;
+    fs::write(root.join("z_language_test.go"), "package example\n")?;
+    fs::create_dir(root.join("nested"))?;
+    fs::write(root.join("nested/z_language.rs"), "fn example() {}\n")?;
+    git(&root, &["add", "."])?;
     git(&root, &["commit", "-m", "Address feedback"])?;
     let next_head = git(&root, &["rev-parse", "HEAD"])?;
     let worker_config = config.clone();
@@ -1744,10 +1750,20 @@ repositories = ["github:example/review-repo"]
 
     worker.abort();
     let runs = result??;
-    assert_eq!(runs[0].status, Status::Failed, "{:?}", runs[0].error);
-    assert_eq!(runs[0].findings[0].title, "ADR conflict");
-    assert_eq!(runs[1].status, Status::Failed, "{:?}", runs[1].error);
-    assert_eq!(runs[1].findings[0].title, "Plan mismatch");
+    assert_eq!(runs.len(), 4);
+    for (name, finding) in [
+        ("adr-review", "ADR conflict"),
+        ("builtin:plan-alignment", "Plan mismatch"),
+        ("builtin:language-go", "Go finding"),
+        ("builtin:language-rust", "Rust finding"),
+    ] {
+        let check = runs
+            .iter()
+            .find(|check| check.name == name)
+            .ok_or_else(|| anyhow::anyhow!("missing {name} check"))?;
+        assert_eq!(check.status, Status::Failed, "{:?}", check.error);
+        assert_eq!(check.findings[0].title, finding);
+    }
     let body = review_page(format!("/revisions/{second}?tab=verification")).await?;
     assert!(
         body.contains("<li><strong>21 tests passed</strong> via <code>cargo test</code>.</li>")
