@@ -16,6 +16,7 @@ enum Tab {
     #[default]
     Checks,
     Changes,
+    Verification,
 }
 
 #[derive(Default, Eq, PartialEq, serde::Deserialize)]
@@ -40,6 +41,10 @@ impl ReviewQuery {
             (Tab::Changes, MetaTab::Run) => format!("{path}?tab=changes"),
             (Tab::Checks, MetaTab::Snapshot) => format!("{path}?meta=snapshot"),
             (Tab::Changes, MetaTab::Snapshot) => format!("{path}?tab=changes&meta=snapshot"),
+            (Tab::Verification, MetaTab::Run) => format!("{path}?tab=verification"),
+            (Tab::Verification, MetaTab::Snapshot) => {
+                format!("{path}?tab=verification&meta=snapshot")
+            }
         }
     }
 }
@@ -50,19 +55,24 @@ pub(super) async fn review(
     Extension(reviewer): Extension<Option<String>>,
     Query(query): Query<ReviewQuery>,
 ) -> Result<Html<String>, WebError> {
-    let (tab, meta) = (query.tab == Tab::Changes, query.meta == MetaTab::Snapshot);
+    let (show_changes, show_checks, show_snapshot) = (
+        query.tab == Tab::Changes,
+        query.tab == Tab::Checks,
+        query.meta == MetaTab::Snapshot,
+    );
     let (revision, diff, can_approve) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let revision = revisions::get(&tx, id)?;
             tx.commit()?;
             let can_approve = revision.has_changes() == Ok(true);
-            let needs_preview = tab
-                || meta
-                || revision
-                    .checks
-                    .iter()
-                    .any(|check| check.findings.iter().any(|finding| finding.path.is_some()));
+            let needs_preview = show_changes
+                || show_snapshot
+                || (show_checks
+                    && revision
+                        .checks
+                        .iter()
+                        .any(|check| check.findings.iter().any(|finding| finding.path.is_some())));
             let diff = needs_preview.then(|| revision.preview());
             Ok((revision, diff, can_approve))
         })
@@ -209,16 +219,12 @@ pub(super) fn check_results(
                     a.card-action.btn data-variant="outline" data-size="sm" href=(refresh) { "Refresh status" }
                 }
             }
-            div.check-groups {
+            div {
                 @if checks.is_empty() {
                     p.check-empty.review-meta { "No checks for this review." }
-                }
-                @if !checks.is_empty() {
-                    section.check-group aria-labelledby="agent-checks" {
-                        h3 id="agent-checks" { "Agent checks" }
-                        ul.check-rows {
-                            @for check in checks { (agent_check(check, patch)) }
-                        }
+                } @else {
+                    ul.check-rows {
+                        @for check in checks { (agent_check(check, patch)) }
                     }
                 }
             }
@@ -241,7 +247,7 @@ fn verification(revision: &Revision) -> maud::Markup {
                         ul {
                             @for id in verification.earlier_revisions {
                                 @if let Some(entry) = revision.history.iter().find(|entry| entry.id == id) {
-                                    li { a href=(format!("/revisions/{id}#verification")) { "Revision " (entry.number) } }
+                                    li { a href=(format!("/revisions/{id}?tab=verification#verification")) { "Revision " (entry.number) } }
                                 }
                             }
                         }
@@ -430,6 +436,7 @@ fn render(
                     nav.review-tabs aria-label="Revision content" {
                         (review_tab("Checks", &ReviewQuery::link(&path, &Tab::Checks, &query.meta), query.tab == Tab::Checks, Some(revision.checks.len())))
                         (review_tab("Changes", &ReviewQuery::link(&path, &Tab::Changes, &query.meta), query.tab == Tab::Changes, None))
+                        (review_tab("Verification", &ReviewQuery::link(&path, &Tab::Verification, &query.meta), query.tab == Tab::Verification, None))
                     }
                     @if query.tab == Tab::Changes {
                         @if can_approve {
@@ -442,10 +449,11 @@ fn render(
                         } @else {
                             p.review-meta { "No changes between the recorded base and head." }
                         }
+                    } @else if query.tab == Tab::Verification {
+                        (verification(revision))
                     } @else {
                         @let changes = ReviewQuery::link(&path, &Tab::Changes, &query.meta);
                         (check_results(&revision.checks, &ReviewQuery::link(&path, &Tab::Checks, &query.meta), patch.as_ref().map(|patch| (changes.as_str(), patch))))
-                        (verification(revision))
                     }
                 }
                 div.review-aside.review-sidebar {

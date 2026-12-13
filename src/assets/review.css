@@ -471,8 +471,6 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   white-space: nowrap;
 }
 .check-tag::before { content: ""; width: .375rem; height: .375rem; border-radius: 50%; background: currentColor; }
-.check-groups { display: grid; gap: 1rem; }
-.check-group h3 { margin-bottom: .375rem; font-size: .875rem; font-weight: 600; }
 .check-rows { border: 1px solid var(--border); border-radius: var(--radius); }
 .check-row {
   display: grid;

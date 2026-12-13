@@ -1018,7 +1018,16 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         ),
         ("/".into(), "Revision history (2)", "Review change"),
         ("/revisions/2".into(), "Check results", "Git diff"),
-        ("/revisions/2?tab=checks".into(), "&lt;check&gt;", "<check>"),
+        (
+            "/revisions/2?tab=checks".into(),
+            "No checks for this review.",
+            "Previously submitted results",
+        ),
+        (
+            "/revisions/2?tab=verification".into(),
+            "&lt;check&gt;",
+            "<check>",
+        ),
         (
             "/revisions/2?tab=changes".into(),
             "The revision does not have valid Git snapshot IDs.",
@@ -1035,8 +1044,18 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(body.contains("href=\"/revisions/2\" aria-current=\"page\""));
             assert!(!body.contains("class=\"check-tag\""));
             assert!(!body.contains("Submitted checks"));
+            assert!(!body.contains("Agent checks"));
+            assert!(!body.contains("id=\"verification\""));
+            assert!(body.contains("Your decision"));
+            assert!(!body.contains("Git diff"));
+        }
+        if path.ends_with("?tab=verification") {
+            assert!(body.contains(
+                "href=\"/revisions/2?tab=verification\" aria-current=\"page\">Verification"
+            ));
+            assert!(body.contains("/revisions/2?tab=verification&amp;meta=snapshot"));
+            assert!(!body.contains("Check results"));
             for text in [
-                "Verification",
                 "Previously submitted results",
                 "lint: failed",
                 "integration: skipped",
@@ -1045,7 +1064,6 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             ] {
                 assert!(body.contains(text), "{path}: {text}");
             }
-            assert!(!body.contains("Git diff"));
         }
         if path == "/" {
             assert!(body.contains("aria-label=\"Plan review\""));
@@ -1719,9 +1737,11 @@ repositories = ["github:example/review-repo"]
     assert_eq!(runs[0].findings[0].title, "ADR conflict");
     assert_eq!(runs[1].status, Status::Failed, "{:?}", runs[1].error);
     assert_eq!(runs[1].findings[0].title, "Plan mismatch");
-    let body = review_page(format!("/revisions/{second}")).await?;
+    let body = review_page(format!("/revisions/{second}?tab=verification")).await?;
     assert!(body.contains("21 tests passed. Production &lt;ingress&gt; not verified."));
-    assert!(body.contains(&format!("href=\"/revisions/{first}#verification\"")));
+    assert!(body.contains(&format!(
+        "href=\"/revisions/{first}?tab=verification#verification\""
+    )));
     assert!(!body.contains("Submitted checks"));
     let large_revision = review_page(format!("/revisions/{second}?tab=changes")).await?;
     assert!(large_revision.contains("too large for the inline preview"));
