@@ -991,6 +991,9 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(body.contains("class=\"directory-status\" data-state=\"approved\""));
             assert!(body.contains("class=\"directory-status\" data-state=\"pending\""));
         }
+        if path.starts_with("/reviews/") {
+            assert!(body.contains("class=\"card code-review-callout\""));
+        }
         if path == "/" || path.starts_with("/reviews/") {
             assert!(body.contains("href=\"/revisions/2\""));
             assert!(body.contains("href=\"/revisions/1\""));
@@ -1035,6 +1038,15 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             )
         })
         .await?;
+    for id in [plan.version, newer.version] {
+        let path = format!("/reviews/{id}");
+        let response = app.clone().oneshot(request(&path, None, origin)?).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 262_144).await?;
+        let body = std::str::from_utf8(&body)?;
+        assert!(!body.contains("code-review-callout"), "{path}");
+        assert!(!body.contains(">Review code</a>"), "{path}");
+    }
     for path in ["/revisions/1", "/revisions/2?tab=changes"] {
         let response = app.clone().oneshot(request(path, None, origin)?).await?;
         assert_eq!(response.status(), StatusCode::OK);

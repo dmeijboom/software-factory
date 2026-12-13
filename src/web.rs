@@ -288,7 +288,7 @@ fn render_review(
                     @if let Some(commit) = git_commit { code title=(commit) { (commit.get(..8).unwrap_or(commit)) } }
                 }
             }
-            @if !revisions.is_empty() {
+            @if current && revisions.first().is_some_and(|revision| revision.plan_version_id == version.version) {
                 section.card.code-review-callout aria-label="Code review" {
                     div { (changes::revision_summary(revisions)) }
                 }
