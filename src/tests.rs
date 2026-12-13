@@ -214,6 +214,10 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(body.contains("/assets/mermaid.js"));
     assert!(body.contains(&format!("href=\"{root}\" aria-current=\"page\">Plan")));
     assert!(body.contains(&format!("href=\"{root}?tab=checks\">Checks")));
+    assert!(
+        matches!((body.find("?tab=checks"), body.find("?tab=changes")),
+        (Some(checks), Some(changes)) if checks < changes)
+    );
     assert!(!body.contains("Check results"));
     assert!(body.contains("Approve version 1"));
     assert!(body.contains("https://github.com/example/agents"));
@@ -1686,7 +1690,14 @@ repositories = ["github:example/review-repo"]
         root.join("package-lock.json"),
         "large lockfile line\n".repeat(40_000),
     )?;
-    git(&root, &["add", "feature.txt", "package-lock.json"])?;
+    fs::write(
+        root.join("z-smoke.txt"),
+        "Visible after the oversized diff\n",
+    )?;
+    git(
+        &root,
+        &["add", "feature.txt", "package-lock.json", "z-smoke.txt"],
+    )?;
     git(&root, &["commit", "-m", "Address feedback"])?;
     let next_head = git(&root, &["rev-parse", "HEAD"])?;
     let worker_config = config.clone();
@@ -1748,6 +1759,18 @@ repositories = ["github:example/review-repo"]
     assert!(!body.contains("Submitted checks"));
     let large_revision = review_page(format!("/revisions/{second}?tab=changes")).await?;
     assert!(large_revision.contains("too large for the inline preview"));
+    assert!(large_revision.contains("package-lock.json"));
+    assert!(!large_revision.contains("+large lockfile line"));
+    assert!(large_revision.contains("+Visible after the oversized diff"));
+    let revision_tabs = large_revision
+        .split_once("aria-label=\"Revision content\"")
+        .and_then(|(_, rest)| rest.split_once("</nav>"))
+        .map(|(tabs, _)| tabs)
+        .ok_or_else(|| anyhow::anyhow!("Missing revision tabs"))?;
+    assert!(
+        matches!((revision_tabs.find("?tab=verification"), revision_tabs.find("?tab=changes")),
+        (Some(verification), Some(changes)) if verification < changes)
+    );
     assert!(large_revision.contains("Download patch"));
     let download = web::router(db.clone(), vec!["127.0.0.1:8401".into()], None)
         .oneshot(

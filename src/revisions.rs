@@ -56,7 +56,7 @@ impl Revision {
             && self.current_approved_plan()
     }
 
-    pub fn preview(&self) -> Result<String, &'static str> {
+    pub fn preview(&self) -> Result<crate::git::ReviewPreview, &'static str> {
         crate::git::review_preview(&self.plan.workspace.root, &self.base_sha, &self.head_sha)
     }
 

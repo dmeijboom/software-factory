@@ -341,8 +341,8 @@ fn render_review(
                 div.review-content {
                     nav.review-tabs aria-label="Plan content" {
                         (review_tab("Plan", &path, tab == PlanTab::Plan, None))
-                        (review_tab("Changes", &changes_path, tab == PlanTab::Changes, None))
                         (review_tab("Checks", &checks_path, tab == PlanTab::Checks, Some(version.checks.len())))
+                        (review_tab("Changes", &changes_path, tab == PlanTab::Changes, None))
                     }
                     (content)
                 }

@@ -353,7 +353,7 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
 fn render(
     id: i64,
     revision: &Revision,
-    diff: Option<Result<String, &str>>,
+    diff: Option<Result<crate::git::ReviewPreview, &str>>,
     can_approve: bool,
     has_reviewer: bool,
     query: ReviewQuery,
@@ -377,8 +377,8 @@ fn render(
     let patch = diff
         .as_ref()
         .and_then(|diff| diff.as_ref().ok())
-        .filter(|text| !text.is_empty())
-        .map(|text| super::diff::Patch::parse(text));
+        .filter(|preview| !preview.files.is_empty())
+        .map(super::diff::Patch::from_preview);
     Ok(review_layout(
         title,
         html! {
@@ -435,15 +435,15 @@ fn render(
                 div.review-content {
                     nav.review-tabs aria-label="Revision content" {
                         (review_tab("Checks", &ReviewQuery::link(&path, &Tab::Checks, &query.meta), query.tab == Tab::Checks, Some(revision.checks.len())))
-                        (review_tab("Changes", &ReviewQuery::link(&path, &Tab::Changes, &query.meta), query.tab == Tab::Changes, None))
                         (review_tab("Verification", &ReviewQuery::link(&path, &Tab::Verification, &query.meta), query.tab == Tab::Verification, None))
+                        (review_tab("Changes", &ReviewQuery::link(&path, &Tab::Changes, &query.meta), query.tab == Tab::Changes, None))
                     }
                     @if query.tab == Tab::Changes {
                         @if can_approve {
                             a.btn data-variant="outline" data-size="sm" href=(format!("{path}/patch")) { "Download patch" }
                         }
                         @if let Some(patch) = &patch {
-                            div.diff-body { (patch.render()) }
+                            div.diff-body { (patch.render(&format!("{path}/patch"))) }
                         } @else if let Some(Err(message)) = diff {
                             p.review-meta role="status" { (message) }
                         } @else {

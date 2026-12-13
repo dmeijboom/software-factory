@@ -290,46 +290,149 @@ pub fn changed_paths(
     Ok((paths, false))
 }
 
-pub fn review_preview(root: &str, base: &str, head: &str) -> Result<String, &'static str> {
-    use std::{io::Read, process::Stdio};
+const MAX_FILE_BYTES: usize = 512 * 1024;
+const MAX_FILE_LINES: usize = 2_000;
 
-    const MAX_PREVIEW: u64 = 512 * 1024;
+#[derive(Default)]
+pub struct ReviewPreview {
+    pub files: Vec<PreviewFile>,
+    pub truncated: bool,
+}
+
+pub struct PreviewFile {
+    pub text: String,
+    pub notice: Option<&'static str>,
+    pub added: usize,
+    pub removed: usize,
+}
+
+#[derive(Default)]
+struct PreviewBuffer {
+    text: Vec<u8>,
+    header_end: Option<usize>,
+    lines: usize,
+    added: usize,
+    removed: usize,
+    too_large: bool,
+}
+
+impl PreviewBuffer {
+    fn push(&mut self, line: &[u8]) {
+        if line.starts_with(b"@@ ") && self.header_end.is_none() {
+            self.header_end = Some(self.text.len());
+        }
+        if self.header_end.is_some() {
+            self.added += usize::from(line.starts_with(b"+"));
+            self.removed += usize::from(line.starts_with(b"-"));
+        }
+        self.lines += 1;
+        self.too_large |=
+            self.text.len() + line.len() > MAX_FILE_BYTES || self.lines > MAX_FILE_LINES;
+        if !self.too_large {
+            self.text.extend_from_slice(line);
+        }
+    }
+
+    fn finish(mut self, bytes_left: &mut usize, lines_left: &mut usize) -> PreviewFile {
+        let notice = if self.too_large {
+            Some("This file is too large for the inline preview.")
+        } else if std::str::from_utf8(&self.text).is_err() {
+            Some("This file’s diff contains non-UTF-8 text.")
+        } else if self.text.len() > *bytes_left || self.lines > *lines_left {
+            Some("This file’s diff exceeds the remaining inline preview limit.")
+        } else {
+            *bytes_left -= self.text.len();
+            *lines_left -= self.lines;
+            None
+        };
+        if notice.is_some() {
+            self.text
+                .truncate(self.header_end.unwrap_or(self.text.len()).min(16 * 1024));
+        }
+        PreviewFile {
+            text: String::from_utf8_lossy(&self.text).into_owned(),
+            notice,
+            added: self.added,
+            removed: self.removed,
+        }
+    }
+}
+
+fn read_preview(mut reader: impl std::io::BufRead) -> std::io::Result<ReviewPreview> {
+    use std::io::{BufRead, Read};
+    const MAX_FILES: usize = 1_000;
+    let (mut bytes_left, mut lines_left) = (2 * 1024 * 1024, 8_000);
+    let mut preview = ReviewPreview::default();
+    let mut current = None::<PreviewBuffer>;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if (&mut reader)
+            .take((MAX_FILE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut line)?
+            == 0
+        {
+            break;
+        }
+        if line.starts_with(b"diff --git ") {
+            if let Some(file) = current.take() {
+                preview
+                    .files
+                    .push(file.finish(&mut bytes_left, &mut lines_left));
+            }
+            if preview.files.len() == MAX_FILES {
+                preview.truncated = true;
+                break;
+            }
+            current = Some(PreviewBuffer::default());
+        }
+        if line.len() > MAX_FILE_BYTES && !line.ends_with(b"\n") {
+            reader.skip_until(b'\n')?;
+        }
+        if let Some(file) = &mut current {
+            file.push(&line);
+        }
+    }
+    if let Some(file) = current {
+        preview
+            .files
+            .push(file.finish(&mut bytes_left, &mut lines_left));
+    }
+    Ok(preview)
+}
+
+pub fn review_preview(root: &str, base: &str, head: &str) -> Result<ReviewPreview, &'static str> {
+    use std::{io::BufReader, process::Stdio};
+
     let mut child = revision_diff_command(
         root,
         base,
         head,
-        &["--patch", "--src-prefix=a/", "--dst-prefix=b/"],
+        &[
+            "--patch",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--submodule=short",
+        ],
     )?
     .stdout(Stdio::piped())
     .stderr(Stdio::null())
     .spawn()
     .map_err(|_| SNAPSHOT_UNAVAILABLE)?;
-    let mut bytes = Vec::new();
-    let read = child
+    let preview = child
         .stdout
         .take()
         .ok_or(SNAPSHOT_UNAVAILABLE)
-        .and_then(|stdout| {
-            stdout
-                .take(MAX_PREVIEW + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| SNAPSHOT_UNAVAILABLE)
-        });
-    if read.is_err() || bytes.len() as u64 > MAX_PREVIEW {
+        .and_then(|stdout| read_preview(BufReader::new(stdout)).map_err(|_| SNAPSHOT_UNAVAILABLE));
+    let truncated = preview.as_ref().is_ok_and(|preview| preview.truncated);
+    if truncated || preview.is_err() {
         let _ = child.kill();
     }
     let status = child.wait().map_err(|_| SNAPSHOT_UNAVAILABLE)?;
-    read?;
-    if bytes.len() as u64 > MAX_PREVIEW {
-        return Err(
-            "This patch is too large for the inline preview. Download it to review locally.",
-        );
-    }
-    if !status.success() {
+    if !truncated && !status.success() {
         return Err(SNAPSHOT_UNAVAILABLE);
     }
-    String::from_utf8(bytes)
-        .map_err(|_| "This patch contains non-UTF-8 text. Download it to review locally.")
+    preview
 }
 
 pub fn review_patch(root: &str, base: &str, head: &str) -> Result<std::fs::File, &'static str> {
@@ -628,6 +731,37 @@ pub fn snapshot_document(root: &str, commit: &str, path: &str) -> Result<String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revision_preview_keeps_small_files_after_oversized_and_non_utf8_diffs() -> anyhow::Result<()>
+    {
+        let mut diff = b"diff --git a/large b/large\n@@ -0,0 +1 @@\n+".to_vec();
+        diff.extend(std::iter::repeat_n(b'x', MAX_FILE_BYTES + 10));
+        diff.extend(b"\ndiff --git a/non-utf8 b/non-utf8\n@@ -0,0 +1 @@\n+\xff\n");
+        for file in 0..3 {
+            diff.extend(format!("diff --git a/{file} b/{file}\n@@ -0,0 +1 @@\n+").bytes());
+            diff.extend(std::iter::repeat_n(b'y', MAX_FILE_BYTES / 2));
+            diff.push(b'\n');
+        }
+        let preview = read_preview(diff.as_slice())?;
+        assert!(!preview.truncated);
+        assert_eq!(preview.files.len(), 5);
+        assert_eq!(
+            preview.files[0].notice,
+            Some("This file is too large for the inline preview.")
+        );
+        assert_eq!(preview.files[0].added, 1);
+        assert!(!preview.files[0].text.contains("@@"));
+        assert_eq!(
+            preview.files[1].notice,
+            Some("This file’s diff contains non-UTF-8 text.")
+        );
+        for file in &preview.files[2..] {
+            assert!(file.notice.is_none());
+            assert!(file.text.contains("@@"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn github_origin_requires_one_github_remote() -> anyhow::Result<()> {

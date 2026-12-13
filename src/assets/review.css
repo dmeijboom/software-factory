@@ -410,6 +410,8 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 }
 .diff-file[open] .diff-file-name::before { transform: translateY(-.1rem) rotate(45deg); }
 .diff-file:not([open]) .diff-lines { display: none; }
+.diff-notice { padding: .75rem; }
+.diff-notice a { text-decoration: underline; }
 .diff-counts { display: inline-flex; gap: .5rem; }
 .diff-added { color: light-dark(#166534, #86efac); }
 .diff-removed { color: light-dark(#991b1b, #fca5a5); }

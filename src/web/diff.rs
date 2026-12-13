@@ -5,10 +5,12 @@ pub(super) struct Patch<'a> {
     files: Vec<File<'a>>,
     added: usize,
     removed: usize,
+    truncated: bool,
 }
 
 struct File<'a> {
     name: &'a str,
+    notice: Option<&'static str>,
     lines: Vec<Line<'a>>,
     added: usize,
     removed: usize,
@@ -30,6 +32,7 @@ impl<'a> Patch<'a> {
                 let name = header.rsplit_once(" b/").map_or(header, |(_, path)| path);
                 patch.files.push(File {
                     name,
+                    notice: None,
                     lines: Vec::new(),
                     added: 0,
                     removed: 0,
@@ -40,6 +43,7 @@ impl<'a> Patch<'a> {
             if patch.files.is_empty() {
                 patch.files.push(File {
                     name: "Patch",
+                    notice: None,
                     lines: Vec::new(),
                     added: 0,
                     removed: 0,
@@ -98,10 +102,28 @@ impl<'a> Patch<'a> {
         patch
     }
 
+    pub fn from_preview(preview: &'a crate::git::ReviewPreview) -> Self {
+        let mut patch = Self {
+            truncated: preview.truncated,
+            ..Self::default()
+        };
+        for entry in &preview.files {
+            if let Some(mut file) = Self::parse(&entry.text).files.into_iter().next() {
+                file.notice = entry.notice;
+                file.added = entry.added;
+                file.removed = entry.removed;
+                patch.added += file.added;
+                patch.removed += file.removed;
+                patch.files.push(file);
+            }
+        }
+        patch
+    }
+
     pub fn summary(&self) -> Markup {
         html! {
             span.diff-counts {
-                span { (self.files.len()) " " @if self.files.len() == 1 { "file" } @else { "files" } }
+                span { (self.files.len()) @if self.truncated { "+" } " " @if self.files.len() == 1 { "file" } @else { "files" } }
                 (counts(self.added, self.removed))
             }
         }
@@ -120,7 +142,7 @@ impl<'a> Patch<'a> {
         })
     }
 
-    pub fn render(&self) -> Markup {
+    pub fn render(&self, download: &str) -> Markup {
         html! {
             @if self.files.len() > 1 {
                 nav.diff-index aria-label="Changed files" {
@@ -137,8 +159,15 @@ impl<'a> Patch<'a> {
                         span.diff-file-name { (file.name) }
                         span.diff-counts { (counts(file.added, file.removed)) }
                     }
-                    (render_lines(&file.lines, &format!("Diff for {}", file.name)))
+                    @if let Some(notice) = file.notice {
+                        p.diff-notice { (notice) " " a href=(download) { "Download the full patch." } }
+                    } @else {
+                        (render_lines(&file.lines, &format!("Diff for {}", file.name)))
+                    }
                 }
+            }
+            @if self.truncated {
+                p.review-meta { "More files are available in the " a href=(download) { "full patch" } "." }
             }
         }
     }
@@ -187,7 +216,7 @@ mod tests {
         assert_eq!(patch.files[0].lines[4].old, Some(4));
         assert_eq!(patch.files[0].lines[5].new, Some(6));
         assert_eq!(patch.files[2].name, "after name");
-        let html = patch.render().into_string();
+        let html = patch.render("/patch").into_string();
         assert!(html.contains("&lt;new&gt;"));
         assert!(html.contains("Binary files a/b and b/b differ"));
         assert!(html.contains("href=\"#file-3\""));
