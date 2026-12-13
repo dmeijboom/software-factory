@@ -1,8 +1,6 @@
 mod changes;
 mod diff;
 
-pub(crate) use changes::revision_history_disclosure;
-
 use axum::{
     Form, Router,
     extract::{Extension, Path, Query, Request, State},

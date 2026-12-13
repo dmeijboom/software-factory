@@ -1020,7 +1020,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             "This revision is read-only",
             "Approve revision 1",
         ),
-        ("/".into(), "Revision history (2)", "Review change"),
+        ("/".into(), "Review code: revision 2", "Revision history"),
         ("/revisions/2".into(), "Check results", "Git diff"),
         (
             "/revisions/2?tab=checks".into(),
@@ -1080,7 +1080,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         }
         if path == "/" || path.starts_with("/reviews/") {
             assert!(body.contains("href=\"/revisions/2\""));
-            assert!(body.contains("href=\"/revisions/1\""));
+            assert_eq!(body.contains("href=\"/revisions/1\""), path != "/");
         }
         assert!(!body.contains(excluded), "{path}: {excluded}");
         assert!(

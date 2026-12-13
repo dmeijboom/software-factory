@@ -139,7 +139,7 @@ pub(super) fn revision_summary(history: &[revisions::Entry]) -> maud::Markup {
     }
 }
 
-pub(crate) fn revision_history_disclosure(history: &[revisions::Entry]) -> maud::Markup {
+fn revision_history_disclosure(history: &[revisions::Entry]) -> maud::Markup {
     html! {
         @if history.len() > 1 {
             details.revision-disclosure {

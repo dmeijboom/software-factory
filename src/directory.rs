@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::{
     store::{self, REVIEW_STATES, Store},
-    web::{WebError, repository_link, review_layout, revision_history_disclosure},
+    web::{WebError, repository_link, review_layout},
 };
 
 #[derive(Default, Deserialize)]
@@ -162,7 +162,6 @@ pub async fn home(
                                             a href=(format!("/revisions/{}", revision.id)) aria-label=(format!("Review code: revision {} for {key}", revision.number)) { "Revision " (revision.number) }
                                             (status_badge(&revision.state))
                                         }
-                                        (revision_history_disclosure(history))
                                     } @else {
                                         p.review-meta { "No revision yet" }
                                     }

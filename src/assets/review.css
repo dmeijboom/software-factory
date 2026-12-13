@@ -172,8 +172,6 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .directory-stage h3 { color: var(--muted-foreground); font-size: .75rem; margin-bottom: .125rem; }
 .directory-stage-line { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; font-size: .875rem; }
 .directory-stage-line a { font-weight: 600; }
-.directory-stage .revision-disclosure { margin-top: .125rem; }
-.directory-stage .revision-disclosure summary { font-size: .75rem; }
 .directory-status {
   --status-color: var(--muted-foreground);
   --status-bg: var(--muted);
