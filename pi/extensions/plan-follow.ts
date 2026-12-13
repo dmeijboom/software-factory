@@ -1,32 +1,36 @@
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { setTimeout as delay } from "node:timers/promises";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-type Watch = {
-  server: string;
-  ticket: string;
-  version: number;
-  cursor: string;
-  reminded: boolean;
-  phase: "pending" | "decided" | "approved";
-  implement: boolean;
-};
+type Implementation = { server: string; ticket: string; version: number; paused: boolean };
 
-type RevisionWatch = {
-  server: string;
-  ticket: string;
+type Review = {
+  kind: "plan" | "revision";
+  ticket_id: string;
   id: number;
-  cursor: string;
-  reminded: boolean;
+  check_cursor: string;
+  continue_workflow: boolean;
+  wake_on_findings: boolean;
 };
+
+type Update =
+  | { status: "pending" | "decided" }
+  | { status: "checks_changed"; check_cursor: string; checks: { kind: string; status: string }[] };
+
+function factoryUrl(path: string) {
+  const port = Number(process.env.AGENTS_MCP_PORT ?? "8402");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid AGENTS_MCP_PORT.");
+  return `http://127.0.0.1:${port}/${path}`;
+}
 
 type Action =
   | { action: "continue"; attempt: number }
   | { action: "paused"; reason: string }
   | { action: "review_revision"; revision_id: number };
 
-async function reportTurn(pi: ExtensionAPI, watch: Watch, cwd: string, signal?: AbortSignal): Promise<Action> {
+async function reportTurn(pi: ExtensionAPI, watch: Implementation, cwd: string, signal?: AbortSignal): Promise<Action> {
   const git = async (args: string[]) => {
     const result = await pi.exec("git", args, { cwd, timeout: 5000, signal, maxBuffer: 8 * 1024 * 1024 });
     if (result.code !== 0 || result.killed) throw new Error("Could not inspect the implementation worktree.");
@@ -46,10 +50,8 @@ async function reportTurn(pi: ExtensionAPI, watch: Watch, cwd: string, signal?: 
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
-  const port = Number(process.env.AGENTS_MCP_PORT ?? "8402");
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid AGENTS_MCP_PORT.");
   const timeout = AbortSignal.timeout(5000);
-  const response = await fetch(`http://127.0.0.1:${port}/implementation`, {
+  const response = await fetch(factoryUrl("implementation"), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ ticket_id: watch.ticket, plan_version_id: watch.version, worktree_root: worktree,
@@ -65,140 +67,178 @@ async function reportTurn(pi: ExtensionAPI, watch: Watch, cwd: string, signal?: 
   throw new Error("Factory did not return an implementation action.");
 }
 
-export default function (pi: ExtensionAPI, report = reportTurn) {
-  let watch: Watch | undefined;
-  let revisionWatch: RevisionWatch | undefined;
+export default function (pi: ExtensionAPI, report = reportTurn, request = fetch, retryDelay = delay) {
+  const statusKey = "software-factory";
+  let implementation: Implementation | undefined;
+  let watch: { controller: AbortController; label: string; notice?: string; decided?: boolean } | undefined;
 
-  pi.registerCommand("factory-follow-status", {
-    description: "Show whether Software Factory continuation is loaded",
-    handler: (_args, ctx) => {
-      ctx.ui.notify(revisionWatch ? `Software Factory continuation is active for code revision ${revisionWatch.id}.` : watch ? `Software Factory continuation is active for plan ${watch.version}.` : "Software Factory continuation is loaded; no plan is active in this turn.", "info");
+  function stop(ctx: ExtensionContext) {
+    watch?.controller.abort();
+    watch = undefined;
+    ctx.ui.setStatus(statusKey, undefined);
+  }
+
+  function deliver(ctx: ExtensionContext) {
+    if (!watch?.notice || !ctx.isIdle()) return;
+    const content = watch.notice;
+    if (watch.decided) watch = undefined;
+    else watch.notice = undefined;
+    pi.sendMessage({ customType: "software-factory-review", content, display: false }, { triggerTurn: true });
+  }
+
+  async function follow(review: Review, url: string, ctx: ExtensionContext, current: NonNullable<typeof watch>) {
+    const { signal } = current.controller;
+    const subject = { kind: review.kind, ticket_id: review.ticket_id,
+      ...(review.kind === "plan" ? { version: review.id } : { revision_id: review.id }) };
+    const authorization = review.continue_workflow
+      ? "Continue the already authorized factory-submit workflow; recheck the exact review and worktree before acting."
+      : "This is a status-only watch. Report the decision without editing or publishing.";
+    let cursor = review.check_cursor;
+    let retryMs = 1000;
+    try {
+      while (!signal.aborted) {
+        let update: Update;
+        try {
+          const response = await request(url, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ ...subject, check_cursor: cursor }),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+            redirect: "error",
+          });
+          if (response.status >= 500 || response.status === 429) throw new Error(`HTTP ${response.status}`);
+          if (!response.ok) {
+            const message = await response.text();
+            if (!signal.aborted) {
+              stop(ctx);
+              ctx.ui.notify(`Factory stopped watching ${current.label}: ${message || `HTTP ${response.status}`}`, "warning");
+            }
+            return;
+          }
+          update = await response.json() as Update;
+        } catch {
+          if (signal.aborted) return;
+          ctx.ui.setStatus(statusKey, `${current.label} · Reconnecting to Factory…`);
+          await retryDelay(retryMs, undefined, { signal });
+          retryMs = Math.min(retryMs * 2, 30_000);
+          continue;
+        }
+        if (signal.aborted) return;
+        retryMs = 1000;
+        if (update.status === "decided") {
+          ctx.ui.setStatus(statusKey, undefined);
+          current.decided = true;
+          current.notice = `A browser decision arrived for ${current.label} (${JSON.stringify(subject)}). Fetch its current status and confirm the exact ID before handling the decision. ${authorization}`;
+          deliver(ctx);
+          return;
+        }
+        if (update.status === "checks_changed") {
+          cursor = update.check_cursor;
+          const agents = update.checks.filter((check) => check.kind === "agent");
+          if (agents.some((check) => check.status === "queued" || check.status === "running")) {
+            ctx.ui.setStatus(statusKey, `${current.label} · Agent checks running`);
+            continue;
+          }
+          if (review.continue_workflow && review.wake_on_findings && agents.some((check) => check.status === "failed")) {
+            current.notice = `Agent checks finished with findings for ${current.label} (${JSON.stringify(subject)}). Fetch its current status and follow the factory-submit skill. Assess concrete findings against the existing scope and automatic revision limit. If no further automatic edits are warranted, rearm factory_watch_review with wake_on_findings=false. Do not push without approval.`;
+            deliver(ctx);
+          }
+        }
+        ctx.ui.setStatus(statusKey, `${current.label} · Awaiting browser review`);
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        stop(ctx);
+        ctx.ui.notify(`Factory review watch failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
+      }
+    }
+  }
+
+  pi.registerTool({
+    name: "factory_watch_review",
+    label: "Watch Factory review",
+    description: "Watch the exact pending Factory plan or code revision in the background. After calling this tool, finish the turn; do not poll. This watch replaces any previous review watch in the session.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["kind", "ticket_id", "id", "check_cursor", "continue_workflow", "wake_on_findings"],
+      properties: {
+        kind: { type: "string", enum: ["plan", "revision"] },
+        ticket_id: { type: "string", minLength: 1 },
+        id: { type: "integer", minimum: 1, description: "Exact plan version ID or code revision ID, not its display number." },
+        check_cursor: { type: "string" },
+        continue_workflow: { type: "boolean", description: "True only for a user-authorized full workflow, not a status-only wait." },
+        wake_on_findings: { type: "boolean", description: "False when only a browser decision can unblock this review." },
+      },
+    } as const,
+    async execute(_id, args, signal, _onUpdate, ctx) {
+      if (signal?.aborted) throw new Error("Review watch cancelled.");
+      const review = args as Review;
+      if (!Number.isSafeInteger(review.id)) throw new Error("Invalid review ID.");
+      const url = factoryUrl("review-wait");
+      stop(ctx);
+      const label = `${review.kind === "plan" ? "Plan" : "Revision"} ${review.id}`;
+      const current = { controller: new AbortController(), label };
+      watch = current;
+      ctx.ui.setStatus(statusKey, `${label} · Awaiting browser review`);
+      void follow(review, url, ctx, current);
+      return { content: [{ type: "text", text: `Watching ${label} in the background. End the turn without polling.` }], details: undefined, terminate: true };
     },
   });
 
+  pi.registerCommand("factory-follow-status", {
+    description: "Show the current Software Factory review watch",
+    handler: (_args, ctx) => ctx.ui.notify(watch ? `Watching ${watch.label}.` : "No Factory review watch is active.", "info"),
+  });
+  pi.registerCommand("factory-follow-stop", {
+    description: "Stop the current Software Factory review watch",
+    handler: (_args, ctx) => stop(ctx),
+  });
+
   pi.on("tool_result", (event) => {
-    const match = /^(mcp__(?:plan_review|software_factory))__(submit_plan|get_plan_status|wait_for_review|submit_revision|wait_for_revision_review)$/.exec(event.toolName);
+    const match = /^(mcp__(?:plan_review|software_factory))__get_plan_status$/.exec(event.toolName);
     if (!match) return;
-    const [, server, tool] = match;
-    const result = event.structuredContent;
-    const output = result && typeof result === "object" && !Array.isArray(result) ? result : {};
-
-    if (tool === "submit_revision" || tool === "wait_for_revision_review") {
-      const ticket = event.input.ticket_id;
-      const id = tool === "submit_revision" ? output.revision_id : event.input.revision_id;
-      const currentWatch = revisionWatch?.server === server && revisionWatch.ticket === ticket && revisionWatch.id === id;
-      if (event.isError) {
-        if (currentWatch) revisionWatch = undefined;
-        return;
+    const [, server] = match;
+    const output = event.structuredContent;
+    if (event.isError || !output || typeof output !== "object" || Array.isArray(output)) return;
+    const { ticket_id: ticket, version, current_version: current, decision } = output;
+    if (typeof ticket !== "string") return;
+    const approved = decision && typeof decision === "object" && !Array.isArray(decision) && decision.status === "approved";
+    if (implementation?.server === server && implementation.ticket === ticket
+        && (!approved || version !== implementation.version || current !== version)) implementation = undefined;
+    if (event.input.resume_implementation === true && typeof version === "number" && version === current && approved) {
+      if (implementation?.ticket !== ticket || implementation.version !== version) {
+        implementation = { server, ticket, version, paused: false };
       }
-      if (watch?.server === server && watch.ticket === ticket && watch.version === output.plan_version_id) watch = undefined;
-      const decision = output.decision;
-      const pending = decision && typeof decision === "object" && !Array.isArray(decision) && decision.status === "pending";
-      if (pending && typeof ticket === "string" && typeof id === "number" && output.revision_id === id
-          && output.current_revision_id === id && output.plan_current_and_approved === true
-          && typeof output.check_cursor === "string") {
-        revisionWatch = { server, ticket, id, cursor: output.check_cursor, reminded: false };
-      } else if (currentWatch) revisionWatch = undefined;
-      return;
-    }
-
-    if (tool === "wait_for_review") {
-      const { ticket_id: ticket, version, check_cursor: cursor, continue_after_approval: implement } = event.input;
-      if (watch && (watch.server !== server || watch.ticket !== ticket || watch.version !== version)) return;
-      if (event.isError || (output.status === "decided" && implement !== true)) {
-        watch = undefined;
-      } else if (typeof ticket === "string" && typeof version === "number") {
-        const next = output.status === "checks_changed" ? output.check_cursor
-          : output.status === "pending" ? cursor : undefined;
-        if (output.status === "decided") {
-          watch = { server, ticket, version, cursor: "", phase: "decided", implement: true, reminded: false };
-        } else if (typeof next === "string") {
-          watch = { server, ticket, version, cursor: next, phase: "pending", implement: implement === true, reminded: false };
-        }
-      }
-      return;
-    }
-
-    if (event.isError) {
-      if (watch?.server === server && watch.ticket === event.input.ticket_id) watch = undefined;
-      return;
-    }
-    const { ticket_id: ticket, version, current_version: current, check_cursor: cursor, decision } = output;
-    const status = decision && typeof decision === "object" && !Array.isArray(decision) ? decision.status : undefined;
-    if (tool === "get_plan_status" && event.input.resume_implementation === true && status === "approved"
-        && typeof ticket === "string" && typeof version === "number" && version === current
-        && typeof cursor === "string") {
-      if (watch?.server === server && watch.ticket === ticket && watch.version !== version) {
-        watch = undefined;
-      } else if (watch?.phase !== "approved" || watch.server !== server || watch.ticket !== ticket) {
-        watch = { server, ticket, version, cursor, phase: "approved", implement: true, reminded: false };
-      }
-      return;
-    }
-    if (tool === "submit_plan" && status === "pending" && typeof ticket === "string" && typeof version === "number"
-        && version === current && typeof cursor === "string") {
-      watch = { server, ticket, version, cursor, phase: "pending", implement: watch?.server === server && watch.ticket === ticket && watch.implement, reminded: false };
-    } else if (watch?.server === server && watch.ticket === ticket) {
-      if (version !== watch.version || current !== version) watch = undefined;
-      else if (status === "approved" && watch.implement) {
-        if (watch.phase !== "approved") watch = { ...watch, phase: "approved", reminded: false };
-      } else if (status !== "pending" || watch.phase !== "pending") watch = undefined;
-      else if (typeof cursor === "string") watch.cursor = cursor;
     }
   });
 
   pi.on("agent_before_settle", async (event, ctx) => {
-    if (event.outcome !== "completed") return;
-    if (revisionWatch) {
-      if (revisionWatch.reminded) return;
-      revisionWatch.reminded = true;
-      const { server, ticket, id, cursor } = revisionWatch;
-      return {
-        entries: [...event.entries, {
-          type: "custom_message" as const,
-          customType: "software-factory-code-review",
-          display: false,
-          content: `Software Factory code revision ${id} is still pending. Follow Review the code in the plan-review skill: address concrete, in-scope findings if authorized to implement, submit a corrected revision when verified, and otherwise keep waiting for the browser decision. Continue now with ${server}__wait_for_revision_review using ${JSON.stringify({ ticket_id: ticket, revision_id: id, check_cursor: cursor })} if not acting on a finding. Do not stop just because the automated checks finished, and do not push without approval.`,
-        }],
-        continue: true,
-      };
+    const active = implementation;
+    if (event.outcome !== "completed" || watch || !active || active.paused) return;
+    let action: Action;
+    try {
+      action = await report(pi, active, ctx.cwd, ctx.signal);
+    } catch (error) {
+      action = { action: "paused", reason: error instanceof Error ? error.message : "Could not reach Software Factory." };
     }
-    if (!watch || watch.reminded) return;
-    const { server, ticket, version, cursor, phase, implement } = watch;
-    if (phase === "approved") {
-      let action: Action;
-      try {
-        action = await report(pi, watch, ctx.cwd, ctx.signal);
-      } catch (error) {
-        action = { action: "paused", reason: error instanceof Error ? error.message : "Could not reach Software Factory." };
-      }
-      if (action.action !== "continue") watch.reminded = true;
-      const content = action.action === "paused"
-        ? `Software Factory paused implementation: ${action.reason}`
-        : action.action === "review_revision"
-        ? `Factory recorded code revision ${action.revision_id}. Follow the plan-review skill to resume its code review.`
-        : `Software Factory continuation ${action.attempt}: approved plan ${version} has no submitted code revision. Resume the remaining approved work in the same worktree, preserving existing changes. Verify the full scope, commit, and submit for review. Investigate test or build failures rather than stopping at a checkpoint. If a scope or permission decision truly blocks work, call ${server}__report_implementation with event blocked and the concrete reason.`;
-      return {
-        entries: [...event.entries, { type: "custom_message" as const, customType: "software-factory-implementation", display: action.action === "paused", content }],
-        continue: action.action !== "paused",
-      };
-    }
-    watch.reminded = true;
-    const lookup = JSON.stringify({ ticket_id: ticket });
-    const content = phase === "pending"
-      ? `This Software Factory plan is still pending browser review, even if its checks passed or failed. Continue now with ${server}__wait_for_review using ${JSON.stringify({ ticket_id: ticket, version, check_cursor: cursor, continue_after_approval: implement })}. Report check changes, handle actionable findings, and keep waiting for the browser decision. Do not repost the same review link or end the turn on an automated result.`
-      : `A browser decision arrived for plan version ${version}. Fetch ${server}__get_plan_status using ${lookup} and verify the exact version and decision. If it is approved and current, continue the authorized plan-review workflow. Otherwise handle the decision without editing code.`;
-    // Another final response alone never rearms the guard.
+    if (action.action !== "continue") active.paused = true;
+    const content = action.action === "paused"
+      ? `Software Factory paused implementation: ${action.reason}`
+      : action.action === "review_revision"
+        ? `Factory recorded code revision ${action.revision_id}. Follow the factory-submit skill to resume its code review.`
+        : `Software Factory continuation ${action.attempt}: approved plan ${active.version} has no submitted code revision. Resume the remaining approved work in the same worktree, preserving existing changes. Verify the full scope, commit, and submit for review. Investigate test or build failures rather than stopping at a checkpoint. If a scope or permission decision truly blocks work, call ${active.server}__report_implementation with event blocked and the concrete reason.`;
     return {
-      entries: [...event.entries, {
-        type: "custom_message" as const,
-        customType: "software-factory-plan-follow",
-        display: false,
-        content,
-      }],
-      continue: true,
+      entries: [...event.entries, { type: "custom_message" as const, customType: "software-factory-implementation", display: action.action === "paused", content }],
+      continue: action.action !== "paused",
     };
   });
 
-  pi.on("agent_settled", () => { watch = undefined; revisionWatch = undefined; });
+  pi.on("agent_settled", (event, ctx) => {
+    implementation = undefined;
+    if (event.aborted) stop(ctx);
+    else deliver(ctx);
+  });
+  pi.on("session_tree", (_event, ctx) => stop(ctx));
+  pi.on("session_shutdown", (_event, ctx) => stop(ctx));
 }

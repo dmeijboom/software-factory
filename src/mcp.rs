@@ -125,7 +125,7 @@ impl ServerHandler for Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Save an immutable plan version for a Kaneo ticket. A pending plan can be revised before a human decision by supplying its exact version as expected_version. After submitting, post the review URL and continue in the same turn with wait_for_review, using the returned version and check_cursor. A pending submission is not the end of the task."
+        description = "Save an immutable plan version for a Kaneo ticket. A pending plan can be revised before a human decision by supplying its exact version as expected_version. After submitting, post the review URL and watch the returned version and check_cursor with factory_watch_review in Pi, or wait_for_review in other clients."
     )]
     async fn submit_plan(
         &self,
@@ -207,7 +207,7 @@ impl Server {
             result = self.store.wait_for_review(input.ticket_id, input.version, input.check_cursor, Duration::from_secs(20)) => result.map_err(tool_error)?,
         };
         let next = (input.continue_after_approval && matches!(update, store::ReviewUpdate::Decided))
-            .then_some("Fetch the exact plan status. If it is approved and still current, follow the plan-review skill to start or resume implementation after verifying the worktree. Do not stop at an approval recap.");
+            .then_some("Fetch the exact plan status. If it is approved and still current, follow the factory-submit skill to start or resume implementation after verifying the worktree. Do not stop at an approval recap.");
         Ok(Json(ReviewWaitResult { update, next }))
     }
 
@@ -227,7 +227,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Record a committed Git snapshot of the current approved plan for local human review. Retains the snapshot locally and returns a review URL and check_cursor. Continue to wait_for_revision_review after submission. Does not push or open a PR."
+        description = "Record a committed Git snapshot of the current approved plan for local human review. Retains the snapshot locally and returns a review URL and check_cursor. After submission, watch with factory_watch_review in Pi, or wait_for_revision_review in other clients. Does not push or open a PR."
     )]
     async fn submit_revision(
         &self,
@@ -376,7 +376,82 @@ pub fn http_router_with_config(
             "/implementation",
             axum::routing::post(report_implementation_http),
         )
+        .route("/review-wait", axum::routing::post(wait_http))
         .with_state(lifecycle_store)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WatchWait {
+    Plan(ReviewWait),
+    Revision(RevisionWait),
+}
+
+async fn wait_http(
+    axum::extract::State(store): axum::extract::State<Store>,
+    headers: axum::http::HeaderMap,
+    axum::Json(input): axum::Json<WatchWait>,
+) -> Result<axum::Json<store::ReviewUpdate>, (axum::http::StatusCode, &'static str)> {
+    use axum::http::StatusCode;
+    use store::ReviewUpdate;
+    if !local_harness(&headers) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Only local harnesses can watch reviews.",
+        ));
+    }
+    let wait = Duration::from_secs(20);
+    let update = match input {
+        WatchWait::Plan(input) => {
+            store
+                .wait_for_review(input.ticket_id, input.version, input.check_cursor, wait)
+                .await
+        }
+        WatchWait::Revision(input) => {
+            let observed = input.check_cursor.clone();
+            revisions::wait(
+                &store,
+                input.ticket_id,
+                input.revision_id,
+                input.check_cursor,
+                wait,
+            )
+            .await
+            .map(|revision| {
+                if revision.decision != store::Decision::Pending {
+                    return ReviewUpdate::Decided;
+                }
+                let check_cursor = crate::checks::cursor(&revision.checks);
+                if observed.as_ref() == Some(&check_cursor) {
+                    ReviewUpdate::Pending
+                } else {
+                    ReviewUpdate::ChecksChanged {
+                        check_cursor,
+                        checks: revision.checks,
+                    }
+                }
+            })
+        }
+    };
+    match update {
+        Ok(update) => Ok(axum::Json(update)),
+        Err(Error::Conflict(message)) => Err((StatusCode::CONFLICT, message)),
+        Err(Error::NotFound) => Err((StatusCode::NOT_FOUND, "Review not found.")),
+        Err(error) => {
+            eprintln!("Could not watch review: {error}");
+            Err((StatusCode::INTERNAL_SERVER_ERROR, "Could not watch review."))
+        }
+    }
+}
+
+fn local_harness(headers: &axum::http::HeaderMap) -> bool {
+    use axum::http::{header, uri::Authority};
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .and_then(|host| host.parse::<Authority>().ok());
+    !headers.contains_key(header::ORIGIN)
+        && host.is_some_and(|host| matches!(host.host(), "127.0.0.1" | "localhost"))
 }
 
 async fn report_implementation_http(
@@ -384,14 +459,8 @@ async fn report_implementation_http(
     headers: axum::http::HeaderMap,
     axum::Json(report): axum::Json<implementation::Report>,
 ) -> Result<axum::Json<implementation::Action>, (axum::http::StatusCode, &'static str)> {
-    use axum::http::{StatusCode, header, uri::Authority};
-    let host = headers
-        .get(header::HOST)
-        .and_then(|host| host.to_str().ok())
-        .and_then(|host| host.parse::<Authority>().ok());
-    if headers.contains_key(header::ORIGIN)
-        || !host.is_some_and(|host| matches!(host.host(), "127.0.0.1" | "localhost"))
-    {
+    use axum::http::StatusCode;
+    if !local_harness(&headers) {
         return Err((
             StatusCode::FORBIDDEN,
             "Only local harnesses can report implementation progress.",

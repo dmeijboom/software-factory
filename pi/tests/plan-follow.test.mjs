@@ -1,123 +1,152 @@
 import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
 import test from "node:test";
 import register from "../extensions/plan-follow.ts";
 
 function fixture(report = async () => ({ action: "continue", attempt: 1 })) {
-  const handlers = {};
-  register({ on(event, handler) { handlers[event] = handler; }, registerCommand() {} }, report);
-  const input = { ticket_id: "ticket-1", version: 3, check_cursor: "queued" };
-  const tool = (name, structuredContent, options = {}) => handlers.tool_result({
-    toolName: `mcp__software_factory__${name}`, input, structuredContent, ...options,
-  });
-  const submit = () => tool("submit_plan", {
-    ...input, current_version: 3, decision: { status: "pending" },
-  }, { parentToolCallId: "codemode-call" });
-  const settle = (outcome = "completed") => handlers.agent_before_settle({ outcome, entries: [] }, { cwd: "/worktree" });
-  return { tool, submit, settle, handlers };
+  const handlers = {}, commands = {}, tools = {};
+  const requests = [], messages = [], notices = [], delays = [];
+  let idle = false, status;
+  const ctx = {
+    cwd: "/worktree", isIdle: () => idle,
+    ui: { setStatus(_key, value) { status = value; }, notify(message) { notices.push(message); } },
+  };
+  register({
+    on(event, handler) { handlers[event] = handler; },
+    registerCommand(name, command) { commands[name] = command; },
+    registerTool(tool) { tools[tool.name] = tool; },
+    sendMessage(message, options) { messages.push({ ...message, ...options }); },
+  }, report, (_url, { body, signal }) => new Promise((resolve, reject) => {
+    requests.push({ ...JSON.parse(body), signal, resolve, reject });
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  }), async (ms) => { delays.push(ms); });
+  return {
+    requests, messages, notices, delays,
+    status: () => status,
+    watch: (overrides = {}) => {
+      idle = false;
+      return tools.factory_watch_review.execute("call", {
+        kind: "revision", id: 7, ticket_id: "ticket-1", check_cursor: "queued",
+        continue_workflow: true, wake_on_findings: true, ...overrides,
+      }, undefined, undefined, ctx);
+    },
+    planStatus: (resume, overrides = {}) => handlers.tool_result({
+      toolName: "mcp__software_factory__get_plan_status",
+      input: { ticket_id: "ticket-1", resume_implementation: resume },
+      structuredContent: { ticket_id: "ticket-1", version: 3, current_version: 3,
+        decision: { status: "approved" }, ...overrides },
+    }),
+    beforeSettle: () => handlers.agent_before_settle({ outcome: "completed", entries: [] }, ctx),
+    settle: (aborted = false) => { idle = true; handlers.agent_settled({ aborted }, ctx); },
+    shutdown: () => handlers.session_shutdown({}, ctx),
+    stop: () => commands["factory-follow-stop"].handler("", ctx),
+  };
 }
 
-test("recovers after submission and after an automated pass while the plan is pending", async () => {
-  const { tool, submit, settle } = fixture();
-  submit();
-  const afterSubmit = await settle();
-  assert.equal(afterSubmit.continue, true);
-  assert.match(afterSubmit.entries[0].content, /"check_cursor":"queued"/);
-  assert.equal(await settle(), undefined, "no infinite loop if the reminder is ignored");
-  tool("wait_for_review", { status: "checks_changed", check_cursor: "passed" });
-  const afterPass = await settle();
-  assert.equal(afterPass.continue, true);
-  assert.match(afterPass.entries[0].content, /"check_cursor":"passed"/);
-  tool("wait_for_review", { status: "decided" });
-  assert.equal(await settle(), undefined);
+const update = (status, rest = {}) => Response.json({ status, ...rest });
+const checks = (...statuses) => update("checks_changed", {
+  check_cursor: statuses.join(","), checks: statuses.map((status) => ({ kind: "agent", status })),
 });
 
-test("a status lookup alone never starts a wait", async () => {
-  const { tool, settle } = fixture();
-  tool("get_plan_status", { ticket_id: "ticket-1", version: 3, current_version: 3, decision: { status: "pending" } });
-  assert.equal(await settle(), undefined);
+test("review waits outlive the model turn and wake only for meaningful updates", async () => {
+  const f = fixture();
+  assert.equal((await f.watch()).terminate, true);
+  assert.equal(f.requests[0].revision_id, 7);
+  assert.match(f.status(), /Revision 7 · Awaiting browser review/);
+  f.settle();
+  f.requests[0].resolve(update("pending"));
+  await setImmediate();
+  assert.equal(f.requests[1].check_cursor, "queued");
+  f.requests[1].resolve(checks("failed", "running"));
+  await setImmediate();
+  assert.match(f.status(), /Agent checks running/);
+  assert.equal(f.messages.length, 0);
+  f.requests[2].resolve(checks("failed", "passed"));
+  await setImmediate();
+  assert.equal(f.requests[3].check_cursor, "failed,passed");
+  assert.match(f.messages[0].content, /finished with findings/);
+  assert.equal(f.messages[0].triggerTurn, true);
+  f.requests[3].resolve(update("decided"));
+  await setImmediate();
+  assert.match(f.messages[1].content, /browser decision/);
+  assert.equal(f.status(), undefined);
+  assert.equal(f.requests.length, 4);
 });
 
-test("stops on tool errors, supersession, and interruption", async () => {
-  const { tool, submit, settle, handlers } = fixture();
-  submit();
-  tool("wait_for_review", undefined, { isError: true });
-  assert.equal(await settle(), undefined);
-  submit();
-  tool("get_plan_status", { ticket_id: "ticket-1", version: 4, current_version: 4, decision: { status: "pending" } });
-  assert.equal(await settle(), undefined);
-  submit();
-  assert.equal(await settle("aborted"), undefined);
-  handlers.agent_settled();
-  assert.equal(await settle(), undefined);
+for (const options of [{ wake_on_findings: false }, { continue_workflow: false }]) {
+  test(`waits for the browser when ${Object.keys(options)[0]} is disabled`, async () => {
+    const f = fixture();
+    await f.watch({ kind: "plan", id: 3, ...options });
+    assert.equal(f.requests[0].version, 3);
+    f.requests[0].resolve(checks("failed"));
+    await setImmediate();
+    assert.equal(f.messages.length, 0);
+    f.requests[1].resolve(update("decided"));
+    await setImmediate();
+    assert.equal(f.messages.length, 0, "decision waits for the active turn to settle");
+    f.settle();
+    assert.match(f.messages[0].content, options.continue_workflow === false ? /status-only/ : /authorized/);
+  });
+}
+
+test("retries transient errors, but stops on supersession", async () => {
+  const f = fixture();
+  await f.watch();
+  f.settle();
+  f.requests[0].reject(new Error("offline"));
+  await setImmediate();
+  assert.match(f.status(), /Reconnecting/);
+  assert.deepEqual(f.delays, [1000]);
+  f.requests[1].resolve(new Response("Superseded review", { status: 409 }));
+  await setImmediate();
+  assert.equal(f.status(), undefined);
+  assert.equal(f.requests.length, 2);
+  assert.match(f.notices[0], /Superseded review/);
 });
 
-
-test("an authorized wait continues through decision verification into implementation", async () => {
-  const { tool, settle } = fixture();
-  const input = { ticket_id: "ticket-1", version: 3, check_cursor: "passed", continue_after_approval: true };
-  tool("wait_for_review", { status: "decided" }, { input });
-  assert.match((await settle()).entries[0].content, /get_plan_status/);
-  assert.equal(await settle(), undefined);
-  tool("get_plan_status", { ticket_id: "ticket-1", version: 3, current_version: 3, decision: { status: "approved" } });
-  assert.match((await settle()).entries[0].content, /preserving existing changes/);
+test("replacement, stop, shutdown and interruption cancel the watch", async () => {
+  const f = fixture();
+  await f.watch();
+  await f.watch({ id: 8 });
+  assert.equal(f.requests[0].signal.aborted, true);
+  f.stop();
+  assert.equal(f.requests[1].signal.aborted, true);
+  await f.watch();
+  f.shutdown();
+  assert.equal(f.requests[2].signal.aborted, true);
+  await f.watch();
+  f.settle(true);
+  assert.equal(f.requests[3].signal.aborted, true);
+  assert.equal(f.status(), undefined);
+  assert.equal(f.messages.length, 0);
 });
 
-test("an approval without implementation intent never starts implementation", async () => {
-  const { tool, submit, settle } = fixture();
-  submit();
-  tool("wait_for_review", { status: "decided" });
-  tool("get_plan_status", { ticket_id: "ticket-1", version: 3, current_version: 3, decision: { status: "approved" } });
-  assert.equal(await settle(), undefined);
-});
-
-test("does not start implementation on a decision for a superseded or unapproved plan", async () => {
-  const { tool, settle } = fixture();
-  const input = { ticket_id: "ticket-1", version: 3, check_cursor: "passed", continue_after_approval: true };
-  for (const [current_version, status] of [[4, "approved"], [3, "changes_requested"], [3, "cancelled"]]) {
-    tool("wait_for_review", { status: "decided" }, { input });
-    tool("get_plan_status", { ticket_id: "ticket-1", version: 3, current_version, decision: { status } });
-    assert.equal(await settle(), undefined);
-  }
-});
-
-test("Factory controls whether an approved implementation continues or pauses", async () => {
+test("only authorized, current approvals trigger implementation continuation", async () => {
   const actions = [
     { action: "continue", attempt: 1 },
-    { action: "continue", attempt: 2 },
     { action: "paused", reason: "No progress" },
   ];
-  const { tool, settle } = fixture(async (_pi, watch, cwd) => {
-    assert.equal(watch.version, 3);
+  const f = fixture(async (_pi, implementation, cwd) => {
+    assert.equal(implementation.version, 3);
     assert.equal(cwd, "/worktree");
     return actions.shift();
   });
-  const approved = { ticket_id: "ticket-1", version: 3, current_version: 3, check_cursor: "passed", decision: { status: "approved" } };
-  tool("get_plan_status", approved);
-  assert.equal(await settle(), undefined);
-  tool("get_plan_status", approved, { input: { ticket_id: "ticket-1", resume_implementation: true } });
-  assert.match((await settle()).entries[0].content, /continuation 1/);
-  assert.match((await settle()).entries[0].content, /continuation 2/);
-  const pause = await settle();
+  f.planStatus(false);
+  assert.equal(await f.beforeSettle(), undefined);
+  f.planStatus(true, { current_version: 4 });
+  assert.equal(await f.beforeSettle(), undefined);
+  f.planStatus(true);
+  assert.match((await f.beforeSettle()).entries[0].content, /continuation 1/);
+  const pause = await f.beforeSettle();
   assert.equal(pause.continue, false);
-  assert.equal(pause.entries[0].display, true);
   assert.match(pause.entries[0].content, /No progress/);
-  assert.equal(await settle(), undefined);
+  assert.equal(await f.beforeSettle(), undefined);
 });
 
-test("code-review continuation survives failed and unchanged checks until a browser decision", async () => {
-  const { tool, settle } = fixture();
-  const input = { ticket_id: "ticket-1", revision_id: 7, check_cursor: "queued" };
-  const status = { revision_id: 7, current_revision_id: 7, plan_version_id: 3,
-    plan_current_and_approved: true, decision: { status: "pending" }, check_cursor: "queued" };
-  tool("submit_revision", status, { input });
-  assert.match((await settle()).entries[0].content, /wait_for_revision_review/);
-  assert.equal(await settle(), undefined);
-  tool("wait_for_revision_review", { ...status, check_cursor: "failed" }, { input });
-  const failed = await settle();
-  assert.equal(failed.continue, true);
-  assert.match(failed.entries[0].content, /"check_cursor":"failed"/);
-  tool("wait_for_revision_review", { ...status, check_cursor: "failed" }, { input });
-  assert.equal((await settle()).continue, true);
-  tool("wait_for_revision_review", { ...status, decision: { status: "approved" } }, { input });
-  assert.equal(await settle(), undefined);
+test("an active review watch suppresses implementation continuation", async () => {
+  const f = fixture();
+  f.planStatus(true);
+  await f.watch();
+  assert.equal(await f.beforeSettle(), undefined);
+  f.shutdown();
 });

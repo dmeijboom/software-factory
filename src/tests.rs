@@ -648,6 +648,13 @@ async fn review_wait_observes_browser_decisions_and_rejects_stale_versions() -> 
         .await?;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert!(matches!(wait.await?, store::ReviewUpdate::Decided));
+    let request = serde_json::json!({"kind":"plan", "ticket_id":"ticket-1", "version":first.version, "check_cursor":""});
+    let (status, body) = review_watch(&db, request.clone()).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&body)?["status"],
+        "decided"
+    );
 
     let second = web_db
         .run(move |conn| {
@@ -664,6 +671,7 @@ async fn review_wait_observes_browser_decisions_and_rejects_stale_versions() -> 
         poll(second, short).await?,
         store::ReviewUpdate::Decided
     ));
+    assert_eq!(review_watch(&db, request).await?.0, StatusCode::CONFLICT);
     web_db
         .run(move |conn| store::cancel(conn, second, "Reviewer", "No longer needed"))
         .await?;
@@ -731,6 +739,25 @@ async fn plan_wait_wakes_on_check_update_and_can_resume_by_worktree() -> anyhow:
     Ok(())
 }
 
+async fn review_watch(
+    db: &Store,
+    input: serde_json::Value,
+) -> anyhow::Result<(StatusCode, Vec<u8>)> {
+    let app = crate::mcp::http_router(db.clone(), "http://127.0.0.1:8401".into());
+    let response = app
+        .oneshot(
+            Request::post("/review-wait")
+                .header("host", "127.0.0.1:8402")
+                .header("content-type", "application/json")
+                .body(Body::from(input.to_string()))?,
+        )
+        .await?;
+    Ok((
+        response.status(),
+        to_bytes(response.into_body(), usize::MAX).await?.to_vec(),
+    ))
+}
+
 #[tokio::test]
 async fn http_mcp_rejects_foreign_hosts_and_browser_origins() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -740,15 +767,22 @@ async fn http_mcp_rejects_foreign_hosts_and_browser_origins() -> anyhow::Result<
         ("external.test:8402", None),
         ("127.0.0.1:8402", Some("http://external.test")),
     ] {
-        let mut request = Request::builder()
-            .method("POST")
-            .uri("/mcp")
-            .header("host", host);
-        if let Some(origin) = origin {
-            request = request.header("origin", origin);
+        for (path, body) in [
+            ("/mcp", ""),
+            (
+                "/review-wait",
+                r#"{"kind":"plan","ticket_id":"ticket-1","version":1,"check_cursor":""}"#,
+            ),
+        ] {
+            let mut request = Request::post(path)
+                .header("host", host)
+                .header("content-type", "application/json");
+            if let Some(origin) = origin {
+                request = request.header("origin", origin);
+            }
+            let response = app.clone().oneshot(request.body(Body::from(body))?).await?;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
         }
-        let response = app.clone().oneshot(request.body(Body::empty())?).await?;
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
     Ok(())
 }
@@ -1425,6 +1459,13 @@ repositories = ["github:example/review-repo"]
     assert_eq!(runs[1].findings[0].title, "ADR conflict");
     assert_eq!(runs[2].status, Status::Failed, "{:?}", runs[2].error);
     assert_eq!(runs[2].findings[0].title, "Plan mismatch");
+    let (status, body) = review_watch(&db, serde_json::json!({
+        "kind":"revision", "ticket_id":"ticket-1", "revision_id":first, "check_cursor":initial_cursor,
+    })).await?;
+    assert_eq!(status, StatusCode::OK);
+    let update: serde_json::Value = serde_json::from_slice(&body)?;
+    assert_eq!(update["status"], "checks_changed");
+    assert_eq!(update["check_cursor"], checks::cursor(&runs));
     for (id, finding) in [(draft, "Draft finding"), (plan, "Plan finding")] {
         let runs = db
             .run(move |conn| Ok(checks::list(conn, store::RunOwner::Plan(id))?))
