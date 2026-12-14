@@ -398,7 +398,7 @@ fn render_review(
         html! {
             (review_header(title, (key, version.kaneo.url.as_deref()), &repo, None, format!("Plan v{}", version.number), (status, variant), html! {
                 @if let Some(revision) = revisions.iter().find(|r| r.plan_version_id == Some(version.version)) {
-                    a.plan-code-link href=(format!("/revisions/{}", revision.id)) { "Review code r" (revision.number) " →" }
+                    a.btn.review-code-action data-variant="outline" data-size="sm" href=(format!("/revisions/{}", revision.id)) { "Review code" span aria-hidden="true" { "→" } }
                 }
             }))
             @if !current {
@@ -588,7 +588,7 @@ fn decision_card(
                         }
                     }
                     details.cancel-panel {
-                        summary { "Cancel plan" }
+                        summary.btn role="button" data-variant="outline" data-size="sm" { "Cancel plan" }
                         div.cancel-confirmation {
                             p.review-meta { "Cancellation is final. It revokes approval but won’t undo work already started." }
                             div.field {

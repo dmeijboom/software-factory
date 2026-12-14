@@ -599,7 +599,7 @@ fn render(
                                     div.review-buttons {
                                         button.btn type="submit" disabled[!has_reviewer] { "Request changes" }
                                         button.btn type="submit" formaction=(format!("{path}/approve")) data-variant="outline" disabled[!can_approve || !has_reviewer] {
-                                            "Approve revision " (entry.number)
+                                            "Approve revision"
                                         }
                                     }
                                 }

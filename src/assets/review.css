@@ -56,7 +56,8 @@ main.shell {
   font-size: .875rem;
 }
 .review-crumbs { color: var(--muted-foreground); overflow-wrap: anywhere; }
-.review-crumbs a { text-decoration: underline; text-underline-offset: .18em; }
+.review-crumbs a, .repository-link { text-decoration: none; }
+.review-crumbs a:hover, .repository-link:hover { color: var(--primary); background: var(--muted); }
 .review-crumbs [aria-current] { color: var(--foreground); font-weight: 500; }
 
 .review-details {
@@ -110,9 +111,13 @@ main.shell {
 }
 
 @media (min-width: 52rem) {
-  .review-grid:has(.review-aside) {
+  .review-header:has(.review-code-action), .review-grid:has(.review-aside) {
+    display: grid;
+    column-gap: 1.25rem;
     grid-template-columns: minmax(0, 1fr) minmax(17rem, 20rem);
   }
+  .review-header:has(.review-code-action) > :not(.review-context) { grid-column: 1 / -1; }
+  .review-header:has(.review-code-action) > .review-context { grid-column: 1; }
 }
 
 .plan-text {
@@ -241,6 +246,8 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   .directory-stage h3 { display: none; }
 }
 
+.review-code-action { margin-inline-start: auto; }
+
 .review-context {
   display: flex;
   flex-wrap: wrap;
@@ -248,18 +255,11 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   gap: .25rem .75rem;
 }
 
-.review-context > :not(:first-child, .commit-id) {
-  border-inline-start: 1px solid var(--border);
-  padding-inline-start: .75rem;
-}
-
 .repository-link {
   display: inline-flex;
   align-items: center;
   gap: .35rem;
   color: var(--foreground);
-  text-decoration: underline;
-  text-underline-offset: .15em;
 }
 
 .repository-icon { flex: none; }
@@ -379,6 +379,8 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 }
 
 .cancel-panel > summary {
+  display: inline-flex;
+  width: 100%;
   cursor: pointer;
   color: var(--destructive);
   font-size: .875rem;
@@ -629,8 +631,9 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
   line-height: 1;
 }
 .revision-details .run-facts dt { margin-bottom: .375rem; }
-.revision-details .run-context { align-items: baseline; }
-.revision-details .run-context > div { align-items: baseline; }
+.revision-details .run-context { display: grid; gap: .625rem; padding-top: .75rem; }
+.revision-details .run-context > div { display: grid; grid-template-columns: 5rem minmax(0, 1fr); align-items: baseline; gap: .5rem; }
+.revision-details .run-context dd { font-size: .8125rem; overflow-wrap: anywhere; }
 
 .revision-index { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding-inline: .875rem; }
 .commit-history li { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .25rem .75rem; padding-block: .5rem; }
@@ -647,5 +650,4 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .diff-semantic ins { background: light-dark(#c2edcc, #28583b); text-decoration: none; }
 .diff-semantic del + ins { margin-inline-start: .2em; }
 
-.plan-code-link { font-size: .875rem; text-decoration: underline; text-underline-offset: .15em; }
 .review-content > :is(.check-card, .evidence-comment) + .plan-document { margin-top: 1rem; }

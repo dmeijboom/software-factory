@@ -1029,7 +1029,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         (
             "/revisions/1".into(),
             "This revision is read-only",
-            "Approve revision 1",
+            "Approve revision",
         ),
         ("/".into(), "Review code: revision 2", "Revision history"),
         ("/revisions/2".into(), "Check results", "Revision history"),
@@ -1117,7 +1117,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(body.contains("class=\"directory-status\" data-state=\"pending\""));
         }
         if path.starts_with("/reviews/") {
-            assert!(body.contains("Review code r2"));
+            assert!(body.contains(">Review code<span aria-hidden=\"true\">→</span></a>"));
         }
         if path == "/" || path.starts_with("/reviews/") {
             assert!(body.contains("href=\"/revisions/2\""));
@@ -1183,7 +1183,10 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         let body = to_bytes(response.into_body(), 262_144).await?;
         let body = std::str::from_utf8(&body)?;
         assert!(!body.contains("code-review-callout"), "{path}");
-        assert_eq!(body.contains("Review code r2"), id == plan.version);
+        assert_eq!(
+            body.contains(">Review code<span aria-hidden=\"true\">→</span></a>"),
+            id == plan.version
+        );
     }
     for path in ["/revisions/1", "/revisions/2?tab=changes"] {
         let response = app.clone().oneshot(request(path, None, origin)?).await?;
