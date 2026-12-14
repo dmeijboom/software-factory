@@ -171,6 +171,24 @@ fn previous_plan_review(conn: &Connection, check_id: i64) -> rusqlite::Result<Op
     ).optional()
 }
 
+fn previous_revision_review(
+    conn: &Connection,
+    check_id: i64,
+) -> rusqlite::Result<Option<(i64, String, Vec<Finding>)>> {
+    conn.query_row(
+        "SELECT prior.id, prior.head_sha, review.findings_json
+         FROM checks current_check
+         JOIN revisions current ON current.id = current_check.revision_id
+         JOIN revisions prior ON prior.change_id = current.change_id
+                             AND prior.number = current.number - 1
+         JOIN checks review ON review.revision_id = prior.id
+                           AND review.kind = 'agent' AND review.name = current_check.name
+         WHERE current_check.id = ?1 AND review.status = 'failed' AND review.findings_json IS NOT NULL",
+        [check_id],
+        |row| Ok((row.get(0)?, row.get(1)?, decode(row, 2)?)),
+    ).optional()
+}
+
 fn previous_human_feedback(conn: &Connection, owner: &RunOwner) -> rusqlite::Result<Option<Value>> {
     let (id, sql, kind) = match owner {
         RunOwner::Plan(id) => (id,
@@ -211,6 +229,7 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                 }
                 RunOwner::Revision(id) => {
                     let revision = revisions::get(conn, id)?;
+                    let previous = previous_revision_review(conn, job.id)?;
                     (|| {
                         let adrs = snapshot_adrs(&job, &revision.plan.workspace.root, Some(&revision.target_sha))?;
                         let (paths, truncated) = git::changed_paths(
@@ -219,9 +238,19 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                             &revision.head_sha,
                             &job.profile.path_globs,
                         )?;
-                        let input = json!({"plan_version": revision.plan.version, "plan": revision.plan.plan,
+                        let mut input = json!({"plan_version": revision.plan.version, "plan": revision.plan.plan,
                             "base": revision.base_sha, "head": revision.head_sha, "target": revision.target_sha,
                             "changed_paths": paths, "changed_paths_truncated": truncated, "target_adrs": adrs, "verification": revision.verification()});
+                        if let Some((id, head, findings)) = previous {
+                            let mut review = json!({"revision_id": id, "head": head, "findings": findings});
+                            if let Ok((paths, truncated)) = git::changed_paths(
+                                &revision.plan.workspace.root, &head, &revision.head_sha, &[],
+                            ) {
+                                review["changed_paths"] = json!(paths);
+                                review["changed_paths_truncated"] = json!(truncated);
+                            }
+                            input["previous_review"] = review;
+                        }
                         Ok((input, Some(revision.head_sha)))
                     })()
                 }
@@ -273,10 +302,10 @@ async fn pi(
     if let Some(commit) = commit {
         git::checkout_review_tree(Path::new(git_dir), commit, &workdir, scratch.path()).await?;
     }
-    let follow_up = if input.get("previous_review").is_some() {
-        "\n\nFor this plan revision, first verify each previous finding against the current plan. Do not repeat, rename, or broaden a finding that the plan addressed. Report it only if the underlying gap remains, and say precisely what is still missing. Report a new finding only if it is a distinct, material blocker supported by the current plan. Do not move the goalposts by adding optional requirements."
-    } else if commit.is_some() {
+    let follow_up = if commit.is_some() {
         concat!("\n\n", include_str!("prompts/code-review-output.md"))
+    } else if input.get("previous_review").is_some() {
+        "\n\nFor this plan revision, first verify each previous finding against the current plan. Do not repeat, rename, or broaden a finding that the plan addressed. Report it only if the underlying gap remains, and say precisely what is still missing. Report a new finding only if it is a distinct, material blocker supported by the current plan. Do not move the goalposts by adding optional requirements."
     } else {
         ""
     };

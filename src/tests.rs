@@ -1274,9 +1274,16 @@ IFS= read -r prompt || exit 1
 case "$prompt" in *'\"diff\"'*|*'diff --git'*) exit 1 ;; esac
 if [ -e package-lock.json ]; then
   case "$prompt" in *'\"previous_human_feedback\"'*'Add a case'*'\"revision_id\":'*) ;; *) exit 1 ;; esac
+  case "$*" in
+    *'Review the ADRs.'*)
+      case "$prompt" in *'\"previous_review\"'*'\"changed_paths\"'*'feature.txt'*'ADR conflict'*'\"head\"'*'\"revision_id\"'*) ;; *) exit 1 ;; esac
+      case "$*" in *'recheck every previous finding'*) ;; *) exit 1 ;; esac ;;
+    *'Helm Chart Best Practices'*)
+      case "$prompt" in *'\"previous_review\"'*) exit 1 ;; esac ;;
+  esac
   case "$*" in *'reviewer'*) ;; *) exit 1 ;; esac
 elif [ -e feature.txt ]; then
-  case "$prompt" in *'\"previous_human_feedback\"'*) exit 1 ;; esac
+  case "$prompt" in *'\"previous_human_feedback\"'*|*'\"previous_review\"'*) exit 1 ;; esac
 fi
 if [ -e feature.txt ]; then
   case "$prompt" in *'\"submitted_checks\"'*) exit 1 ;; esac
@@ -1306,7 +1313,7 @@ case "$*" in
       *) title='React finding' ;;
     esac ;;
   *'Helm Chart Best Practices'*)
-    case "$*" in *'storage.className'*) ;; *) exit 1 ;; esac
+    case "$*" in *'storage.className'*'Rendered manifests and inputs'*'Lifecycle and operator instructions'*) ;; *) exit 1 ;; esac
     case "$prompt" in *'deploy/example/values-prod.yaml'*) ;; *) exit 1 ;; esac
     case "$prompt" in *'Chart.yaml'*|*'feature.txt'*|*'z_language'*) exit 1 ;; esac
     [ -f deploy/example/Chart.yaml ] && [ -f deploy/example/values-prod.yaml ] || exit 1
