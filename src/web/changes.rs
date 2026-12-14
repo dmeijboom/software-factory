@@ -27,26 +27,48 @@ enum MetaTab {
     Snapshot,
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Comparison {
+    #[default]
+    Previous,
+    All,
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct ReviewQuery {
     tab: Tab,
     meta: MetaTab,
+    comparison: Comparison,
 }
 
 impl ReviewQuery {
-    fn link(path: &str, tab: &Tab, meta: &MetaTab) -> String {
-        match (tab, meta) {
-            (Tab::Checks, MetaTab::Run) => path.to_owned(),
-            (Tab::Changes, MetaTab::Run) => format!("{path}?tab=changes"),
-            (Tab::Checks, MetaTab::Snapshot) => format!("{path}?meta=snapshot"),
-            (Tab::Changes, MetaTab::Snapshot) => format!("{path}?tab=changes&meta=snapshot"),
-            (Tab::Verification, MetaTab::Run) => format!("{path}?tab=verification"),
-            (Tab::Verification, MetaTab::Snapshot) => {
-                format!("{path}?tab=verification&meta=snapshot")
-            }
+    fn link(path: &str, tab: &Tab, meta: &MetaTab, comparison: Comparison) -> String {
+        let mut params = Vec::new();
+        match tab {
+            Tab::Checks => {}
+            Tab::Changes => params.push("tab=changes"),
+            Tab::Verification => params.push("tab=verification"),
+        }
+        if *meta == MetaTab::Snapshot {
+            params.push("meta=snapshot");
+        }
+        if *tab == Tab::Changes && comparison == Comparison::All {
+            params.push("comparison=all");
+        }
+        if params.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{}", params.join("&"))
         }
     }
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct PatchQuery {
+    comparison: Option<Comparison>,
 }
 
 pub(super) async fn review(
@@ -60,7 +82,8 @@ pub(super) async fn review(
         query.tab == Tab::Checks,
         query.meta == MetaTab::Snapshot,
     );
-    let (revision, diff, can_approve) = db
+    let comparison = query.comparison;
+    let (revision, diff, snapshot_diff, can_approve) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let revision = revisions::get(&tx, id)?;
@@ -73,27 +96,42 @@ pub(super) async fn review(
                         .checks
                         .iter()
                         .any(|check| check.findings.iter().any(|finding| finding.path.is_some())));
-            let diff = needs_preview.then(|| revision.preview());
-            Ok((revision, diff, can_approve))
+            let previous = (show_changes && comparison == Comparison::Previous)
+                .then(|| revision.previous(id))
+                .flatten();
+            let base = previous.map_or(revision.base_sha.as_str(), |entry| &entry.head_sha);
+            let diff = needs_preview.then(|| revision.preview(base));
+            let snapshot_diff =
+                (show_snapshot && previous.is_some()).then(|| revision.preview(&revision.base_sha));
+            Ok((revision, diff, snapshot_diff, can_approve))
         })
         .await?;
-    render(id, &revision, diff, can_approve, reviewer.is_some(), query)
+    render(
+        id,
+        &revision,
+        diff,
+        snapshot_diff,
+        can_approve,
+        reviewer.is_some(),
+        query,
+    )
 }
 
 pub(super) async fn download_patch(
     State(db): State<Store>,
     Path(id): Path<i64>,
+    Query(query): Query<PatchQuery>,
 ) -> Result<axum::response::Response, WebError> {
     use axum::{body::Body, http::header, response::IntoResponse};
     let file = db
         .run(move |conn| {
             let revision = revisions::get(conn, id)?;
-            crate::git::review_patch(
-                &revision.plan.workspace.root,
-                &revision.base_sha,
-                &revision.head_sha,
-            )
-            .map_err(Error::Conflict)
+            let previous = (query.comparison == Some(Comparison::Previous))
+                .then(|| revision.previous(id))
+                .flatten();
+            let base = previous.map_or(revision.base_sha.as_str(), |entry| &entry.head_sha);
+            crate::git::review_patch(&revision.plan.workspace.root, base, &revision.head_sha)
+                .map_err(Error::Conflict)
         })
         .await?;
     let bytes = tokio_util::io::ReaderStream::new(tokio::fs::File::from_std(file));
@@ -354,6 +392,7 @@ fn render(
     id: i64,
     revision: &Revision,
     diff: Option<Result<crate::git::ReviewPreview, &str>>,
+    snapshot_diff: Option<Result<crate::git::ReviewPreview, &str>>,
     can_approve: bool,
     has_reviewer: bool,
     query: ReviewQuery,
@@ -379,6 +418,22 @@ fn render(
         .and_then(|diff| diff.as_ref().ok())
         .filter(|preview| !preview.files.is_empty())
         .map(super::diff::Patch::from_preview);
+    let snapshot_patch = match &snapshot_diff {
+        Some(diff) => diff
+            .as_ref()
+            .ok()
+            .filter(|preview| !preview.files.is_empty())
+            .map(super::diff::Patch::from_preview),
+        None => None,
+    };
+    let previous = revision.previous(id);
+    let incremental = previous.is_some() && query.comparison == Comparison::Previous;
+    let download = if incremental {
+        format!("{path}/patch?comparison=previous")
+    } else {
+        format!("{path}/patch")
+    };
+    let link = |tab, meta| ReviewQuery::link(&path, tab, meta, query.comparison);
     Ok(review_layout(
         title,
         html! {
@@ -395,11 +450,11 @@ fn render(
             }
             section.run-trace aria-label="Revision information" {
                 nav.review-tabs.meta-tabs aria-label="Revision metadata" {
-                    a href=(ReviewQuery::link(&path, &query.tab, &MetaTab::Run)) aria-current=[(query.meta == MetaTab::Run).then_some("page")] { "Run" }
-                    a href=(ReviewQuery::link(&path, &query.tab, &MetaTab::Snapshot)) aria-current=[(query.meta == MetaTab::Snapshot).then_some("page")] { "Snapshot" }
+                    a href=(link(&query.tab, &MetaTab::Run)) aria-current=[(query.meta == MetaTab::Run).then_some("page")] { "Run" }
+                    a href=(link(&query.tab, &MetaTab::Snapshot)) aria-current=[(query.meta == MetaTab::Snapshot).then_some("page")] { "Snapshot" }
                 }
                 @if query.meta == MetaTab::Snapshot {
-                    (snapshot_bar(revision, patch.as_ref()))
+                    (snapshot_bar(revision, if snapshot_diff.is_some() { snapshot_patch.as_ref() } else { patch.as_ref() }))
                 } @else if revision.run.agent.is_some() {
                     (run_facts(RunTrace {
                         requester: revision.run.requester.as_ref(), agent: revision.run.agent.as_ref(),
@@ -434,26 +489,34 @@ fn render(
             div.review-grid {
                 div.review-content {
                     nav.review-tabs aria-label="Revision content" {
-                        (review_tab("Checks", &ReviewQuery::link(&path, &Tab::Checks, &query.meta), query.tab == Tab::Checks, Some(revision.checks.len())))
-                        (review_tab("Verification", &ReviewQuery::link(&path, &Tab::Verification, &query.meta), query.tab == Tab::Verification, None))
-                        (review_tab("Changes", &ReviewQuery::link(&path, &Tab::Changes, &query.meta), query.tab == Tab::Changes, None))
+                        (review_tab("Checks", &link(&Tab::Checks, &query.meta), query.tab == Tab::Checks, Some(revision.checks.len())))
+                        (review_tab("Verification", &link(&Tab::Verification, &query.meta), query.tab == Tab::Verification, None))
+                        (review_tab("Changes", &link(&Tab::Changes, &query.meta), query.tab == Tab::Changes, None))
                     }
                     @if query.tab == Tab::Changes {
-                        @if can_approve {
-                            a.btn.patch-download data-variant="outline" data-size="sm" href=(format!("{path}/patch")) { "Download patch" }
+                        @if let Some(previous) = previous {
+                            nav.review-tabs aria-label="Compare changes" {
+                                a href=(ReviewQuery::link(&path, &Tab::Changes, &query.meta, Comparison::Previous)) aria-current=[incremental.then_some("page")] { "Since revision " (previous.number) }
+                                a href=(ReviewQuery::link(&path, &Tab::Changes, &query.meta, Comparison::All)) aria-current=[(!incremental).then_some("page")] { "All changes against target branch" }
+                            }
+                        }
+                        @if patch.is_some() {
+                            a.btn.patch-download data-variant="outline" data-size="sm" href=(download) { "Download patch" }
                         }
                         @if let Some(patch) = &patch {
-                            div.diff-body { (patch.render(&format!("{path}/patch"))) }
+                            div.diff-body { (patch.render(&download)) }
                         } @else if let Some(Err(message)) = diff {
                             p.review-meta role="status" { (message) }
+                        } @else if incremental {
+                            p.review-meta { "No changes since the previous revision." }
                         } @else {
                             p.review-meta { "No changes between the recorded base and head." }
                         }
                     } @else if query.tab == Tab::Verification {
                         (verification(revision))
                     } @else {
-                        @let changes = ReviewQuery::link(&path, &Tab::Changes, &query.meta);
-                        (check_results(&revision.checks, &ReviewQuery::link(&path, &Tab::Checks, &query.meta), patch.as_ref().map(|patch| (changes.as_str(), patch))))
+                        @let changes = ReviewQuery::link(&path, &Tab::Changes, &query.meta, if previous.is_some() { Comparison::All } else { Comparison::Previous });
+                        (check_results(&revision.checks, &link(&Tab::Checks, &query.meta), patch.as_ref().map(|patch| (changes.as_str(), patch))))
                     }
                 }
                 div.review-aside.review-sidebar {

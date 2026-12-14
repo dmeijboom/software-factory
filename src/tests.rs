@@ -1786,7 +1786,24 @@ repositories = ["github:example/review-repo"]
         "href=\"/revisions/{first}?tab=verification#verification\""
     )));
     assert!(!body.contains("Submitted checks"));
+    let first_changes = review_page(format!("/revisions/{first}?tab=changes")).await?;
+    assert!(first_changes.contains("+proposed constraint"));
+    assert!(!first_changes.contains("Compare changes"));
+
+    let all_changes =
+        review_page(format!("/revisions/{second}?tab=changes&comparison=all")).await?;
+    assert!(all_changes.contains("+proposed constraint"));
+    assert!(all_changes.contains("aria-current=\"page\">All changes against target branch"));
+    assert!(!all_changes.contains("-first"));
+    let checks = review_page(format!("/revisions/{second}")).await?;
+    assert!(checks.contains("?tab=changes&amp;comparison=all#file-3"));
+
     let large_revision = review_page(format!("/revisions/{second}?tab=changes")).await?;
+    assert!(large_revision.contains("aria-current=\"page\">Since revision 1"));
+    assert!(large_revision.contains("-first"));
+    assert!(large_revision.contains("+second"));
+    assert!(!large_revision.contains("+proposed constraint"));
+    assert!(large_revision.contains("/patch?comparison=previous"));
     assert!(large_revision.contains("too large for the inline preview"));
     assert!(large_revision.contains("package-lock.json"));
     assert!(!large_revision.contains("+large lockfile line"));
@@ -1801,22 +1818,27 @@ repositories = ["github:example/review-repo"]
         (Some(verification), Some(changes)) if verification < changes)
     );
     assert!(large_revision.contains("Download patch"));
-    let download = web::router(db.clone(), vec!["127.0.0.1:8401".into()], None)
-        .oneshot(
-            Request::builder()
-                .uri(format!("/revisions/{second}/patch"))
-                .header("host", "127.0.0.1:8401")
-                .body(Body::empty())?,
-        )
-        .await?;
-    assert_eq!(download.status(), StatusCode::OK);
-    assert_eq!(
-        download.headers()["content-disposition"],
-        "attachment; filename=revision-2.patch"
-    );
-    let patch = to_bytes(download.into_body(), usize::MAX).await?;
-    assert!(patch.len() > 512 * 1024);
-    assert!(String::from_utf8_lossy(&patch).contains("+++ b/package-lock.json"));
+    for (query, full) in [("", true), ("?comparison=previous", false)] {
+        let download = web::router(db.clone(), vec!["127.0.0.1:8401".into()], None)
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/revisions/{second}/patch{query}"))
+                    .header("host", "127.0.0.1:8401")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(download.status(), StatusCode::OK);
+        assert_eq!(
+            download.headers()["content-disposition"],
+            "attachment; filename=revision-2.patch"
+        );
+        let patch = to_bytes(download.into_body(), usize::MAX).await?;
+        assert!(patch.len() > 512 * 1024);
+        let patch = std::str::from_utf8(&patch)?;
+        assert!(patch.contains("+++ b/package-lock.json"));
+        assert_eq!(patch.contains("+proposed constraint"), full);
+        assert_eq!(patch.contains("-first\n"), !full);
+    }
     assert!(matches!(poll(first).await, Err(Error::Conflict(_))));
     git(&root, &["switch", "main"])?;
     db.run(move |conn| revisions::decide(conn, second, Decision::Approved, "Reviewer"))
