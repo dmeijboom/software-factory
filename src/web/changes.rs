@@ -13,18 +13,10 @@ use crate::{
 #[derive(Default, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Tab {
-    #[default]
+    #[serde(alias = "verification")]
     Checks,
-    Changes,
-    Verification,
-}
-
-#[derive(Default, Eq, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum MetaTab {
     #[default]
-    Run,
-    Snapshot,
+    Changes,
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq, serde::Deserialize)]
@@ -39,29 +31,21 @@ enum Comparison {
 #[serde(default)]
 pub(super) struct ReviewQuery {
     tab: Tab,
-    meta: MetaTab,
     comparison: Comparison,
 }
 
 impl ReviewQuery {
-    fn link(path: &str, tab: &Tab, meta: &MetaTab, comparison: Comparison) -> String {
-        let mut params = Vec::new();
-        match tab {
-            Tab::Checks => {}
-            Tab::Changes => params.push("tab=changes"),
-            Tab::Verification => params.push("tab=verification"),
-        }
-        if *meta == MetaTab::Snapshot {
-            params.push("meta=snapshot");
-        }
-        if *tab == Tab::Changes && comparison == Comparison::All {
-            params.push("comparison=all");
-        }
-        if params.is_empty() {
-            path.to_owned()
+    fn link(path: &str, tab: &Tab, comparison: Comparison) -> String {
+        let tab = match tab {
+            Tab::Checks => "checks",
+            Tab::Changes => "changes",
+        };
+        let range = if comparison == Comparison::All {
+            "&comparison=all"
         } else {
-            format!("{path}?{}", params.join("&"))
-        }
+            ""
+        };
+        format!("{path}?tab={tab}{range}")
     }
 }
 
@@ -77,44 +61,28 @@ pub(super) async fn review(
     Extension(reviewer): Extension<Option<String>>,
     Query(query): Query<ReviewQuery>,
 ) -> Result<Html<String>, WebError> {
-    let (show_changes, show_checks, show_snapshot) = (
-        query.tab == Tab::Changes,
-        query.tab == Tab::Checks,
-        query.meta == MetaTab::Snapshot,
-    );
+    let show_changes = query.tab == Tab::Changes;
     let comparison = query.comparison;
-    let (revision, diff, snapshot_diff, can_approve) = db
+    let (revision, diff, can_approve) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let revision = revisions::get(&tx, id)?;
             tx.commit()?;
             let can_approve = revision.has_changes() == Ok(true);
             let needs_preview = show_changes
-                || show_snapshot
-                || (show_checks
-                    && revision
-                        .checks
-                        .iter()
-                        .any(|check| check.findings.iter().any(|finding| finding.path.is_some())));
+                || revision
+                    .checks
+                    .iter()
+                    .any(|check| check.findings.iter().any(|finding| finding.path.is_some()));
             let previous = (show_changes && comparison == Comparison::Previous)
                 .then(|| revision.previous(id))
                 .flatten();
             let base = previous.map_or(revision.base_sha.as_str(), |entry| &entry.head_sha);
             let diff = needs_preview.then(|| revision.preview(base, show_changes));
-            let snapshot_diff = (show_snapshot && previous.is_some())
-                .then(|| revision.preview(&revision.base_sha, false));
-            Ok((revision, diff, snapshot_diff, can_approve))
+            Ok((revision, diff, can_approve))
         })
         .await?;
-    render(
-        id,
-        &revision,
-        diff,
-        snapshot_diff,
-        can_approve,
-        reviewer.is_some(),
-        query,
-    )
+    render(id, &revision, diff, can_approve, reviewer.is_some(), query)
 }
 
 pub(super) async fn download_patch(
@@ -209,7 +177,7 @@ fn history_list(history: &[revisions::Entry], selected: Option<i64>) -> maud::Ma
     }
 }
 
-fn snapshot_bar(revision: &Revision, patch: Option<&super::diff::Patch<'_>>) -> maud::Markup {
+fn snapshot_bar(revision: &Revision) -> maud::Markup {
     let target = revision
         .target_branch
         .strip_prefix("refs/remotes/")
@@ -220,7 +188,6 @@ fn snapshot_bar(revision: &Revision, patch: Option<&super::diff::Patch<'_>>) -> 
                 div { dt { "Source branch" } dd { code { (revision.source_branch.as_deref().unwrap_or("Detached HEAD")) } } }
                 div { dt { "Target branch" } dd { code title=(&revision.target_branch) { (target) } " @ " (short_sha(&revision.target_sha)) } }
                 div { dt { "Reviewed range" } dd { (short_sha(&revision.base_sha)) " → " (short_sha(&revision.head_sha)) } }
-                @if let Some(patch) = patch { div { dt { "Changes" } dd { (patch.summary()) } } }
             }
             dl.run-context {
                 div { dt { "Submitted" } dd { (revision.submitted_at) " UTC" } }
@@ -244,6 +211,7 @@ pub(super) fn check_results(
         section.card.check-card aria-labelledby="check-results" {
             header {
                 h2 id="check-results" { "Check results" }
+                p { "Run by Software Factory" }
                 @if !checks.is_empty() {
                     div.check-summary {
                         @for (status, tone) in [(Status::Failed, "failed"), (Status::Passed, "passed"), (Status::Skipped, "skipped"), (Status::Errored, "failed")] {
@@ -274,7 +242,7 @@ fn verification(revision: &Revision) -> maud::Markup {
     html! {
         section.card id="verification" aria-labelledby="verification-heading" {
             header {
-                h2 id="verification-heading" { "Verification" }
+                h2 id="verification-heading" { "Reported by submitter" }
                 p { "Reported by the submitter, not run by Software Factory." }
             }
             div {
@@ -285,7 +253,7 @@ fn verification(revision: &Revision) -> maud::Markup {
                         ul {
                             @for id in verification.earlier_revisions {
                                 @if let Some(entry) = revision.history.iter().find(|entry| entry.id == id) {
-                                    li { a href=(format!("/revisions/{id}?tab=verification#verification")) { "Revision " (entry.number) } }
+                                    li { a href=(format!("/revisions/{id}?tab=checks#verification")) { "Revision " (entry.number) } }
                                 }
                             }
                         }
@@ -392,7 +360,6 @@ fn render(
     id: i64,
     revision: &Revision,
     diff: Option<Result<crate::git::ReviewPreview, &str>>,
-    snapshot_diff: Option<Result<crate::git::ReviewPreview, &str>>,
     can_approve: bool,
     has_reviewer: bool,
     query: ReviewQuery,
@@ -423,14 +390,6 @@ fn render(
         .and_then(|diff| diff.as_ref().ok())
         .filter(|preview| !preview.files.is_empty())
         .map(super::diff::Patch::from_preview);
-    let snapshot_patch = match &snapshot_diff {
-        Some(diff) => diff
-            .as_ref()
-            .ok()
-            .filter(|preview| !preview.files.is_empty())
-            .map(super::diff::Patch::from_preview),
-        None => None,
-    };
     let previous = revision.previous(id);
     let incremental = previous.is_some() && query.comparison == Comparison::Previous;
     let download = if incremental {
@@ -438,43 +397,22 @@ fn render(
     } else {
         format!("{path}/patch")
     };
-    let link = |tab, meta| ReviewQuery::link(&path, tab, meta, query.comparison);
+    let link = |tab| ReviewQuery::link(&path, tab, query.comparison);
+    let failed = revision
+        .checks
+        .iter()
+        .filter(|check| matches!(check.status, Status::Failed | Status::Errored))
+        .count();
     Ok(review_layout(
         title,
         html! {
             @let ticket = adoption.map(|source| &source.kaneo).or_else(|| plan.map(|plan| &plan.kaneo));
             (super::review_header(title, (ticket.and_then(|t| t.ticket_key.as_deref()).unwrap_or(&revision.ticket_id), ticket.and_then(|t| t.url.as_deref())), &crate::git::repository(&revision.repo), plan, format!("Code r{}", entry.number), (label, variant)))
-            div.related-review {
-                @if let Some(source) = adoption {
+            @if let Some(source) = adoption {
+                div.related-review {
                     span.badge data-variant="outline" { "Adopted from GitHub" }
                     a.btn data-variant="outline" data-size="sm" href=(&source.pr_url) { "Open original PR →" }
-                } @else if let Some(plan) = plan {
-                    a.btn data-variant="outline" data-size="sm" href=(format!("/reviews/{}", plan.version)) { "Open plan version " (plan.number) " →" }
                 }
-            }
-            details.review-details open[query.meta == MetaTab::Snapshot] {
-                summary { "Review details" }
-            @if let Some(source) = adoption {
-                (adoption_summary(source, revision, entry, label))
-            } @else {
-            section.run-trace aria-label="Revision information" {
-                nav.review-tabs.meta-tabs aria-label="Revision metadata" {
-                    a href=(link(&query.tab, &MetaTab::Run)) aria-current=[(query.meta == MetaTab::Run).then_some("page")] { "Run" }
-                    a href=(link(&query.tab, &MetaTab::Snapshot)) aria-current=[(query.meta == MetaTab::Snapshot).then_some("page")] { "Snapshot" }
-                }
-                @if query.meta == MetaTab::Snapshot {
-                    (snapshot_bar(revision, if snapshot_diff.is_some() { snapshot_patch.as_ref() } else { patch.as_ref() }))
-                } @else if revision.run.agent.is_some() {
-                    (run_facts(RunTrace {
-                        requester: revision.run.requester.as_ref(), agent: revision.run.agent.as_ref(),
-                        mcp_client: revision.run.mcp_client.as_ref(), submitted_by: None,
-                        reviewed_by: revision.reviewed_by.as_deref(), submitted_at: &revision.submitted_at,
-                    }))
-                } @else {
-                    p.run-facts.review-meta { "No run provenance was recorded for this revision." }
-                }
-            }
-            }
             }
             @if let Some(plan) = superseded_plan {
                 section.card.notice aria-label="Superseded plan" {
@@ -500,18 +438,24 @@ fn render(
             div.review-grid {
                 div.review-content {
                     nav.review-tabs aria-label="Revision content" {
-                        (review_tab("Checks", &link(&Tab::Checks, &query.meta), query.tab == Tab::Checks, Some(revision.checks.len())))
-                        (review_tab("Verification", &link(&Tab::Verification, &query.meta), query.tab == Tab::Verification, None))
-                        (review_tab("Changes", &link(&Tab::Changes, &query.meta), query.tab == Tab::Changes, None))
+                        (review_tab("Changes", &link(&Tab::Changes), query.tab == Tab::Changes, None))
+                        @let checks_label = if failed > 0 { format!("Checks · {failed} failed") } else { "Checks".into() };
+                        (review_tab(&checks_label, &link(&Tab::Checks), query.tab == Tab::Checks, None))
                     }
                     @if query.tab == Tab::Changes {
+                        @let target = revision.target_branch.trim_start_matches("refs/heads/").trim_start_matches("refs/remotes/");
                         @if let Some(previous) = previous {
-                            nav.review-tabs aria-label="Compare changes" {
-                                a href=(ReviewQuery::link(&path, &Tab::Changes, &query.meta, Comparison::Previous)) aria-current=[incremental.then_some("page")] { "Since revision " (previous.number) }
-                                a href=(ReviewQuery::link(&path, &Tab::Changes, &query.meta, Comparison::All)) aria-current=[(!incremental).then_some("page")] { "All changes against target branch" }
+                            form.compare-range method="get" action=(&path) {
+                                label for="comparison" { "Compare:" }
+                                select.select id="comparison" name="comparison" {
+                                    option value="previous" selected[incremental] { "Since r" (previous.number) }
+                                    option value="all" selected[!incremental] { "All changes against " (target) }
+                                }
+                                button.btn data-variant="outline" data-size="sm" { "Apply" }
                             }
-                        }
-                        @if patch.is_some() {
+                        } @else { p.review-meta { "All changes against " (target) } }
+                        @if let Some(patch) = &patch {
+                            (patch.summary())
                             a.btn.patch-download data-variant="outline" data-size="sm" href=(download) { "Download patch" }
                         }
                         @if let Some(patch) = &patch {
@@ -523,11 +467,11 @@ fn render(
                         } @else {
                             p.review-meta { "No changes between the recorded base and head." }
                         }
-                    } @else if query.tab == Tab::Verification {
-                        (verification(revision))
+
                     } @else {
-                        @let changes = ReviewQuery::link(&path, &Tab::Changes, &query.meta, if previous.is_some() { Comparison::All } else { Comparison::Previous });
-                        (check_results(&revision.checks, &link(&Tab::Checks, &query.meta), patch.as_ref().map(|patch| (changes.as_str(), patch))))
+                        @let changes = ReviewQuery::link(&path, &Tab::Changes, if previous.is_some() { Comparison::All } else { Comparison::Previous });
+                        (check_results(&revision.checks, &link(&Tab::Checks), patch.as_ref().map(|patch| (changes.as_str(), patch))))
+                        (verification(revision))
                     }
                 }
                 div.review-aside.review-sidebar {
@@ -562,6 +506,16 @@ fn render(
                                 }
                             }
                         }
+                    }
+                    details.review-details {
+                        summary { "Revision details" }
+                        @if let Some(source) = adoption { (adoption_summary(source, revision, entry, label)) }
+                        @else {
+                            section { h2 { "Submission" }
+                                (run_facts(RunTrace { requester: revision.run.requester.as_ref(), agent: revision.run.agent.as_ref(), mcp_client: revision.run.mcp_client.as_ref(), submitted_by: None, reviewed_by: revision.reviewed_by.as_deref(), submitted_at: &revision.submitted_at }))
+                            }
+                        }
+                        section { h2 { "Git snapshot" } (snapshot_bar(revision)) }
                     }
                     nav.card aria-labelledby="revision-history" {
                         header { h2 id="revision-history" { "Revision history" } }
@@ -619,10 +573,7 @@ fn adoption_summary(
                 span.review-meta role="status" {}
             }
         }
-        details.run-trace {
-            summary { "Git snapshot" }
-            (snapshot_bar(revision, None))
-        }
+
     }
 }
 

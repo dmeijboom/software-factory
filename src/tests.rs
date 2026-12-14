@@ -1028,11 +1028,11 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             "Approve revision 1",
         ),
         ("/".into(), "Review code: revision 2", "Revision history"),
-        ("/revisions/2".into(), "Check results", "Git diff"),
+        ("/revisions/2".into(), "Since r1", "Check results"),
         (
             "/revisions/2?tab=checks".into(),
             "No checks for this review.",
-            "Previously submitted results",
+            "Compare:",
         ),
         (
             "/revisions/2?tab=verification".into(),
@@ -1074,20 +1074,21 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         }
         if path == "/revisions/2" || path.ends_with("?tab=checks") {
             assert!(!body.contains("Your Git name"));
-            assert!(body.contains("href=\"/revisions/2\" aria-current=\"page\""));
+            assert!(body.contains("Revision details"));
             assert!(!body.contains("class=\"check-tag\""));
             assert!(!body.contains("Submitted checks"));
             assert!(!body.contains("Agent checks"));
-            assert!(!body.contains("id=\"verification\""));
+            assert_eq!(
+                body.contains("id=\"verification\""),
+                path.ends_with("?tab=checks")
+            );
             assert!(body.contains("id=\"decision\""));
             assert!(!body.contains("Git diff"));
         }
         if path.ends_with("?tab=verification") {
-            assert!(body.contains(
-                "href=\"/revisions/2?tab=verification\" aria-current=\"page\">Verification"
-            ));
-            assert!(body.contains("/revisions/2?tab=verification&amp;meta=snapshot"));
-            assert!(!body.contains("Check results"));
+            assert!(body.contains("href=\"/revisions/2?tab=checks\" aria-current=\"page\">Checks"));
+            assert!(!body.contains("meta=snapshot"));
+            assert!(body.contains("Check results"));
             for text in [
                 "Previously submitted results",
                 "<li>lint: failed:",
@@ -1703,7 +1704,7 @@ repositories = ["github:example/review-repo"]
         assert!(!body.contains("ADR conflict"));
         assert!(!body.contains("Refresh status"));
     }
-    let body = review_page(format!("/revisions/{first}")).await?;
+    let body = review_page(format!("/revisions/{first}?tab=checks")).await?;
     for value in [
         "adr-review",
         "builtin:plan-alignment",
@@ -1837,7 +1838,7 @@ repositories = ["github:example/review-repo"]
     );
     assert!(body.contains("<li>Production &lt;ingress&gt; not verified.</li>"));
     assert!(body.contains(&format!(
-        "href=\"/revisions/{first}?tab=verification#verification\""
+        "href=\"/revisions/{first}?tab=checks#verification\""
     )));
     assert!(!body.contains("Submitted checks"));
     let first_changes = review_page(format!("/revisions/{first}?tab=changes")).await?;
@@ -1847,13 +1848,13 @@ repositories = ["github:example/review-repo"]
     let all_changes =
         review_page(format!("/revisions/{second}?tab=changes&comparison=all")).await?;
     assert!(all_changes.contains("+proposed constraint"));
-    assert!(all_changes.contains("aria-current=\"page\">All changes against target branch"));
+    assert!(all_changes.contains("value=\"all\" selected>All changes against"));
     assert!(!all_changes.contains("-first"));
-    let checks = review_page(format!("/revisions/{second}")).await?;
+    let checks = review_page(format!("/revisions/{second}?tab=checks")).await?;
     assert!(checks.contains("?tab=changes&amp;comparison=all#file-3"));
 
     let large_revision = review_page(format!("/revisions/{second}?tab=changes")).await?;
-    assert!(large_revision.contains("aria-current=\"page\">Since revision 1"));
+    assert!(large_revision.contains("value=\"previous\" selected>Since r1"));
     assert!(large_revision.contains("-first"));
     assert!(large_revision.contains("+second"));
     assert!(!large_revision.contains("+proposed constraint"));
@@ -1868,8 +1869,8 @@ repositories = ["github:example/review-repo"]
         .map(|(tabs, _)| tabs)
         .ok_or_else(|| anyhow::anyhow!("Missing revision tabs"))?;
     assert!(
-        matches!((revision_tabs.find("?tab=verification"), revision_tabs.find("?tab=changes")),
-        (Some(verification), Some(changes)) if verification < changes)
+        matches!((revision_tabs.find("?tab=changes"), revision_tabs.find("?tab=checks")),
+        (Some(changes), Some(checks)) if changes < checks)
     );
     assert!(large_revision.contains("Download patch"));
     for (query, full) in [("", true), ("?comparison=previous", false)] {
