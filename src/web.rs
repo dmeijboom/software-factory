@@ -217,7 +217,7 @@ fn review_header(
     repo: &crate::git::Repository,
     parent_plan: Option<&Version>,
     artifact: String,
-    status: (&str, &str),
+    status: (&str, &str, &str),
     related: Markup,
 ) -> Markup {
     html! {
@@ -234,7 +234,7 @@ fn review_header(
                 span aria-current="page" { (artifact) }
             }
             h1 { (title) }
-            div.review-context { (repository_link(repo)) span.badge data-variant=(status.1) { (status.0) } (related) }
+            div.review-context { (repository_link(repo)) span.badge data-state=(status.0) data-variant=(status.2) { (status.1) } (related) }
         }
     }
 }
@@ -341,8 +341,8 @@ fn render_review(
         .previous_decision
         .as_ref()
         .unwrap_or(&version.decision);
-    let (_, status, variant) = match version.decision {
-        Decision::Pending if !current => ("", "Superseded", "outline"),
+    let status = match version.decision {
+        Decision::Pending if !current => ("superseded", "Superseded", "outline"),
         Decision::Pending => REVIEW_STATES[0],
         Decision::Approved => REVIEW_STATES[1],
         Decision::ChangesRequested { .. } => REVIEW_STATES[2],
@@ -396,7 +396,7 @@ fn render_review(
     let mut response = layout(
         title,
         html! {
-            (review_header(title, (key, version.kaneo.url.as_deref()), &repo, None, format!("Plan v{}", version.number), (status, variant), html! {
+            (review_header(title, (key, version.kaneo.url.as_deref()), &repo, None, format!("Plan v{}", version.number), status, html! {
                 @if let Some(revision) = revisions.iter().find(|r| r.plan_version_id == Some(version.version)) {
                     a.btn.review-code-action data-variant="outline" data-size="sm" href=(format!("/revisions/{}", revision.id)) { "Review code" span aria-hidden="true" { "→" } }
                 }
@@ -610,8 +610,8 @@ fn version_history(version: &Version, history: &[store::VersionEntry]) -> Markup
                 ol.commit-history data-history="Version history" data-page-size="10" {
                     @for entry in history {
                         @let latest = entry.id == version.current_version;
-                        @let (_, label, variant) = if entry.state == "pending" && !latest {
-                            ("", "Superseded", "outline")
+                        @let (state, label, variant) = if entry.state == "pending" && !latest {
+                            ("superseded", "Superseded", "outline")
                         } else {
                             REVIEW_STATES.iter().find(|(state, _, _)| *state == entry.state).copied().unwrap_or(("", "Unknown", "outline"))
                         };
@@ -624,7 +624,7 @@ fn version_history(version: &Version, history: &[store::VersionEntry]) -> Markup
                                 }
                                 p.review-meta { "Submitted " (timestamp(&entry.submitted_at)) @if latest { " · Latest" } }
                             }
-                            span.badge data-variant=(variant) { (label) }
+                            span.badge data-state=(state) data-variant=(variant) { (label) }
                         }
                     }
                 }

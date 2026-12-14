@@ -136,16 +136,15 @@ pub(super) async fn download_patch(
         .into_response())
 }
 
-fn status(state: &str, latest: bool) -> (&str, &str) {
+fn status(state: &str, latest: bool) -> (&'static str, &'static str, &'static str) {
     if state == "pending" && !latest {
-        return ("Superseded", "outline");
+        return ("superseded", "Superseded", "outline");
     }
     REVIEW_STATES
         .iter()
         .find(|(key, _, _)| *key == state)
-        .map_or(("Unknown", "outline"), |(_, label, variant)| {
-            (*label, *variant)
-        })
+        .copied()
+        .unwrap_or(("unknown", "Unknown", "outline"))
 }
 
 fn commit_history(revision: &Revision, selected: i64) -> maud::Markup {
@@ -160,7 +159,7 @@ fn commit_history(revision: &Revision, selected: i64) -> maud::Markup {
     html! {
         ol.commit-history data-history="Revision history" data-page-size="10" {
             @for (i, entry) in revision.history.iter().enumerate() {
-                @let (label, variant) = status(&entry.state, i == 0);
+                @let (state, label, variant) = status(&entry.state, i == 0);
                 li {
                     div {
                         a.commit-subject href=(format!("/revisions/{}", entry.id)) aria-current=[(entry.id == selected).then_some("page")] { (entry.title.as_deref().or_else(|| subjects.get(&entry.head_sha).map(String::as_str)).unwrap_or("Commit message unavailable")) }
@@ -170,7 +169,7 @@ fn commit_history(revision: &Revision, selected: i64) -> maud::Markup {
                             (super::commit_chip(&entry.head_sha))
                         }
                     }
-                    span.badge data-variant=(variant) { (label) }
+                    span.badge data-state=(state) data-variant=(variant) { (label) }
                 }
             }
         }
@@ -230,7 +229,7 @@ pub(super) fn check_results(
                             @let count = total(status);
                             @if count > 0 { (check_tag(tone, &format!("{count} {}", status.as_str()))) }
                         }
-                        @if pending > 0 { (check_tag("advisory", &format!("{pending} pending"))) }
+                        @if pending > 0 { (check_tag("pending", &format!("{pending} pending"))) }
                     }
                 }
                 @if pending > 0 {
@@ -371,8 +370,8 @@ fn finding_breakdown(findings: &[crate::checks::Finding]) -> String {
 
 fn check_badge(status: Status) -> (&'static str, &'static str) {
     match status {
-        Status::Queued => ("advisory", "Queued"),
-        Status::Running => ("advisory", "Running"),
+        Status::Queued => ("pending", "Queued"),
+        Status::Running => ("pending", "Running"),
         Status::Passed => ("passed", "Passed"),
         Status::Failed => ("failed", "Failed"),
         Status::Skipped => ("skipped", "Skipped"),
@@ -467,7 +466,8 @@ fn render(
     let latest = revision.history.first().is_some_and(|entry| entry.id == id);
     let plan = revision.plan.as_ref();
     let superseded_plan = plan.filter(|plan| plan.version != plan.current_version);
-    let (label, variant) = status(&entry.state, latest && superseded_plan.is_none());
+    let status = status(&entry.state, latest && superseded_plan.is_none());
+    let (_, label, _) = status;
     let adoption = revision.adoption.as_ref();
     let title = adoption
         .map(|source| source.title.as_str())
@@ -502,7 +502,7 @@ fn render(
         title,
         html! {
             @let ticket = adoption.map(|source| &source.kaneo).or_else(|| plan.map(|plan| &plan.kaneo));
-            (super::review_header(title, (ticket.and_then(|t| t.ticket_key.as_deref()).unwrap_or(&revision.ticket_id), ticket.and_then(|t| t.url.as_deref())), &crate::git::repository(&revision.repo), plan, format!("Code r{}", entry.number), (label, variant), html! {}))
+            (super::review_header(title, (ticket.and_then(|t| t.ticket_key.as_deref()).unwrap_or(&revision.ticket_id), ticket.and_then(|t| t.url.as_deref())), &crate::git::repository(&revision.repo), plan, format!("Code r{}", entry.number), status, html! {}))
             @if let Some(source) = adoption {
                 div.related-review {
                     span.badge data-variant="outline" { "Adopted from GitHub" }
