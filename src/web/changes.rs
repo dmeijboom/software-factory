@@ -648,7 +648,7 @@ fn render(
                             }
                         }
                     }
-                    details.review-details {
+                    details.review-details.revision-details {
                         summary { "Revision details" }
                         @if let Some(source) = adoption { (adoption_summary(source, revision, entry, label)) }
                         @else {
