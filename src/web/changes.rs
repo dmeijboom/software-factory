@@ -302,13 +302,40 @@ pub(super) fn check_results(
     }
 }
 
-fn comment(id: &str, author: &str, at: &str, body: &str, links: maud::Markup) -> maud::Markup {
-    let harness = crate::harness::Harness::from_client(author);
+enum CommentAuthor<'a> {
+    Agent(&'a str),
+    Reviewer(&'a str),
+}
+
+fn comment(
+    id: &str,
+    author: CommentAuthor<'_>,
+    at: &str,
+    body: &str,
+    links: maud::Markup,
+) -> maud::Markup {
+    let (name, icon, label) = match author {
+        CommentAuthor::Agent(client) => {
+            let harness = crate::harness::Harness::from_client(client);
+            (harness.name, harness.icon(), "Agent comment")
+        }
+        CommentAuthor::Reviewer(name) => (
+            name,
+            html! {
+                span.reviewer-icon aria-hidden="true" {
+                    svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" {
+                        circle cx="12" cy="8" r="3.5" {} path d="M4.5 20c0-4 3.4-6.5 7.5-6.5s7.5 2.5 7.5 6.5" {}
+                    }
+                }
+            },
+            "Reviewer comment",
+        ),
+    };
     html! {
-        article.evidence-comment id=(id) aria-label="Agent comment" {
-            div.comment-avatar { (harness.icon()) }
+        article.evidence-comment id=(id) aria-label=(label) {
+            div.comment-avatar { (icon) }
             div.comment-bubble {
-                header { strong { (harness.name) } span { "commented · " (super::timestamp(at)) } }
+                header { strong { (name) } span { "commented · " (super::timestamp(at)) } }
                 div.verification-note { (crate::markdown::render_note(body)) }
                 (links)
             }
@@ -319,7 +346,7 @@ fn comment(id: &str, author: &str, at: &str, body: &str, links: maud::Markup) ->
 fn verification(revision: &Revision) -> maud::Markup {
     html! {
         @if let Some(verification) = revision.verification() {
-            (comment("verification", revision.run.agent.as_ref().map_or("Submitting agent", |agent| &agent.name), &revision.submitted_at, &verification.note, html! {
+            (comment("verification", CommentAuthor::Agent(revision.run.agent.as_ref().map_or("Submitting agent", |agent| &agent.name)), &revision.submitted_at, &verification.note, html! {
                     @if !verification.earlier_revisions.is_empty() {
                         p { "Earlier evidence:" }
                         ul {
@@ -333,6 +360,34 @@ fn verification(revision: &Revision) -> maud::Markup {
             }))
         }
     }
+}
+
+fn discussion(revision: &Revision, comments: &[revisions::Comment]) -> maud::Markup {
+    let mut thread: Vec<_> = comments
+        .iter()
+        .map(|item| {
+            (
+                item.created_at.as_str(),
+                format!("comment-{}", item.id),
+                CommentAuthor::Agent(&item.author),
+                item.body.as_str(),
+            )
+        })
+        .collect();
+    if let (Some(by), Some(at), Some(body)) = (
+        &revision.reviewed_by,
+        &revision.decided_at,
+        &revision.feedback,
+    ) {
+        thread.push((
+            at,
+            "reviewer-feedback".into(),
+            CommentAuthor::Reviewer(by),
+            body,
+        ));
+    }
+    thread.sort_by_key(|(at, ..)| *at);
+    html! { @for (at, id, author, body) in thread { (comment(&id, author, at, body, html! {})) } }
 }
 
 fn finding_breakdown(findings: &[crate::checks::Finding]) -> String {
@@ -554,7 +609,7 @@ fn render(
                         @let changes = ReviewQuery::link(&path, &Tab::Changes, if previous.is_some() { Comparison::All } else { Comparison::Previous });
                         (check_results(&revision.checks, &link(&Tab::Overview), patch.as_ref().map(|patch| (changes.as_str(), patch))))
                         (verification(revision))
-                        @for item in comments { (comment(&format!("comment-{}", item.id), &item.author, &item.created_at, &item.body, html! {})) }
+                        (discussion(revision, comments))
                     }
                 }
                 div.review-aside.review-sidebar {
@@ -564,7 +619,9 @@ fn render(
                                 h2 { "Review decision" }
                                 p { (label) " by " (by) @if let Some(at) = &revision.decided_at { " · " (super::timestamp(at)) } }
                             }
-                            @if let Some(feedback) = &revision.feedback { div.plan-text { (feedback) } }
+                            @if revision.feedback.is_some() && query.tab != Tab::Overview {
+                                div { a href=(format!("{path}#reviewer-feedback")) { "View feedback →" } }
+                            }
                         }
                     }
                     @if revision.can_decide(id) {

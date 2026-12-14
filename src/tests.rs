@@ -1149,6 +1149,19 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             .await?;
         assert_eq!(response.status(), status, "{path}");
     }
+    let response = app
+        .clone()
+        .oneshot(request("/revisions/2", None, origin)?)
+        .await?;
+    let body = to_bytes(response.into_body(), 262_144).await?;
+    let body = std::str::from_utf8(&body)?;
+    let (conversation, sidebar) = body
+        .split_once("class=\"review-aside review-sidebar\"")
+        .unwrap();
+    assert!(conversation.contains("aria-label=\"Reviewer comment\""));
+    assert!(conversation.contains("class=\"reviewer-icon\""));
+    assert!(conversation.contains("Git Reviewer") && conversation.contains("Please resubmit"));
+    assert!(!sidebar.contains("Please resubmit"));
     db.run(|conn| {
         let revision = crate::revisions::get(conn, 2)?;
         assert_eq!(revision.feedback.as_deref(), Some("Please resubmit"));
