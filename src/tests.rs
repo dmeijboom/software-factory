@@ -1718,7 +1718,7 @@ repositories = ["github:example/review-repo"]
         let body = review_page(format!("/reviews/{id}?tab=checks")).await?;
         for value in [
             "Automated checks",
-            "Reviewed with ",
+            "<dt>Model</dt><dd><code>fixture/review-model</code>",
             "1 failed",
             "Failed · 1 finding",
             "A focused &lt;summary&gt;.",
@@ -1733,13 +1733,15 @@ repositories = ["github:example/review-repo"]
     }
     let body = review_page(format!("/revisions/{first}?tab=checks")).await?;
     assert!(!body.contains("Agent · Advisory"));
+    assert!(!body.contains("Reviewed with"));
+    assert!(body.contains("<dt>Profile</dt><dd><code>builtin:plan-alignment</code>"));
     for value in [
         "adr-review",
         "Plan alignment",
         "Plan mismatch",
         "fixture/review-model",
         "<details class=\"agent-check\">",
-        "Reviewed with ",
+        "<dt>Model</dt><dd><code>fixture/review-model</code>",
         "1 finding",
         "?tab=changes#file-2",
         "ADR conflict",

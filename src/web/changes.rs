@@ -478,10 +478,13 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                             }
                         }
                     }
-                    @if let Some(model) = &check.model {
-                        p.check-model { "Reviewed with " (model) }
-
+                    @let harness = crate::harness::Harness::from_client("pi");
+                    dl.check-attribution aria-label="Check provenance" {
+                        div { dt { "Harness" } dd.check-harness { (harness.icon()) (harness.name) } }
+                        div { dt { "Model" } dd { code { (check.model.as_deref().unwrap_or("Not recorded")) } } }
+                        div { dt { "Profile" } dd { code { (check.name) } } }
                     }
+
                 }
             }
         }
