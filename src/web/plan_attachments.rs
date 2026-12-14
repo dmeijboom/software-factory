@@ -32,7 +32,7 @@ pub(super) fn overview(version: &Version, documents: &[(i64, String)]) -> (Marku
     let markup = html! {
         @if !version.attachments.is_empty() {
             section.plan-attachments aria-labelledby="plan-attachments-heading" {
-                h2 id="plan-attachments-heading" { "Attachments" }
+                h2 id="plan-attachments-heading" { "Links" }
                 ul.plan-attachment-list {
                     @for (position, attachment) in version.attachments.iter().enumerate() {
                         li {
@@ -43,7 +43,7 @@ pub(super) fn overview(version: &Version, documents: &[(i64, String)]) -> (Marku
                                     document
                                 };
                                 details.plan-attachment-document {
-                                    summary.plan-attachment-tile title=(&attachment.name) {
+                                    summary.plan-attachment-link title=(&attachment.name) {
                                         span.plan-attachment-preview {
                                             svg viewBox="0 0 24 24" aria-hidden="true" {
                                                 path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6" {}
@@ -55,7 +55,7 @@ pub(super) fn overview(version: &Version, documents: &[(i64, String)]) -> (Marku
                                     div.plan-markdown { (document) }
                                 }
                             } @else if let Some(url) = &attachment.url {
-                                a.plan-attachment-tile href=(url) rel="noreferrer" title=(&attachment.name) {
+                                a.plan-attachment-link href=(url) rel="noreferrer" title=(&attachment.name) {
                                     span.plan-attachment-preview {
                                         svg viewBox="0 0 24 24" aria-hidden="true" {
                                             path d="M13 5h6v6 M19 5l-8 8 M10 5H5v14h14v-5" {}
@@ -66,7 +66,7 @@ pub(super) fn overview(version: &Version, documents: &[(i64, String)]) -> (Marku
                                 }
                             } @else {
                                 @let src = format!("/reviews/{}/attachments/{position}", version.version);
-                                a.plan-attachment-tile href=(&src) title=(&attachment.name) {
+                                a.plan-attachment-link href=(&src) title=(&attachment.name) {
                                     span.plan-attachment-preview {
                                         img.plan-attachment-thumbnail src=(&src) alt="" loading="lazy";
                                     }
@@ -108,7 +108,7 @@ pub(super) fn changes(
     html! {
         @if !changes.is_empty() {
             section.plan-attachments aria-labelledby="attachment-changes-heading" {
-                h2 id="attachment-changes-heading" { "Attachment changes" }
+                h2 id="attachment-changes-heading" { "Link changes" }
                 ul {
                     @for (action, name) in changes {
                         li { strong { (action) ": " } (name) }

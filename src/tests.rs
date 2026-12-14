@@ -2475,6 +2475,8 @@ async fn plan_attachments_follow_the_exact_version_and_show_above_feedback() -> 
             .zip(body.find("reviewer-feedback"))
             .is_some_and(|(files, feedback)| files < feedback)
     );
+    assert!(body.contains("<h2 id=\"plan-attachments-heading\">Links</h2>"));
+    assert_eq!(body.matches("class=\"plan-attachment-link\"").count(), 3);
     assert_eq!(body.matches("<img ").count(), 1);
     assert!(!body.contains("hidden.png"));
     assert!(body.contains("<h2>Accessibility</h2>"));
@@ -2499,6 +2501,7 @@ async fn plan_attachments_follow_the_exact_version_and_show_above_feedback() -> 
     let body = String::from_utf8(to_bytes(changes.into_body(), 262_144).await?.to_vec())?;
     for expected in [
         "No changes to the plan text.",
+        "Link changes",
         "Replaced: </strong>Notes.md",
         "Added: </strong>Demo",
         "Removed: </strong>Mockup.png",
