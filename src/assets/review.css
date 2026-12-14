@@ -572,3 +572,18 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .compare-range select { width: auto; max-width: 100%; }
 .review-sidebar > .review-details { margin: 0; min-width: 0; }
 .review-details section > h2 { font-weight: 600; margin-bottom: .5rem; }
+
+main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
+.revision-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; margin-block: -.5rem 1rem; padding: .5rem .75rem; border-inline-start: 2px solid var(--border); background: var(--muted); font-size: .875rem; }
+.revision-notice a { text-decoration: underline; text-underline-offset: .15em; }
+.check-card header .check-eyebrow { font-size: .75rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.check-card header h2 { font-size: 1.25rem; font-weight: 650; }
+.check-description strong { display: block; }
+.check-card + #verification { margin-top: 1rem; }
+.check-excerpt { grid-column: 2 / -1; overflow-wrap: anywhere; }
+.check-excerpt:empty { display: none; }
+.check-excerpt .check-outcome { margin: 0; }
+@media (max-width: 40rem) {
+  .check-card > header, .check-card > div { padding-inline: 1rem; }
+  .check-row { grid-template-columns: .625rem minmax(0, 1fr) auto; gap: .375rem .5rem; }
+}

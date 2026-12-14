@@ -1028,7 +1028,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             "Approve revision 1",
         ),
         ("/".into(), "Review code: revision 2", "Revision history"),
-        ("/revisions/2".into(), "Since r1", "Check results"),
+        ("/revisions/2".into(), "Check results", "Since r1"),
         (
             "/revisions/2?tab=checks".into(),
             "No checks for this review.",
@@ -1078,10 +1078,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(!body.contains("class=\"check-tag\""));
             assert!(!body.contains("Submitted checks"));
             assert!(!body.contains("Agent checks"));
-            assert_eq!(
-                body.contains("id=\"verification\""),
-                path.ends_with("?tab=checks")
-            );
+            assert!(body.contains("id=\"verification\""));
             assert!(body.contains("id=\"decision\""));
             assert!(!body.contains("Git diff"));
         }
@@ -1690,7 +1687,7 @@ repositories = ["github:example/review-repo"]
         assert_eq!(runs[0].findings[0].title, finding);
         let body = review_page(format!("/reviews/{id}?tab=checks")).await?;
         for value in [
-            "Check results",
+            "Automated checks",
             "Agent · Advisory",
             "1 failed",
             "Failed · 1 finding",
@@ -1870,7 +1867,7 @@ repositories = ["github:example/review-repo"]
         .ok_or_else(|| anyhow::anyhow!("Missing revision tabs"))?;
     assert!(
         matches!((revision_tabs.find("?tab=changes"), revision_tabs.find("?tab=checks")),
-        (Some(changes), Some(checks)) if changes < checks)
+        (Some(changes), Some(checks)) if checks < changes)
     );
     assert!(large_revision.contains("Download patch"));
     for (query, full) in [("", true), ("?comparison=previous", false)] {

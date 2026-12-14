@@ -13,9 +13,9 @@ use crate::{
 #[derive(Default, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Tab {
+    #[default]
     #[serde(alias = "verification")]
     Checks,
-    #[default]
     Changes,
 }
 
@@ -207,11 +207,26 @@ pub(super) fn check_results(
 ) -> maud::Markup {
     let pending = checks.iter().filter(|check| check.status.pending()).count();
     let total = |status| checks.iter().filter(|check| check.status == status).count();
+    let mut ordered: Vec<_> = checks.iter().collect();
+    ordered.sort_by_key(|check| match check.status {
+        Status::Failed | Status::Errored => 0,
+        Status::Running | Status::Queued => 1,
+        Status::Passed | Status::Skipped => 2,
+    });
+    let headline = if total(Status::Failed) + total(Status::Errored) > 0 {
+        "Checks need attention"
+    } else if pending > 0 {
+        "Checks in progress"
+    } else if !checks.is_empty() && total(Status::Passed) == checks.len() {
+        "All checks passed"
+    } else {
+        "Check results"
+    };
     html! {
         section.card.check-card aria-labelledby="check-results" {
             header {
-                h2 id="check-results" { "Check results" }
-                p { "Run by Software Factory" }
+                p.check-eyebrow { "Automated checks" }
+                h2 id="check-results" { (headline) }
                 @if !checks.is_empty() {
                     div.check-summary {
                         @for (status, tone) in [(Status::Failed, "failed"), (Status::Passed, "passed"), (Status::Skipped, "skipped"), (Status::Errored, "failed")] {
@@ -230,7 +245,7 @@ pub(super) fn check_results(
                     p.check-empty.review-meta { "No checks for this review." }
                 } @else {
                     ul.check-rows {
-                        @for check in checks { (agent_check(check, patch)) }
+                        @for check in ordered { (agent_check(check, patch)) }
                     }
                 }
             }
@@ -243,7 +258,7 @@ fn verification(revision: &Revision) -> maud::Markup {
         section.card id="verification" aria-labelledby="verification-heading" {
             header {
                 h2 id="verification-heading" { "Reported by submitter" }
-                p { "Reported by the submitter, not run by Software Factory." }
+                p { "Evidence provided with this revision; not independently verified." }
             }
             div {
                 @if let Some(verification) = revision.verification() {
@@ -300,6 +315,13 @@ fn check_badge(status: Status) -> (&'static str, &'static str) {
 
 fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) -> maud::Markup {
     let (tone, label) = check_badge(check.status);
+    let name = match check.name.as_str() {
+        "builtin:language-go" => "Go review",
+        "builtin:language-rust" => "Rust review",
+        "builtin:language-javascript" => "JavaScript review",
+        "builtin:plan-alignment" => "Plan alignment",
+        name => name,
+    };
     let result = match check.findings.len() {
         0 => label.to_owned(),
         1 => format!("{label} · 1 finding"),
@@ -311,19 +333,20 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                 summary.check-row {
                     span.check-chevron aria-hidden="true" {}
                     span.check-description {
-                        strong { (check.name) }
-                        span.review-meta.check-source { "Agent · Advisory" }
+                        strong { (name) }
+                    }
+                    (check_tag(tone, &result))
+                    div.check-excerpt {
                         @if let Some(summary) = &check.details {
                             span.check-outcome { (summary) }
                         } @else if !check.findings.is_empty() {
                             span.check-outcome { (finding_breakdown(&check.findings)) }
                         }
                     }
-                    (check_tag(tone, &result))
                 }
                 div.agent-check-details {
                     @if let Some(error) = &check.error { p { (error) } }
-                    @if check.status == Status::Passed { p { "The reviewer reported no findings." } }
+                    @if check.status == Status::Passed && check.findings.is_empty() { p { "The reviewer reported no findings." } }
                     @if !check.findings.is_empty() {
                         ul.agent-findings {
                             @for finding in &check.findings {
@@ -347,6 +370,7 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                         }
                     }
                     dl.agent-check-meta.review-meta {
+                        div { dt { "Agent · Advisory" } dd { (check.name) } }
                         @if let Some(model) = &check.model { div { dt { "Model" } dd { (model) } } }
                         div { dt { "Status" } dd { (check.status.as_str()) } }
                     }
@@ -423,29 +447,26 @@ fn render(
                     }
                 }
             } @else if !latest || (entry.state == "pending" && !revision.can_decide(id)) {
-                section.card.notice {
-                    header {
-                        h2 { "This revision is read-only" }
-                        p { "Only the latest pending revision can receive a decision." }
-                        @if !latest {
-                            @if let Some(current) = revision.history.first() {
-                                a.card-action.btn data-variant="outline" data-size="sm" href=(format!("/revisions/{}", current.id)) { "Open latest revision" }
-                            }
-                        }
-                    }
+                aside.revision-notice {
+                    span { "This revision is read-only" }
+                    @if !latest { @if let Some(current) = revision.history.first() {
+                        a href=(format!("/revisions/{}", current.id)) { "Open latest revision →" }
+                    } }
                 }
             }
             div.review-grid {
                 div.review-content {
                     nav.review-tabs aria-label="Revision content" {
-                        (review_tab("Changes", &link(&Tab::Changes), query.tab == Tab::Changes, None))
-                        @let checks_label = if failed > 0 { format!("Checks · {failed} failed") } else { "Checks".into() };
+
+                        @let checks_label = if query.tab != Tab::Checks && failed > 0 { format!("Checks · {failed} failed") } else { "Checks".into() };
                         (review_tab(&checks_label, &link(&Tab::Checks), query.tab == Tab::Checks, None))
+                        (review_tab("Changes", &link(&Tab::Changes), query.tab == Tab::Changes, None))
                     }
                     @if query.tab == Tab::Changes {
                         @let target = revision.target_branch.trim_start_matches("refs/heads/").trim_start_matches("refs/remotes/");
                         @if let Some(previous) = previous {
                             form.compare-range method="get" action=(&path) {
+                                input type="hidden" name="tab" value="changes";
                                 label for="comparison" { "Compare:" }
                                 select.select id="comparison" name="comparison" {
                                     option value="previous" selected[incremental] { "Since r" (previous.number) }
@@ -485,9 +506,9 @@ fn render(
                         }
                     }
                     @if revision.can_decide(id) {
-                        section.card aria-labelledby="decision" {
-                            header {
-                                h2 id="decision" { "Review decision" }
+                        details.review-details {
+                            summary id="decision" { "Record a decision" }
+                            div {
                                 @if !has_reviewer { p { (MISSING_REVIEWER) } }
                                 @if !can_approve { p { "Approval requires readable Git snapshots with changes." } }
                             }
