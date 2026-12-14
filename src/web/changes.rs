@@ -604,10 +604,9 @@ fn render(
                         }
 
                     } @else if let Some(history) = history {
-                    nav.card aria-labelledby="revision-history" {
-                        header { h2 id="revision-history" { "Revision history" } }
-                        div { (history) }
-                    }
+                        nav.card aria-label="Revision history" {
+                            div { (history) }
+                        }
                     } @else {
                         @let changes = ReviewQuery::link(&path, &Tab::Changes, if previous.is_some() { Comparison::All } else { Comparison::Previous });
                         (check_results(&revision.checks, &link(&Tab::Overview), patch.as_ref().map(|patch| (changes.as_str(), patch))))
