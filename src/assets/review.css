@@ -834,9 +834,12 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 }
 .plan-document > .plan-preview { padding: .875rem; }
 .plan-preview[data-truncated] > .plan-markdown {
-  max-block-size: 7lh;
+  max-block-size: 12lh;
   overflow: clip;
-  mask-image: linear-gradient(black 6.3lh, transparent 7lh);
+  mask-image: linear-gradient(black calc(100% - .7lh), transparent);
+}
+@media (min-width: 52rem) {
+  .plan-preview[data-truncated] > .plan-markdown { max-block-size: 16lh; }
 }
 .plan-toggle:not([hidden]) {
   display: block;
