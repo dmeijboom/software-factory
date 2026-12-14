@@ -96,6 +96,21 @@ impl<'a> Patch<'a> {
                 }
                 ("meta", None, None)
             };
+            if tone == "meta"
+                && [
+                    "index ",
+                    "--- ",
+                    "+++ ",
+                    "old mode ",
+                    "new mode ",
+                    "new file mode ",
+                    "deleted file mode ",
+                ]
+                .iter()
+                .any(|prefix| text.starts_with(prefix))
+            {
+                continue;
+            }
             file.lines.push(Line {
                 text,
                 tone,
@@ -127,9 +142,9 @@ impl<'a> Patch<'a> {
 
     pub fn summary(&self) -> Markup {
         html! {
-            span.diff-counts {
+            strong.changed-total {
                 span { (self.files.len()) @if self.truncated { "+" } " " @if self.files.len() == 1 { "file" } @else { "files" } }
-                (counts(self.added, self.removed))
+                " changed"
             }
         }
     }
@@ -169,6 +184,8 @@ impl<'a> Patch<'a> {
                                 summary { "Show line diff" }
                                 (render_lines(&file.lines, &format!("Line diff for {}", file.name)))
                             }
+                        } @else if file.lines.is_empty() {
+                            p.diff-notice { "File metadata changed; no text changes." }
                         } @else {
                             (render_lines(&file.lines, &format!("Diff for {}", file.name)))
                         }
@@ -260,8 +277,8 @@ mod tests {
         ));
         assert_eq!((patch.added, patch.removed), (1, 1));
         assert_eq!(patch.files.len(), 3);
-        assert_eq!(patch.files[0].lines[4].old, Some(4));
-        assert_eq!(patch.files[0].lines[5].new, Some(6));
+        assert_eq!(patch.files[0].lines[2].old, Some(4));
+        assert_eq!(patch.files[0].lines[3].new, Some(6));
         assert_eq!(patch.files[2].name, "after name");
         let html = patch.render(Some("/patch")).into_string();
         assert!(html.contains("&lt;new&gt;"));
@@ -270,11 +287,12 @@ mod tests {
         assert!(html.contains("id=\"file-3\""));
         assert!(!html.contains("Changed files"));
         assert_eq!(html.matches("<details class=\"diff-file\"").count(), 3);
+        assert!(!html.contains("+++ b/a"));
         assert_eq!(html.matches(" open><summary>").count(), 3);
     }
     #[test]
-    fn diffs_start_collapsed_only_above_five_files() {
-        for (files, expanded) in [(5, 5), (6, 0)] {
+    fn small_diffs_open_while_larger_diffs_start_collapsed() {
+        for (files, expanded) in [(1, 1), (5, 5), (6, 0)] {
             let text = (0..files)
                 .map(|i| format!("diff --git a/{i} b/{i}\n@@ -0,0 +1 @@\n+file {i}\n"))
                 .collect::<String>();

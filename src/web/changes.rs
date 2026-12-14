@@ -578,20 +578,19 @@ fn render(
                     }
                     @if query.tab == Tab::Changes {
                         @let target = revision.target_branch.trim_start_matches("refs/heads/").trim_start_matches("refs/remotes/");
-                        @if let Some(previous) = previous {
-                            form.compare-range method="get" action=(&path) {
-                                input type="hidden" name="tab" value="changes";
-                                label for="comparison" { "Compare:" }
-                                select.select id="comparison" name="comparison" {
-                                    option value="previous" selected[incremental] { "Since r" (previous.number) }
-                                    option value="all" selected[!incremental] { "All changes against " (target) }
+                        div.changes-toolbar {
+                            @if let Some(patch) = &patch { (patch.summary()) }
+                            @if let Some(previous) = previous {
+                                form.compare-range method="get" action=(&path) {
+                                    input type="hidden" name="tab" value="changes";
+                                    select.select aria-label="Comparison range" name="comparison" {
+                                        option value="previous" selected[incremental] { "Since r" (previous.number) }
+                                        option value="all" selected[!incremental] { "All changes against " (target) }
+                                    }
+                                    noscript { button.btn type="submit" { "Apply" } }
                                 }
-                                button.btn data-variant="outline" data-size="sm" { "Apply" }
-                            }
-                        } @else { p.review-meta { "All changes against " (target) } }
-                        @if let Some(patch) = &patch {
-                            (patch.summary())
-                            a.btn.patch-download data-variant="outline" data-size="sm" href=(download) { "Download patch" }
+                            } @else { span.review-meta { "Against " (target) } }
+                            @if patch.is_some() { a.patch-download href=(download) { "Download patch" } }
                         }
                         @if let Some(patch) = &patch {
                             div.diff-body { (patch.render(Some(&download))) }
@@ -604,8 +603,8 @@ fn render(
                         }
 
                     } @else if let Some(history) = history {
-                        nav.card aria-label="Revision history" {
-                            div { (history) }
+                        nav.revision-index aria-label="Revision history" {
+                            (history)
                         }
                     } @else {
                         @let changes = ReviewQuery::link(&path, &Tab::Changes, if previous.is_some() { Comparison::All } else { Comparison::Previous });

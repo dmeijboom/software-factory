@@ -408,7 +408,10 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .revision-disclosure summary { cursor: pointer; color: var(--muted-foreground); font-size: .875rem; }
 .revision-disclosure .version-list { margin-top: .375rem; }
 
-.patch-download { margin-block-end: 1rem; }
+.changes-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .75rem; margin-bottom: .75rem; font-size: .875rem; }
+.changed-total { font-weight: 600; }
+.patch-download { margin-inline-start: auto; font-size: .8125rem; color: var(--muted-foreground); text-decoration: underline; }
+.changes-toolbar + .diff-body { gap: .375rem; }
 .diff-body { display: grid; gap: 1rem; }
 .diff-file > summary {
   display: flex;
@@ -589,7 +592,8 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   gap: .5rem;
   font-size: .875rem;
 }
-.compare-range select { width: auto; max-width: 100%; }
+.compare-range select { field-sizing: content; width: auto; max-width: 100%; height: 2rem; }
+.compare-range { max-width: 100%; }
 .review-sidebar > .review-details { margin: 0; min-width: 0; }
 .review-details section > h2 { font-weight: 600; margin-bottom: .5rem; }
 
@@ -617,7 +621,8 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .comment-bubble a { text-decoration: underline; }
 .meta-group + .meta-group { padding-top: .75rem; border-top: 1px solid var(--border); }
 
-.commit-history li { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .25rem .75rem; padding-block: .75rem; }
+.revision-index { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding-inline: .875rem; }
+.commit-history li { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .25rem .75rem; padding-block: .5rem; }
 .commit-history li[hidden] { display: none; }
 .commit-history li + li { border-top: 1px solid var(--border); }
 .commit-subject { font-weight: 600; overflow-wrap: anywhere; }

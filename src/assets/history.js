@@ -62,3 +62,17 @@ for (const button of document.querySelectorAll('button[data-copy]')) {
     }
   });
 }
+
+const comparison = document.querySelector('.compare-range select');
+comparison?.addEventListener('change', () => comparison.form.requestSubmit());
+
+function revealFile() {
+  const target = document.getElementById(location.hash.slice(1));
+  const file = target?.closest('details.diff-file');
+  if (file) {
+    file.open = true;
+    file.scrollIntoView();
+  }
+}
+revealFile();
+window.addEventListener('hashchange', revealFile);
