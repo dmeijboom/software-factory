@@ -1882,6 +1882,11 @@ repositories = ["github:example/review-repo"]
             )?;
             assert_eq!(second.revision_id, retry.revision_id);
             assert_eq!(second.number, 2);
+            assert_eq!(
+                second.title.as_deref(),
+                Some("Fix the forwarding regression")
+            );
+            assert_eq!(second.title, retry.title);
             Ok(second.revision_id)
         })
         .await?;
@@ -1965,10 +1970,11 @@ repositories = ["github:example/review-repo"]
     assert!(!body.contains("Submitted checks"));
     let history = review_page(format!("/revisions/{second}?tab=revisions")).await?;
     assert!(history.contains("data-page-size=\"10\""));
-    assert!(
-        history.find("Fix the forwarding regression").unwrap()
-            < history.find("Implement plan").unwrap()
+    let history_path = format!(
+        "href=\"/revisions/{second}\" aria-current=\"page\">Fix the forwarding regression</a>"
     );
+    assert!(history.contains(&history_path));
+    assert!(history.find(&history_path).unwrap() < history.find("Implement plan").unwrap());
     assert!(history.contains("Submitted <time"));
     let first_changes = review_page(format!("/revisions/{first}?tab=changes")).await?;
     assert!(first_changes.contains("+proposed constraint"));
@@ -1997,6 +2003,7 @@ repositories = ["github:example/review-repo"]
         )));
         assert!(checks.contains(&format!("<dt>Profile</dt><dd><code>{profile}</code>")));
     }
+    assert!(!checks.contains("<h1>Fix the forwarding regression</h1>"));
     assert!(checks.contains("?tab=changes&amp;comparison=all#file-3"));
     assert!(checks.contains("Passed · 1 follow-up"));
     assert!(checks.contains("data-check-state=\"failed\">1 finding / 1 follow-up</span>"));
@@ -2017,6 +2024,7 @@ repositories = ["github:example/review-repo"]
         .and_then(|(_, rest)| rest.split_once("</nav>"))
         .map(|(tabs, _)| tabs)
         .ok_or_else(|| anyhow::anyhow!("Missing revision tabs"))?;
+    assert!(revision_tabs.contains(">Overview</a>"));
     assert!(
         matches!((revision_tabs.find("?tab=changes"), revision_tabs.find("?tab=revisions")),
         (Some(changes), Some(checks)) if checks < changes)

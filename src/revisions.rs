@@ -314,7 +314,7 @@ pub struct Verification {
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 pub struct Submission {
-    /// Short single-line summary of what changed in this revision (up to 120 characters). Defaults to the commit subject in history.
+    /// Revision history label (1–120 characters, one line). Agents should supply a fresh title based on what changed since the previous revision, or summarize the initial implementation for a first submission. If omitted, history shows the commit subject.
     pub title: Option<String>,
     /// Stable Kaneo ticket ID.
     pub ticket_id: String,

@@ -249,7 +249,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Record a committed Git snapshot of the current approved plan for local human review. Retains the snapshot locally and returns a review URL and check_cursor. After submission, watch with factory_watch_review in Pi, or wait_for_revision_review in other clients. Does not push or open a PR."
+        description = "Record a committed Git snapshot of the current approved plan for local human review. When submitting as an agent, always pass a title describing the changes in this round rather than reusing the plan title or an unchanged commit subject. Retains the snapshot locally and returns a review URL and check_cursor. After submission, watch with factory_watch_review in Pi, or wait_for_revision_review in other clients. Does not push or open a PR."
     )]
     async fn submit_revision(
         &self,

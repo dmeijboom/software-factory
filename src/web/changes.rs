@@ -509,11 +509,6 @@ fn render(
         format!("{path}/patch")
     };
     let link = |tab| ReviewQuery::link(&path, tab, query.comparison);
-    let failed = revision
-        .checks
-        .iter()
-        .filter(|check| matches!(check.status, Status::Failed | Status::Errored))
-        .count();
     Ok(review_layout(
         title,
         html! {
@@ -544,9 +539,7 @@ fn render(
             div.review-grid {
                 div.review-content {
                     nav.review-tabs aria-label="Revision content" {
-
-                        @let checks_label = if query.tab != Tab::Overview && failed > 0 { format!("Overview · {failed} failed") } else { "Overview".into() };
-                        (review_tab(&checks_label, &link(&Tab::Overview), query.tab == Tab::Overview, None))
+                        (review_tab("Overview", &link(&Tab::Overview), query.tab == Tab::Overview, None))
                         (review_tab("Revisions", &link(&Tab::Revisions), query.tab == Tab::Revisions, Some(revision.history.len())))
                         (review_tab("Changes", &link(&Tab::Changes), query.tab == Tab::Changes, None))
                     }
