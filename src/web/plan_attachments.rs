@@ -42,19 +42,35 @@ pub(super) fn overview(version: &Version, documents: &[(i64, String)]) -> (Marku
                                     diagrams |= has_diagrams;
                                     document
                                 };
-                                details.review-details.plan-attachment-document {
-                                    summary { (attachment.name) span.review-meta { "Markdown" } }
+                                details.plan-attachment-document {
+                                    summary.plan-attachment-tile title=(&attachment.name) {
+                                        span.plan-attachment-preview {
+                                            svg viewBox="0 0 24 24" aria-hidden="true" {
+                                                path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6" {}
+                                            }
+                                        }
+                                        span.plan-attachment-name { (attachment.name) }
+                                        span.visually-hidden { " (Markdown)" }
+                                    }
                                     div.plan-markdown { (document) }
                                 }
                             } @else if let Some(url) = &attachment.url {
-                                a.plan-attachment-tile href=(url) rel="noreferrer" {
-                                    (attachment.name) span.review-meta { "External link ↗" }
+                                a.plan-attachment-tile href=(url) rel="noreferrer" title=(&attachment.name) {
+                                    span.plan-attachment-preview {
+                                        svg viewBox="0 0 24 24" aria-hidden="true" {
+                                            path d="M13 5h6v6 M19 5l-8 8 M10 5H5v14h14v-5" {}
+                                        }
+                                    }
+                                    span.plan-attachment-name { (attachment.name) }
+                                    span.visually-hidden { " (external link)" }
                                 }
                             } @else {
                                 @let src = format!("/reviews/{}/attachments/{position}", version.version);
-                                a.plan-attachment-tile href=(&src) {
-                                    img.plan-attachment-thumbnail src=(&src) alt="" loading="lazy";
-                                    (attachment.name)
+                                a.plan-attachment-tile href=(&src) title=(&attachment.name) {
+                                    span.plan-attachment-preview {
+                                        img.plan-attachment-thumbnail src=(&src) alt="" loading="lazy";
+                                    }
+                                    span.plan-attachment-name { (attachment.name) }
                                 }
                             }
                         }
