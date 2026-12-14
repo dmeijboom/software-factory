@@ -100,6 +100,64 @@ fn js(content: &'static str) -> impl IntoResponse {
     )
 }
 
+fn timestamp(utc: &str) -> Markup {
+    timestamp_at(utc, jiff::Timestamp::now())
+}
+
+fn timestamp_at(utc: &str, now: jiff::Timestamp) -> Markup {
+    let datetime = format!("{}Z", utc.replace(' ', "T"));
+    let Ok(instant) = datetime.parse::<jiff::Timestamp>() else {
+        return html! { (utc) };
+    };
+    let seconds = instant.as_second() - now.as_second();
+    let elapsed = seconds.abs();
+    let (size, unit) = match elapsed {
+        31_536_000.. => (31_536_000, "year"),
+        2_592_000.. => (2_592_000, "month"),
+        86_400.. => (86_400, "day"),
+        3600.. => (3600, "hour"),
+        60.. => (60, "minute"),
+        _ => (1, "second"),
+    };
+    let n = elapsed / size;
+    let title = instant
+        .in_tz("Europe/Amsterdam")
+        .map(|local| {
+            local
+                .strftime("%d %b %Y, %H:%M:%S %Z (Europe/Amsterdam)")
+                .to_string()
+        })
+        .unwrap_or_else(|_| format!("{utc} UTC"));
+    html! {
+        time datetime=(datetime) title=(title) {
+            @if seconds == 0 { "just now" } @else {
+                @if seconds > 0 { "in " } (n) " " (unit) @if n != 1 { "s" } @if seconds < 0 { " ago" }
+            }
+        }
+    }
+}
+
+#[test]
+fn renders_amsterdam_time_without_javascript() {
+    for (utc, now, clock, label) in [
+        (
+            "2026-03-29 00:59:00",
+            "2026-03-29T01:01:00Z",
+            "01:59:00 CET",
+            "2 minutes ago",
+        ),
+        (
+            "2026-03-29 01:00:00",
+            "2026-03-29T00:00:00Z",
+            "03:00:00 CEST",
+            "in 1 hour",
+        ),
+    ] {
+        let markup = timestamp_at(utc, now.parse().unwrap()).into_string();
+        assert!(markup.contains(clock) && markup.contains(label), "{markup}");
+    }
+}
+
 pub fn layout(title: &str, content: Markup, diagrams: bool) -> Html<String> {
     review_layout(title, content, diagrams, "Plan review")
 }
@@ -367,7 +425,7 @@ fn render_review(
                             section.card aria-labelledby="cancelled" {
                                 header {
                                     h2 id="cancelled" { "Plan cancelled" }
-                                    p { "Cancelled by " (by) " · " (at) " UTC" }
+                                    p { "Cancelled by " (by) " · " (timestamp(at)) }
                                 }
                                 @if reason.is_some() || !matches!(review, Decision::Pending) {
                                     div {
@@ -466,7 +524,7 @@ fn run_facts(trace: RunTrace<'_>) -> Markup {
         }
         @if let Some(agent) = trace.agent {
             dl.run-context {
-                div { dt { "Submitted" } dd { time datetime=(format!("{}Z", trace.submitted_at.replace(' ', "T"))) { (trace.submitted_at) " UTC" } } }
+                div { dt { "Submitted" } dd { (timestamp(trace.submitted_at)) } }
                 @if let Some(reasoning) = &agent.reasoning { div { dt { "Reasoning" } dd { (reasoning) } } }
                 @if let Some(session) = &agent.session_id { div { dt { "Session" } dd { code { (session) } } } }
                 @if let Some(peer) = trace.mcp_client {

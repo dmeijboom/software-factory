@@ -52,10 +52,11 @@
             };
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [ pkgs.pkg-config pkgs.makeBinaryWrapper ];
+            TZDIR = "${pkgs.tzdata}/share/zoneinfo";
             nativeCheckInputs = [ pkgs.git pkgs.difftastic ];
             buildInputs = [ pkgs.sqlite ];
             postFixup = ''
-              wrapProgram "$out/bin/${manifest.package.name}" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.ripgrep pkgs.fd pkgs.difftastic ]}
+              wrapProgram "$out/bin/${manifest.package.name}" --set-default TZDIR "$TZDIR" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.ripgrep pkgs.fd pkgs.difftastic ]}
               ln -s ${manifest.package.name} "$out/bin/agents"
             '';
             meta.mainProgram = manifest.package.name;

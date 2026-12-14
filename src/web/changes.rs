@@ -207,7 +207,7 @@ fn snapshot_bar(revision: &Revision) -> maud::Markup {
                 div { dt { "Reviewed range" } dd { (short_sha(&revision.base_sha)) " → " (short_sha(&revision.head_sha)) } }
             }
             dl.run-context {
-                div { dt { "Submitted" } dd { (revision.submitted_at) " UTC" } }
+                div { dt { "Submitted" } dd { (super::timestamp(&revision.submitted_at)) } }
                 @if let Some(by) = &revision.reviewed_by { div { dt { "Reviewer" } dd { (by) } } }
             }
     }
@@ -276,7 +276,7 @@ fn comment(id: &str, author: &str, at: &str, body: &str, links: maud::Markup) ->
         article.evidence-comment id=(id) aria-label="Agent comment" {
             div.comment-avatar { (harness.icon()) }
             div.comment-bubble {
-                header { strong { (harness.name) } span { "commented · " (at) " UTC" } }
+                header { strong { (harness.name) } span { "commented · " (super::timestamp(at)) } }
                 div.verification-note { (crate::markdown::render_note(body)) }
                 (links)
             }
@@ -530,7 +530,7 @@ fn render(
                         section.card {
                             header {
                                 h2 { "Review decision" }
-                                p { (label) " by " (by) @if let Some(at) = &revision.decided_at { " · " (at) " UTC" } }
+                                p { (label) " by " (by) @if let Some(at) = &revision.decided_at { " · " (super::timestamp(at)) } }
                             }
                             @if let Some(feedback) = &revision.feedback { div.plan-text { (feedback) } }
                         }
