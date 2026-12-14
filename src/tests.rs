@@ -1028,7 +1028,12 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             "Approve revision 1",
         ),
         ("/".into(), "Review code: revision 2", "Revision history"),
-        ("/revisions/2".into(), "Check results", "Since r1"),
+        ("/revisions/2".into(), "Check results", "Revision history"),
+        (
+            "/revisions/2?tab=revisions".into(),
+            "Revision history",
+            "Check results",
+        ),
         (
             "/revisions/2?tab=checks".into(),
             "No checks for this review.",
@@ -1083,7 +1088,9 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(!body.contains("Git diff"));
         }
         if path.ends_with("?tab=verification") {
-            assert!(body.contains("href=\"/revisions/2?tab=checks\" aria-current=\"page\">Checks"));
+            assert!(
+                body.contains("href=\"/revisions/2?tab=overview\" aria-current=\"page\">Overview")
+            );
             assert!(!body.contains("meta=snapshot"));
             assert!(body.contains("Check results"));
             for text in [
@@ -1835,7 +1842,7 @@ repositories = ["github:example/review-repo"]
     );
     assert!(body.contains("<li>Production &lt;ingress&gt; not verified.</li>"));
     assert!(body.contains(&format!(
-        "href=\"/revisions/{first}?tab=checks#verification\""
+        "href=\"/revisions/{first}?tab=overview#verification\""
     )));
     assert!(!body.contains("Submitted checks"));
     let first_changes = review_page(format!("/revisions/{first}?tab=changes")).await?;
@@ -1866,7 +1873,7 @@ repositories = ["github:example/review-repo"]
         .map(|(tabs, _)| tabs)
         .ok_or_else(|| anyhow::anyhow!("Missing revision tabs"))?;
     assert!(
-        matches!((revision_tabs.find("?tab=changes"), revision_tabs.find("?tab=checks")),
+        matches!((revision_tabs.find("?tab=changes"), revision_tabs.find("?tab=revisions")),
         (Some(changes), Some(checks)) if checks < changes)
     );
     assert!(large_revision.contains("Download patch"));

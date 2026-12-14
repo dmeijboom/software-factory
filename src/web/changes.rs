@@ -14,8 +14,9 @@ use crate::{
 #[serde(rename_all = "snake_case")]
 enum Tab {
     #[default]
-    #[serde(alias = "verification")]
-    Checks,
+    #[serde(alias = "verification", alias = "checks")]
+    Overview,
+    Revisions,
     Changes,
 }
 
@@ -37,7 +38,8 @@ pub(super) struct ReviewQuery {
 impl ReviewQuery {
     fn link(path: &str, tab: &Tab, comparison: Comparison) -> String {
         let tab = match tab {
-            Tab::Checks => "checks",
+            Tab::Overview => "overview",
+            Tab::Revisions => "revisions",
             Tab::Changes => "changes",
         };
         let range = if comparison == Comparison::All {
@@ -62,6 +64,7 @@ pub(super) async fn review(
     Query(query): Query<ReviewQuery>,
 ) -> Result<Html<String>, WebError> {
     let show_changes = query.tab == Tab::Changes;
+    let show_overview = query.tab == Tab::Overview;
     let comparison = query.comparison;
     let (revision, diff, can_approve) = db
         .run(move |conn| {
@@ -70,10 +73,11 @@ pub(super) async fn review(
             tx.commit()?;
             let can_approve = revision.has_changes() == Ok(true);
             let needs_preview = show_changes
-                || revision
-                    .checks
-                    .iter()
-                    .any(|check| check.findings.iter().any(|finding| finding.path.is_some()));
+                || show_overview
+                    && revision
+                        .checks
+                        .iter()
+                        .any(|check| check.findings.iter().any(|finding| finding.path.is_some()));
             let previous = (show_changes && comparison == Comparison::Previous)
                 .then(|| revision.previous(id))
                 .flatten();
@@ -255,26 +259,23 @@ pub(super) fn check_results(
 
 fn verification(revision: &Revision) -> maud::Markup {
     html! {
-        section.card id="verification" aria-labelledby="verification-heading" {
-            header {
-                h2 id="verification-heading" { "Reported by submitter" }
-                p { "Evidence provided with this revision; not independently verified." }
-            }
-            div {
-                @if let Some(verification) = revision.verification() {
+        @if let Some(verification) = revision.verification() {
+            @let harness = crate::harness::Harness::from_client(revision.run.agent.as_ref().map_or("Submitting agent", |agent| &agent.name));
+            article.evidence-comment id="verification" aria-label="Submitter comment" {
+                div.comment-avatar { (harness.icon()) }
+                div.comment-bubble {
+                    header { strong { (harness.name) } span { "commented · " (revision.submitted_at) " UTC" } }
                     div.verification-note { (crate::markdown::render_note(&verification.note)) }
                     @if !verification.earlier_revisions.is_empty() {
                         p { "Earlier evidence:" }
                         ul {
                             @for id in verification.earlier_revisions {
                                 @if let Some(entry) = revision.history.iter().find(|entry| entry.id == id) {
-                                    li { a href=(format!("/revisions/{id}?tab=checks#verification")) { "Revision " (entry.number) } }
+                                    li { a href=(format!("/revisions/{id}?tab=overview#verification")) { "Revision " (entry.number) } }
                                 }
                             }
                         }
                     }
-                } @else {
-                    p.review-meta { "No verification note was submitted." }
                 }
             }
         }
@@ -458,8 +459,9 @@ fn render(
                 div.review-content {
                     nav.review-tabs aria-label="Revision content" {
 
-                        @let checks_label = if query.tab != Tab::Checks && failed > 0 { format!("Checks · {failed} failed") } else { "Checks".into() };
-                        (review_tab(&checks_label, &link(&Tab::Checks), query.tab == Tab::Checks, None))
+                        @let checks_label = if query.tab != Tab::Overview && failed > 0 { format!("Overview · {failed} failed") } else { "Overview".into() };
+                        (review_tab(&checks_label, &link(&Tab::Overview), query.tab == Tab::Overview, None))
+                        (review_tab("Revisions", &link(&Tab::Revisions), query.tab == Tab::Revisions, Some(revision.history.len())))
                         (review_tab("Changes", &link(&Tab::Changes), query.tab == Tab::Changes, None))
                     }
                     @if query.tab == Tab::Changes {
@@ -489,9 +491,14 @@ fn render(
                             p.review-meta { "No changes between the recorded base and head." }
                         }
 
+                    } @else if query.tab == Tab::Revisions {
+                    nav.card aria-labelledby="revision-history" {
+                        header { h2 id="revision-history" { "Revision history" } }
+                        div { (history_list(&revision.history, Some(id))) }
+                    }
                     } @else {
                         @let changes = ReviewQuery::link(&path, &Tab::Changes, if previous.is_some() { Comparison::All } else { Comparison::Previous });
-                        (check_results(&revision.checks, &link(&Tab::Checks), patch.as_ref().map(|patch| (changes.as_str(), patch))))
+                        (check_results(&revision.checks, &link(&Tab::Overview), patch.as_ref().map(|patch| (changes.as_str(), patch))))
                         (verification(revision))
                     }
                 }
@@ -532,16 +539,13 @@ fn render(
                         summary { "Revision details" }
                         @if let Some(source) = adoption { (adoption_summary(source, revision, entry, label)) }
                         @else {
-                            section { h2 { "Submission" }
+                            section.meta-group aria-label="Submission" {
                                 (run_facts(RunTrace { requester: revision.run.requester.as_ref(), agent: revision.run.agent.as_ref(), mcp_client: revision.run.mcp_client.as_ref(), submitted_by: None, reviewed_by: revision.reviewed_by.as_deref(), submitted_at: &revision.submitted_at }))
                             }
                         }
-                        section { h2 { "Git snapshot" } (snapshot_bar(revision)) }
+                        section.meta-group aria-label="Git snapshot" { (snapshot_bar(revision)) }
                     }
-                    nav.card aria-labelledby="revision-history" {
-                        header { h2 id="revision-history" { "Revision history" } }
-                        div { (history_list(&revision.history, Some(id))) }
-                    }
+
                 }
             }
         },
