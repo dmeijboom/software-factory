@@ -27,6 +27,7 @@ let
 in
 {
   packages = with pkgs; [
+    difftastic
     fd
     git
     python314

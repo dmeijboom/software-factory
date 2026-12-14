@@ -1,3 +1,4 @@
+use crate::git::semantic;
 use maud::{Markup, html};
 
 #[derive(Default)]
@@ -11,6 +12,7 @@ pub(super) struct Patch<'a> {
 struct File<'a> {
     name: &'a str,
     notice: Option<&'static str>,
+    semantic: Option<&'a semantic::Diff>,
     lines: Vec<Line<'a>>,
     added: usize,
     removed: usize,
@@ -33,6 +35,7 @@ impl<'a> Patch<'a> {
                 patch.files.push(File {
                     name,
                     notice: None,
+                    semantic: None,
                     lines: Vec::new(),
                     added: 0,
                     removed: 0,
@@ -44,6 +47,7 @@ impl<'a> Patch<'a> {
                 patch.files.push(File {
                     name: "Patch",
                     notice: None,
+                    semantic: None,
                     lines: Vec::new(),
                     added: 0,
                     removed: 0,
@@ -110,6 +114,7 @@ impl<'a> Patch<'a> {
         for entry in &preview.files {
             if let Some(mut file) = Self::parse(&entry.text).files.into_iter().next() {
                 file.notice = entry.notice;
+                file.semantic = entry.semantic.as_ref();
                 file.added = entry.added;
                 file.removed = entry.removed;
                 patch.added += file.added;
@@ -158,6 +163,12 @@ impl<'a> Patch<'a> {
                                 (notice)
                                 @if let Some(download) = download { " " a href=(download) { "Download the full patch." } }
                             }
+                        } @else if let Some(semantic) = file.semantic {
+                            (render_semantic(semantic, file.name))
+                            details.diff-raw {
+                                summary { "Show line diff" }
+                                (render_lines(&file.lines, &format!("Line diff for {}", file.name)))
+                            }
                         } @else {
                             (render_lines(&file.lines, &format!("Diff for {}", file.name)))
                         }
@@ -166,6 +177,44 @@ impl<'a> Patch<'a> {
             }
             @if let Some(download) = download.filter(|_| self.truncated) {
                 p.review-meta { "More files are available in the " a href=(download) { "full patch" } "." }
+            }
+        }
+    }
+}
+
+fn render_semantic(diff: &semantic::Diff, path: &str) -> Markup {
+    html! {
+        @match diff {
+            semantic::Diff::Unchanged => { p.diff-notice { "No syntax changes." } }
+            semantic::Diff::Changed(chunks) => {
+                pre.diff-lines.diff-semantic tabindex="0" aria-label=(format!("Syntax diff for {path}")) {
+                    @for chunk in chunks {
+                        span.diff-chunk {
+                            @for [old, new] in chunk {
+                                @if let Some(line) = old { (render_semantic_line(line, false)) }
+                                @if let Some(line) = new { (render_semantic_line(line, true)) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_semantic_line(line: &semantic::Line, added: bool) -> Markup {
+    let mut end = 0;
+    html! {
+        span.diff-line data-tone=(if added { "addition" } else { "deletion" }) {
+            span.diff-number aria-hidden="true" { @if !added { (line.number) } }
+            span.diff-number aria-hidden="true" { @if added { (line.number) } }
+            span.diff-text {
+                @for change in &line.changes {
+                    @let start = std::mem::replace(&mut end, change.end);
+                    (&line.text[start..change.start])
+                    mark { (&line.text[change.clone()]) }
+                }
+                (&line.text[end..])
             }
         }
     }

@@ -1,3 +1,5 @@
+pub(crate) mod semantic;
+
 use std::process::Command;
 
 pub fn reviewer_name() -> Option<String> {
@@ -302,6 +304,7 @@ pub struct ReviewPreview {
 }
 
 pub struct PreviewFile {
+    pub(crate) semantic: Option<semantic::Diff>,
     pub text: String,
     pub notice: Option<&'static str>,
     pub added: usize,
@@ -352,6 +355,7 @@ impl PreviewBuffer {
                 .truncate(self.header_end.unwrap_or(self.text.len()).min(16 * 1024));
         }
         PreviewFile {
+            semantic: None,
             text: String::from_utf8_lossy(&self.text).into_owned(),
             notice,
             added: self.added,
@@ -403,7 +407,12 @@ fn read_preview(mut reader: impl std::io::BufRead) -> std::io::Result<ReviewPrev
     Ok(preview)
 }
 
-pub fn review_preview(root: &str, base: &str, head: &str) -> Result<ReviewPreview, &'static str> {
+pub fn review_preview(
+    root: &str,
+    base: &str,
+    head: &str,
+    semantic: bool,
+) -> Result<ReviewPreview, &'static str> {
     use std::{io::BufReader, process::Stdio};
 
     let mut child = revision_diff_command(
@@ -412,6 +421,7 @@ pub fn review_preview(root: &str, base: &str, head: &str) -> Result<ReviewPrevie
         head,
         &[
             "--patch",
+            "--full-index",
             "--src-prefix=a/",
             "--dst-prefix=b/",
             "--submodule=short",
@@ -434,7 +444,11 @@ pub fn review_preview(root: &str, base: &str, head: &str) -> Result<ReviewPrevie
     if !truncated && !status.success() {
         return Err(SNAPSHOT_UNAVAILABLE);
     }
-    preview
+    let mut preview = preview?;
+    if semantic {
+        semantic::populate(root, &mut preview);
+    }
+    Ok(preview)
 }
 
 pub fn review_patch(root: &str, base: &str, head: &str) -> Result<std::fs::File, &'static str> {

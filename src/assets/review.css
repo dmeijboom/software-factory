@@ -379,7 +379,7 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 
 .patch-download { margin-block-end: 1rem; }
 .diff-body { display: grid; gap: 1rem; }
-.diff-file summary {
+.diff-file > summary {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -390,10 +390,10 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   font-size: .875rem;
 }
 .diff-file { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
-.diff-file summary { cursor: pointer; list-style: none; border-radius: inherit; background: var(--muted); }
-.diff-file summary::-webkit-details-marker { display: none; }
-.diff-file summary:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-.diff-file[open] summary { border-bottom: 1px solid var(--border); border-end-start-radius: 0; border-end-end-radius: 0; }
+.diff-file > summary { cursor: pointer; list-style: none; border-radius: inherit; background: var(--muted); }
+.diff-file > summary::-webkit-details-marker { display: none; }
+.diff-file > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.diff-file[open] > summary { border-bottom: 1px solid var(--border); border-end-start-radius: 0; border-end-end-radius: 0; }
 .diff-file-name { display: flex; align-items: center; gap: .625rem; min-width: 0; font-weight: 600; }
 .diff-file-name::before {
   content: "";
@@ -412,19 +412,25 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .diff-removed { color: light-dark(#991b1b, #fca5a5); }
 
 .diff-lines {
-  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: .8125rem;
   line-height: 1.6;
   tab-size: 4;
 }
-.diff-line { display: grid; grid-template-columns: 5ch 5ch 1fr; min-width: 100%; width: max-content; }
+.diff-line { display: grid; grid-template-columns: 5ch 5ch minmax(0, 1fr); }
 .diff-number { text-align: right; padding-inline-end: .5ch; color: var(--muted-foreground); user-select: none; }
 .diff-text { padding-inline: .5rem; }
 .diff-line[data-tone="addition"] { background: light-dark(#dff4e3, #193c28); }
 .diff-line[data-tone="deletion"] { background: light-dark(#ffe5e5, #502524); }
 .diff-line[data-tone="hunk"] { background: var(--muted); color: var(--muted-foreground); }
 .diff-line[data-tone="meta"] { color: var(--muted-foreground); }
+.diff-chunk { display: block; }
+.diff-chunk + .diff-chunk { border-top: 1px solid var(--border); }
+.diff-semantic mark { color: inherit; background: light-dark(#ade2b8, #28643a); }
+.diff-semantic [data-tone="deletion"] mark { background: light-dark(#ffbaba, #823c3c); }
+.diff-raw > summary { cursor: pointer; padding: .5rem .75rem; font-size: .8125rem; }
 .review-content { min-width: 0; }
 .review-tabs {
   display: flex;

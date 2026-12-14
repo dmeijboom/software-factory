@@ -52,10 +52,10 @@
             };
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [ pkgs.pkg-config pkgs.makeBinaryWrapper ];
-            nativeCheckInputs = [ pkgs.git ];
+            nativeCheckInputs = [ pkgs.git pkgs.difftastic ];
             buildInputs = [ pkgs.sqlite ];
             postFixup = ''
-              wrapProgram "$out/bin/${manifest.package.name}" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.ripgrep pkgs.fd ]}
+              wrapProgram "$out/bin/${manifest.package.name}" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.ripgrep pkgs.fd pkgs.difftastic ]}
               ln -s ${manifest.package.name} "$out/bin/agents"
             '';
             meta.mainProgram = manifest.package.name;

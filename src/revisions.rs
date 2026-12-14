@@ -62,8 +62,12 @@ impl Revision {
         self.history.get(index + 1)
     }
 
-    pub fn preview(&self, base: &str) -> Result<crate::git::ReviewPreview, &'static str> {
-        crate::git::review_preview(&self.plan.workspace.root, base, &self.head_sha)
+    pub fn preview(
+        &self,
+        base: &str,
+        semantic: bool,
+    ) -> Result<crate::git::ReviewPreview, &'static str> {
+        crate::git::review_preview(&self.plan.workspace.root, base, &self.head_sha, semantic)
     }
 
     pub fn has_changes(&self) -> Result<bool, &'static str> {

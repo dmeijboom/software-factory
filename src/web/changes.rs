@@ -100,9 +100,9 @@ pub(super) async fn review(
                 .then(|| revision.previous(id))
                 .flatten();
             let base = previous.map_or(revision.base_sha.as_str(), |entry| &entry.head_sha);
-            let diff = needs_preview.then(|| revision.preview(base));
-            let snapshot_diff =
-                (show_snapshot && previous.is_some()).then(|| revision.preview(&revision.base_sha));
+            let diff = needs_preview.then(|| revision.preview(base, show_changes));
+            let snapshot_diff = (show_snapshot && previous.is_some())
+                .then(|| revision.preview(&revision.base_sha, false));
             Ok((revision, diff, snapshot_diff, can_approve))
         })
         .await?;
