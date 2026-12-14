@@ -303,27 +303,27 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
         let migrations = [
-            include_str!("metadata.sql"),
-            include_str!("git.sql"),
-            include_str!("trace.sql"),
-            include_str!("run.sql"),
-            include_str!("mcp_client.sql"),
-            include_str!("revisions.sql"),
-            include_str!("provenance.sql"),
-            include_str!("agent_runs.sql"),
-            include_str!("plan_agent_runs.sql"),
-            include_str!("checks.sql"),
-            include_str!("implementation.sql"),
-            include_str!("verification.sql"),
-            include_str!("adoption.sql"),
-            include_str!("comments.sql"),
-            include_str!("revision_title.sql"),
+            include_str!("migrations/metadata.sql"),
+            include_str!("migrations/git.sql"),
+            include_str!("migrations/trace.sql"),
+            include_str!("migrations/run.sql"),
+            include_str!("migrations/mcp_client.sql"),
+            include_str!("migrations/revisions.sql"),
+            include_str!("migrations/provenance.sql"),
+            include_str!("migrations/agent_runs.sql"),
+            include_str!("migrations/plan_agent_runs.sql"),
+            include_str!("migrations/checks.sql"),
+            include_str!("migrations/implementation.sql"),
+            include_str!("migrations/verification.sql"),
+            include_str!("migrations/adoption.sql"),
+            include_str!("migrations/comments.sql"),
+            include_str!("migrations/revision_title.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
         }
         if version == 0 {
-            tx.execute_batch(include_str!("schema.sql"))?;
+            tx.execute_batch(include_str!("migrations/schema.sql"))?;
         }
         for migration in migrations.iter().skip(version as usize) {
             tx.execute_batch(migration)?;

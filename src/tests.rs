@@ -432,7 +432,7 @@ async fn migrates_existing_plan_database() -> anyhow::Result<()> {
     let path = dir.path().join("legacy.db");
     {
         let conn = rusqlite::Connection::open(&path)?;
-        conn.execute_batch(include_str!("schema.sql"))?;
+        conn.execute_batch(include_str!("migrations/schema.sql"))?;
         conn.execute_batch(
             "INSERT INTO tickets VALUES ('legacy', 'example/legacy', '/legacy', 'change');
             INSERT INTO versions (ticket_id, number, plan, idempotency_key, state, decided_at)
@@ -441,7 +441,7 @@ async fn migrates_existing_plan_database() -> anyhow::Result<()> {
     }
     {
         let conn = rusqlite::Connection::open(&path)?;
-        conn.execute_batch(include_str!("metadata.sql"))?;
+        conn.execute_batch(include_str!("migrations/metadata.sql"))?;
         conn.execute("UPDATE versions SET submitted_by = 'Old Submitter'", [])?;
     }
     Store::open(path.clone())?
@@ -860,13 +860,13 @@ async fn revision_migration_preserves_existing_plans() -> anyhow::Result<()> {
     let path = dir.path().join("plans.db");
     let legacy = rusqlite::Connection::open(&path)?;
     for migration in [
-        include_str!("schema.sql"),
-        include_str!("metadata.sql"),
-        include_str!("git.sql"),
-        include_str!("trace.sql"),
-        include_str!("run.sql"),
-        include_str!("mcp_client.sql"),
-        include_str!("revisions.sql"),
+        include_str!("migrations/schema.sql"),
+        include_str!("migrations/metadata.sql"),
+        include_str!("migrations/git.sql"),
+        include_str!("migrations/trace.sql"),
+        include_str!("migrations/run.sql"),
+        include_str!("migrations/mcp_client.sql"),
+        include_str!("migrations/revisions.sql"),
     ] {
         legacy.execute_batch(migration)?;
     }
@@ -2158,19 +2158,19 @@ async fn adoption_migration_keeps_revision_checks_and_provenance() -> anyhow::Re
     let path = dir.path().join("v12.db");
     let legacy = rusqlite::Connection::open(&path)?;
     for migration in [
-        include_str!("schema.sql"),
-        include_str!("metadata.sql"),
-        include_str!("git.sql"),
-        include_str!("trace.sql"),
-        include_str!("run.sql"),
-        include_str!("mcp_client.sql"),
-        include_str!("revisions.sql"),
-        include_str!("provenance.sql"),
-        include_str!("agent_runs.sql"),
-        include_str!("plan_agent_runs.sql"),
-        include_str!("checks.sql"),
-        include_str!("implementation.sql"),
-        include_str!("verification.sql"),
+        include_str!("migrations/schema.sql"),
+        include_str!("migrations/metadata.sql"),
+        include_str!("migrations/git.sql"),
+        include_str!("migrations/trace.sql"),
+        include_str!("migrations/run.sql"),
+        include_str!("migrations/mcp_client.sql"),
+        include_str!("migrations/revisions.sql"),
+        include_str!("migrations/provenance.sql"),
+        include_str!("migrations/agent_runs.sql"),
+        include_str!("migrations/plan_agent_runs.sql"),
+        include_str!("migrations/checks.sql"),
+        include_str!("migrations/implementation.sql"),
+        include_str!("migrations/verification.sql"),
     ] {
         legacy.execute_batch(migration)?;
     }

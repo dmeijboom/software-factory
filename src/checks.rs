@@ -198,8 +198,8 @@ mod tests {
              INSERT INTO versions VALUES (1);
              INSERT INTO revisions VALUES (1, '[{\"name\":\"cargo test\",\"status\":\"passed\",\"details\":\"19 tests\"},{\"name\":\"lint\",\"status\":\"skipped\"}]');",
         )?;
-        conn.execute_batch(include_str!("agent_runs.sql"))?;
-        conn.execute_batch(include_str!("plan_agent_runs.sql"))?;
+        conn.execute_batch(include_str!("migrations/agent_runs.sql"))?;
+        conn.execute_batch(include_str!("migrations/plan_agent_runs.sql"))?;
         conn.execute_batch(
             "INSERT INTO agent_runs (plan_version_id, revision_id, agent, profile_json, git_dir, adr_paths_json, state, findings_json, lease_until)
              VALUES (1, NULL, 'plan-review', '{\"model\":\"pi/test\"}', '/repo/.git', '[]', 'completed',
@@ -207,7 +207,7 @@ mod tests {
                     (NULL, 1, 'clean-review', '{}', '/repo/.git', '[]', 'completed', '[]', NULL),
                     (NULL, 1, 'running-review', '{}', '/repo/.git', '[]', 'running', NULL, 42);",
         )?;
-        conn.execute_batch(include_str!("checks.sql"))?;
+        conn.execute_batch(include_str!("migrations/checks.sql"))?;
         let plan = list(&conn, RunOwner::Plan(1))?;
         assert_eq!(plan[0].kind, Kind::Agent);
         assert_eq!(plan[0].status, Status::Failed);

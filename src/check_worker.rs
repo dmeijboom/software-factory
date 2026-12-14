@@ -519,13 +519,13 @@ mod tests {
              INSERT INTO versions VALUES (1);
              INSERT INTO revisions VALUES (1);",
         )?;
-        conn.execute_batch(include_str!("agent_runs.sql"))?;
+        conn.execute_batch(include_str!("migrations/agent_runs.sql"))?;
         conn.execute(
             "INSERT INTO agent_runs (id, revision_id, agent, profile_json, git_dir, adr_paths_json, state, findings_json)
              VALUES (42, 1, 'reviewer', '{}', '/repo/.git', '[]', 'completed', '[]')",
             [],
         )?;
-        conn.execute_batch(include_str!("plan_agent_runs.sql"))?;
+        conn.execute_batch(include_str!("migrations/plan_agent_runs.sql"))?;
         conn.execute(
             "INSERT INTO agent_runs (plan_version_id, agent, profile_json, git_dir, adr_paths_json)
              VALUES (1, 'reviewer', '{}', '/repo/.git', '[]')",
