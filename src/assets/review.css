@@ -597,3 +597,10 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .comment-bubble > :not(header) { margin: .875rem; }
 .comment-bubble a { text-decoration: underline; }
 .meta-group + .meta-group { padding-top: .75rem; border-top: 1px solid var(--border); }
+
+.commit-history li { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .25rem .75rem; padding-block: .75rem; }
+.commit-history li[hidden] { display: none; }
+.commit-history li + li { border-top: 1px solid var(--border); }
+.commit-subject { font-weight: 600; overflow-wrap: anywhere; }
+.commit-subject:hover { text-decoration: underline; }
+.commit-history .review-meta { margin-top: .2rem; font-size: .8125rem; }

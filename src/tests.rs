@@ -1855,6 +1855,10 @@ repositories = ["github:example/review-repo"]
         "href=\"/revisions/{first}?tab=overview#verification\""
     )));
     assert!(!body.contains("Submitted checks"));
+    let history = review_page(format!("/revisions/{second}?tab=revisions")).await?;
+    assert!(history.contains("data-page-size=\"10\""));
+    assert!(history.find("Address feedback").unwrap() < history.find("Implement plan").unwrap());
+    assert!(history.contains("Submitted <time"));
     let first_changes = review_page(format!("/revisions/{first}?tab=changes")).await?;
     assert!(first_changes.contains("+proposed constraint"));
     assert!(!first_changes.contains("Compare changes"));

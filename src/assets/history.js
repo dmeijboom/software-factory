@@ -1,5 +1,5 @@
 for (const list of document.querySelectorAll('[data-history]')) {
-  const pageSize = 5;
+  const pageSize = Number(list.dataset.pageSize || 5);
   const rows = Array.from(list.children);
   if (rows.length <= pageSize) continue;
 

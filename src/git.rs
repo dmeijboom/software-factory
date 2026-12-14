@@ -490,6 +490,37 @@ fn snapshot_git(root: &str) -> Command {
     command
 }
 
+pub fn commit_subjects<'a>(
+    root: &str,
+    heads: impl Iterator<Item = &'a str>,
+) -> std::collections::HashMap<String, String> {
+    let heads: Vec<_> = heads.filter(|head| full_sha(head)).collect();
+    if heads.is_empty() {
+        return Default::default();
+    }
+    let Ok(out) = snapshot_git(root)
+        .args([
+            "log",
+            "--no-walk",
+            "--ignore-missing",
+            "--no-show-signature",
+            "--format=%H%x09%s",
+        ])
+        .args(heads)
+        .arg("--")
+        .output()
+    else {
+        return Default::default();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (sha, subject) = line.split_once('\t')?;
+            (!subject.trim().is_empty()).then(|| (sha.to_owned(), subject.to_owned()))
+        })
+        .collect()
+}
+
 pub fn snapshot(
     root: &str,
     plan_base: &str,

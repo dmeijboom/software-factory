@@ -65,8 +65,9 @@ pub(super) async fn review(
 ) -> Result<Html<String>, WebError> {
     let show_changes = query.tab == Tab::Changes;
     let show_overview = query.tab == Tab::Overview;
+    let show_history = query.tab == Tab::Revisions;
     let comparison = query.comparison;
-    let (revision, diff, can_approve, comments) = db
+    let (revision, diff, can_approve, comments, history) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let revision = revisions::get(&tx, id)?;
@@ -88,13 +89,15 @@ pub(super) async fn review(
                 .flatten();
             let base = previous.map_or(revision.base_sha.as_str(), |entry| &entry.head_sha);
             let diff = needs_preview.then(|| revision.preview(base, show_changes));
-            Ok((revision, diff, can_approve, comments))
+            let history = show_history.then(|| commit_history(&revision, id));
+            Ok((revision, diff, can_approve, comments, history))
         })
         .await?;
     render(
         id,
         &revision,
         &comments,
+        history,
         diff,
         can_approve,
         reviewer.is_some(),
@@ -186,6 +189,27 @@ fn history_list(history: &[revisions::Entry], selected: Option<i64>) -> maud::Ma
                             a href=(format!("/revisions/{}", item.id)) { "Revision " (item.number) }
                         }
                         @if index == 0 { small.review-meta { "Latest" } }
+                    }
+                    span.badge data-variant=(variant) { (label) }
+                }
+            }
+        }
+    }
+}
+
+fn commit_history(revision: &Revision, selected: i64) -> maud::Markup {
+    let subjects = crate::git::commit_subjects(
+        &revision.root,
+        revision.history.iter().map(|e| e.head_sha.as_str()),
+    );
+    html! {
+        ol.commit-history data-history="Revision history" data-page-size="10" {
+            @for (i, entry) in revision.history.iter().enumerate() {
+                @let (label, variant) = status(&entry.state, i == 0);
+                li {
+                    div {
+                        a.commit-subject href=(format!("/revisions/{}", entry.id)) aria-current=[(entry.id == selected).then_some("page")] { (subjects.get(&entry.head_sha).map(String::as_str).unwrap_or("Commit message unavailable")) }
+                        p.review-meta { "Submitted " (super::timestamp(&entry.submitted_at)) " · r" (entry.number) " · " (short_sha(&entry.head_sha)) }
                     }
                     span.badge data-variant=(variant) { (label) }
                 }
@@ -405,6 +429,7 @@ fn render(
     id: i64,
     revision: &Revision,
     comments: &[revisions::Comment],
+    history: Option<maud::Markup>,
     diff: Option<Result<crate::git::ReviewPreview, &str>>,
     can_approve: bool,
     has_reviewer: bool,
@@ -512,10 +537,10 @@ fn render(
                             p.review-meta { "No changes between the recorded base and head." }
                         }
 
-                    } @else if query.tab == Tab::Revisions {
+                    } @else if let Some(history) = history {
                     nav.card aria-labelledby="revision-history" {
                         header { h2 id="revision-history" { "Revision history" } }
-                        div { (history_list(&revision.history, Some(id))) }
+                        div { (history) }
                     }
                     } @else {
                         @let changes = ReviewQuery::link(&path, &Tab::Changes, if previous.is_some() { Comparison::All } else { Comparison::Previous });
