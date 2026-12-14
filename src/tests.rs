@@ -1050,6 +1050,28 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         let body = to_bytes(response.into_body(), 262_144).await?;
         let body = std::str::from_utf8(&body)?;
         assert!(body.contains(expected), "{path}: {expected}");
+        if path != "/" {
+            let header = body
+                .split_once("<header class=\"review-header\">")
+                .unwrap()
+                .1
+                .split_once("</header>")
+                .unwrap()
+                .0;
+            assert!(header.contains("</span>agents<span"));
+            if path.starts_with("/revisions/") {
+                assert!(
+                    header.contains(&format!("href=\"/reviews/{}\">Plan v1</a>", plan.version))
+                );
+                assert!(header.contains("aria-current=\"page\">Code r"));
+            } else {
+                assert!(header.contains("aria-current=\"page\">Plan v1"));
+            }
+            assert!(
+                header.contains("href=\"https://kaneo.example/eng/42\">ENG-42</a>"),
+                "{path}"
+            );
+        }
         if path == "/revisions/2" || path.ends_with("?tab=checks") {
             assert!(!body.contains("Your Git name"));
             assert!(body.contains("href=\"/revisions/2\" aria-current=\"page\""));
@@ -1057,7 +1079,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(!body.contains("Submitted checks"));
             assert!(!body.contains("Agent checks"));
             assert!(!body.contains("id=\"verification\""));
-            assert!(body.contains("Your decision"));
+            assert!(body.contains("id=\"decision\""));
             assert!(!body.contains("Git diff"));
         }
         if path.ends_with("?tab=verification") {
@@ -1071,7 +1093,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
                 "<li>lint: failed:",
                 "integration: skipped",
                 "&lt;failure&gt;",
-                "Your decision",
+                "id=\"decision\"",
             ] {
                 assert!(body.contains(text), "{path}: {text}");
             }
@@ -1152,7 +1174,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             "href=\"/reviews/{}\">Open current plan",
             newer.version
         )));
-        assert!(!body.contains("Your decision"));
+        assert!(!body.contains("id=\"decision\""));
     }
     Ok(())
 }

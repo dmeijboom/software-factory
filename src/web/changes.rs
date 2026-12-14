@@ -442,26 +442,18 @@ fn render(
     Ok(review_layout(
         title,
         html! {
-            header.review-header {
-                div.review-title {
-                    h1 { (title) }
-                    span.badge data-variant=(variant) { (label) }
-                    span.badge data-variant="outline" { "Revision " (entry.number) }
-                }
-                div.review-meta.review-context {
-                    @if let Some(source) = adoption {
-                        span.badge data-variant="outline" { "Adopted from GitHub" }
-                        a href=(&source.pr_url) { "Original PR" }
-                        @let key = source.kaneo.ticket_key.as_deref().unwrap_or(&revision.ticket_id);
-                        @if let Some(url) = &source.kaneo.url {
-                            a href=(url) { (key) }
-                        } @else { span { (key) } }
-                    } @else if let Some(plan) = plan {
-                        a href=(format!("/reviews/{}", plan.version)) { "Plan version " (plan.number) }
-                    }
-                    (super::repository_link(&crate::git::repository(&revision.repo)))
+            @let ticket = adoption.map(|source| &source.kaneo).or_else(|| plan.map(|plan| &plan.kaneo));
+            (super::review_header(title, (ticket.and_then(|t| t.ticket_key.as_deref()).unwrap_or(&revision.ticket_id), ticket.and_then(|t| t.url.as_deref())), &crate::git::repository(&revision.repo), plan, format!("Code r{}", entry.number), (label, variant)))
+            div.related-review {
+                @if let Some(source) = adoption {
+                    span.badge data-variant="outline" { "Adopted from GitHub" }
+                    a.btn data-variant="outline" data-size="sm" href=(&source.pr_url) { "Open original PR →" }
+                } @else if let Some(plan) = plan {
+                    a.btn data-variant="outline" data-size="sm" href=(format!("/reviews/{}", plan.version)) { "Open plan version " (plan.number) " →" }
                 }
             }
+            details.review-details open[query.meta == MetaTab::Snapshot] {
+                summary { "Review details" }
             @if let Some(source) = adoption {
                 (adoption_summary(source, revision, entry, label))
             } @else {
@@ -481,6 +473,7 @@ fn render(
                 } @else {
                     p.run-facts.review-meta { "No run provenance was recorded for this revision." }
                 }
+            }
             }
             }
             @if let Some(plan) = superseded_plan {
@@ -550,7 +543,7 @@ fn render(
                     @if revision.can_decide(id) {
                         section.card aria-labelledby="decision" {
                             header {
-                                h2 id="decision" { "Your decision" }
+                                h2 id="decision" { "Review decision" }
                                 @if !has_reviewer { p { (MISSING_REVIEWER) } }
                                 @if !can_approve { p { "Approval requires readable Git snapshots with changes." } }
                             }

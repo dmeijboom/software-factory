@@ -144,7 +144,38 @@ pub(crate) fn review_layout(
     )
 }
 
+fn review_header(
+    title: &str,
+    ticket: (&str, Option<&str>),
+    repo: &crate::git::Repository,
+    parent_plan: Option<&Version>,
+    artifact: String,
+    status: (&str, &str),
+) -> Markup {
+    html! {
+        header.review-header {
+            nav.review-crumbs aria-label="Breadcrumb" {
+                a href="/" { "Reviews" }
+                span aria-hidden="true" { "/" }
+                @if let Some(url) = ticket.1.filter(|url| store::http_url(url)) { a href=(url) { (ticket.0) } } @else { span { (ticket.0) } }
+                span aria-hidden="true" { "/" }
+                @if let Some(plan) = parent_plan {
+                    a href=(format!("/reviews/{}", plan.version)) { "Plan v" (plan.number) }
+                    span aria-hidden="true" { "/" }
+                }
+                span aria-current="page" { (artifact) }
+            }
+            h1 { (title) }
+            div.review-context { (repository_link(repo)) span.badge data-variant=(status.1) { (status.0) } }
+        }
+    }
+}
+
 pub fn repository_link(repo: &crate::git::Repository) -> Markup {
+    let short_name = repo
+        .name
+        .rsplit_once('/')
+        .map_or(repo.name.as_str(), |(_, name)| name);
     let icon = html! {
         @if repo.github_checkout {
             span.repository-icon aria-hidden="true" { (PreEscaped(include_str!("assets/github.svg"))) }
@@ -153,11 +184,11 @@ pub fn repository_link(repo: &crate::git::Repository) -> Markup {
     html! {
         @if let Some(url) = &repo.github_url {
             a.repository-link href=(url) {
-                (icon) (repo.name) span.visually-hidden { " on GitHub" }
+                (icon) (short_name) span.visually-hidden { " on GitHub" }
             }
         } @else if repo.github_checkout {
             span.repository-label title="GitHub checkout path; no remote configured" {
-                (icon) (repo.name)
+                (icon) (short_name)
             }
         } @else {
             span { (repo.name) }
@@ -296,30 +327,21 @@ fn render_review(
     let mut response = layout(
         title,
         html! {
-            header.review-header {
-                div.review-title {
-                    h1 { (title) }
-                    span.badge data-variant=(variant) { (status) }
-                    span.badge data-variant="outline" { "Version " (version.number) }
-                }
-                div.review-meta.review-context {
-                    @if let Some(url) = version.kaneo.url.as_deref().filter(|url| store::http_url(url)) {
-                        a href=(url) { (key) }
-                    } @else if key != title {
-                        span { (key) }
-                    }
-                    (repository_link(&repo))
-                    @if let Some(board) = version.kaneo.board_name.as_ref().or(version.kaneo.board_id.as_ref()) { span { (board) } }
-                    @if let Some(branch) = &version.workspace.branch { code { (branch) } }
-                    @if let Some(commit) = git_commit { code title=(commit) { (commit.get(..8).unwrap_or(commit)) } }
-                }
-            }
+            (review_header(title, (key, version.kaneo.url.as_deref()), &repo, None, format!("Plan v{}", version.number), (status, variant)))
             @if current && revisions.first().is_some_and(|revision| revision.plan_version_id == Some(version.version)) {
                 section.card.code-review-callout aria-label="Code review" {
                     div { (changes::revision_summary(revisions)) }
                 }
             }
-            (run_trace(version))
+            details.review-details {
+                summary { "Review details" }
+                div.review-meta.review-context {
+                    @if let Some(board) = version.kaneo.board_name.as_ref().or(version.kaneo.board_id.as_ref()) { span { (board) } }
+                    @if let Some(branch) = &version.workspace.branch { code { (branch) } }
+                    @if let Some(commit) = git_commit { code title=(commit) { (commit.get(..8).unwrap_or(commit)) } }
+                }
+                (run_trace(version))
+            }
             @if !current {
                 section.card.notice aria-label="Older version" {
                     header {
@@ -476,7 +498,7 @@ fn decision_card(
     html! {
         article.card aria-labelledby="decision" {
             header {
-                h2 id="decision" { @if pending { "Your decision" } @else { "Review actions" } }
+                h2 id="decision" { @if pending { "Review decision" } @else { "Review actions" } }
                 @if !has_reviewer { p { (MISSING_REVIEWER) } }
                 @if pending && !git_bound {
                     p { "Submit a Git-based revision to enable approval." }
