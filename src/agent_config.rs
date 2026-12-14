@@ -12,6 +12,7 @@ pub struct Config {
     pub pi: PathBuf,
     pub pi_agent_dir: PathBuf,
     pub credential_env: Vec<String>,
+    pub max_concurrent_checks: u32,
     pub workflows: Vec<Workflow>,
 }
 
@@ -280,6 +281,7 @@ struct File {
     pi: Option<PathBuf>,
     pi_agent_dir: Option<PathBuf>,
     review_model: Option<String>,
+    max_concurrent_checks: Option<u32>,
     #[serde(default)]
     credential_env: Vec<String>,
     #[serde(default)]
@@ -358,6 +360,11 @@ impl Config {
                     .bytes()
                     .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')),
             "credential_env only accepts provider *_API_KEY names"
+        );
+        let max_concurrent_checks = file.max_concurrent_checks.unwrap_or(5);
+        ensure!(
+            max_concurrent_checks > 0,
+            "max_concurrent_checks must be positive"
         );
         let mut profiles = BTreeMap::new();
         for (name, agent) in file.agents {
@@ -536,6 +543,7 @@ impl Config {
             pi,
             pi_agent_dir,
             credential_env: file.credential_env,
+            max_concurrent_checks,
             workflows,
         }))
     }
@@ -572,6 +580,7 @@ mod tests {
 pi = {pi:?}
 pi_agent_dir = {:?}
 review_model = "fixture/shared"
+max_concurrent_checks = 2
 [builtin_agents.language-go]
 enabled = false
 [builtin_agents.helm]
@@ -588,6 +597,7 @@ repositories = ["github:example/repo"]
             ),
         )?;
         let config = Config::discover(Some(&path), None)?.context("missing config")?;
+        assert_eq!(config.max_concurrent_checks, 2);
         assert_eq!(config.workflows.len(), 8);
         let rust = &config.workflows[0];
         assert_eq!(rust.agent, "builtin:language-rust");

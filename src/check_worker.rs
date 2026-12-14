@@ -1,9 +1,12 @@
-use std::{collections::BTreeSet, path::Path, time::Duration};
+use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    task::JoinSet,
+};
 
 use crate::{
     agent_config::{Config, Event, MAX_TIMEOUT, Output, Profile, Repository, Runner, Tool},
@@ -81,16 +84,31 @@ struct Job {
     adr_paths: Vec<String>,
 }
 
-fn claim(conn: &mut Connection) -> Result<Option<Job>, Error> {
+fn claim(conn: &mut Connection, limit: u32) -> Result<Option<Job>, Error> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute("UPDATE checks SET status = 'errored', error = 'Worker stopped before recording a result.', lease_until = NULL WHERE kind = 'agent' AND status = 'running' AND lease_until <= unixepoch()", [])?;
+    // A follow-up check needs the preceding check's finished findings.
     let job = tx
         .query_row(
             "UPDATE checks SET status = 'running', lease_until = unixepoch() + ?1
-        WHERE id = (SELECT id FROM checks WHERE kind = 'agent' AND status = 'queued' ORDER BY id LIMIT 1)
-        AND NOT EXISTS (SELECT 1 FROM checks WHERE kind = 'agent' AND status = 'running')
+        WHERE (SELECT COUNT(*) FROM checks WHERE kind = 'agent' AND status = 'running') < ?2
+        AND id = (
+            SELECT queued.id FROM checks queued
+            LEFT JOIN versions plan ON plan.id = queued.plan_version_id
+            LEFT JOIN revisions revision ON revision.id = queued.revision_id
+            LEFT JOIN revisions prior_revision ON prior_revision.change_id = revision.change_id
+                                              AND prior_revision.number = revision.number - 1
+            WHERE queued.kind = 'agent' AND queued.status = 'queued'
+            AND NOT EXISTS (
+                SELECT 1 FROM checks prior
+                WHERE prior.kind = 'agent' AND prior.name = queued.name
+                AND prior.status IN ('queued', 'running')
+                AND (prior.plan_version_id = plan.previous_version OR prior.revision_id = prior_revision.id)
+            )
+            ORDER BY queued.id LIMIT 1
+        )
         RETURNING id, plan_version_id, revision_id, profile_json, git_dir, adr_paths_json",
-            [MAX_TIMEOUT + 60],
+            params![MAX_TIMEOUT + 60, limit],
             |row| {
                 Ok(Job {
                     id: row.get(0)?,
@@ -136,25 +154,41 @@ fn finish(
 }
 
 pub async fn work(store: Store, config: Config) {
+    let limit = config.max_concurrent_checks;
+    let config = Arc::new(config);
+    let mut jobs = JoinSet::new();
     loop {
-        match store.run(claim).await {
-            Ok(Some(job)) => {
-                let id = job.id;
-                let result = tokio::time::timeout(
-                    Duration::from_secs(job.profile.timeout_seconds.into()),
-                    execute(&store, &config, job),
-                )
-                .await
-                .unwrap_or(Err("Agent run timed out."));
-                if let Err(error) = store.run(move |conn| finish(conn, id, result)).await {
-                    eprintln!("Could not record agent run {id}: {error}");
+        if jobs.len() < limit as usize {
+            match store.run(move |conn| claim(conn, limit)).await {
+                Ok(Some(job)) => {
+                    jobs.spawn(run_job(store.clone(), config.clone(), job));
+                    continue;
                 }
-                continue;
+                Ok(None) => (),
+                Err(error) => eprintln!("Could not claim agent run: {error}"),
             }
-            Ok(None) => (),
-            Err(error) => eprintln!("Could not claim agent run: {error}"),
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::select! {
+            result = jobs.join_next(), if !jobs.is_empty() => {
+                if let Some(Err(error)) = result {
+                    eprintln!("Agent run task stopped: {error}");
+                }
+            }
+            () = tokio::time::sleep(Duration::from_secs(2)), if jobs.len() < limit as usize => (),
+        }
+    }
+}
+
+async fn run_job(store: Store, config: Arc<Config>, job: Job) {
+    let id = job.id;
+    let result = tokio::time::timeout(
+        Duration::from_secs(job.profile.timeout_seconds.into()),
+        execute(&store, &config, job),
+    )
+    .await
+    .unwrap_or(Err("Agent run timed out."));
+    if let Err(error) = store.run(move |conn| finish(conn, id, result)).await {
+        eprintln!("Could not record agent run {id}: {error}");
     }
 }
 

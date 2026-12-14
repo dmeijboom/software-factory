@@ -2,6 +2,7 @@
 pi = "/absolute/path/to/pi"
 pi_agent_dir = "/absolute/path/to/dedicated/pi-agent-config"
 credential_env = ["ANTHROPIC_API_KEY"]
+max_concurrent_checks = 5
 
 [agents.adr-review]
 runner = "pi"

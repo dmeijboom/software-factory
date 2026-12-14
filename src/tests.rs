@@ -1402,6 +1402,10 @@ case "$prompt" in
   *) exit 1 ;;
 esac ;;
 esac
+if [ -e package-lock.json ]; then
+  : > "$PI_CODING_AGENT_DIR/started-$title"
+  while [ ! -e "$PI_CODING_AGENT_DIR/release-checks" ]; do sleep 0.05; done
+fi
 printf '%s\n' '{"type":"response","id":"review","success":true,"data":{"disposition":"started"}}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"A focused <summary>.\",\"findings\":[{\"severity\":\"medium\",\"title\":\"'"$title"'\",\"evidence\":\"<not HTML>.\\n\\n**Fix:** Check the result.\",\"path\":\"feature.txt\",\"line\":1,\"adr\":\"ADR.md\"}]}"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
@@ -1865,10 +1869,44 @@ repositories = ["github:example/review-repo"]
             Ok(second.revision_id)
         })
         .await?;
-    let worker = tokio::spawn(check_worker::work(db.clone(), worker_config));
+    let worker = tokio::spawn(check_worker::work(db.clone(), worker_config.clone()));
+    let other_worker = tokio::spawn(check_worker::work(db.clone(), worker_config));
+    let slots = tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let started = fs::read_dir(dir.path())?
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("started-"))
+                .count();
+            if started >= 5 {
+                assert_eq!(started, 5);
+                let runs = db
+                    .run(move |conn| Ok(checks::list(conn, store::RunOwner::Revision(second))?))
+                    .await?;
+                return Ok::<_, anyhow::Error>(runs);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await??;
+    assert_eq!(
+        slots
+            .iter()
+            .filter(|check| check.status == Status::Running)
+            .count(),
+        5
+    );
+    assert_eq!(
+        slots
+            .iter()
+            .filter(|check| check.status == Status::Queued)
+            .count(),
+        6
+    );
+    fs::write(dir.path().join("release-checks"), "")?;
     let result = completed_checks(second).await;
 
     worker.abort();
+    other_worker.abort();
     let runs = result??;
     assert_eq!(runs.len(), 11);
     for (name, finding) in [
