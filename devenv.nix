@@ -41,6 +41,8 @@ in
   };
 
   env.UV_PYTHON_DOWNLOADS = "never";
+  env.FACTORY_TRACE_RENDERER = "${pkgs.librsvg}/bin/rsvg-convert";
+  env.FACTORY_TRACE_FONTCONFIG = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
 
   tasks."software-factory:build" = {
     cwd = config.devenv.root;

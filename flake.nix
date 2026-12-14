@@ -54,6 +54,8 @@
             nativeBuildInputs = [ pkgs.pkg-config pkgs.makeBinaryWrapper ];
             TZDIR = "${pkgs.tzdata}/share/zoneinfo";
             nativeCheckInputs = [ pkgs.git pkgs.difftastic ];
+            FACTORY_TRACE_RENDERER = "${pkgs.librsvg}/bin/rsvg-convert";
+            FACTORY_TRACE_FONTCONFIG = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
             buildInputs = [ pkgs.sqlite ];
             postFixup = ''
               wrapProgram "$out/bin/${manifest.package.name}" --set-default TZDIR "$TZDIR" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.ripgrep pkgs.fd pkgs.difftastic ]}
@@ -77,6 +79,7 @@
           default = pkgs.mkShell {
             inputsFrom = [ self.packages.${system}.default ];
             packages = [ (toolchainFor pkgs) ];
+            inherit (self.packages.${system}.default) FACTORY_TRACE_RENDERER FACTORY_TRACE_FONTCONFIG;
           };
         }
       );

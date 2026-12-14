@@ -1,6 +1,7 @@
 mod changes;
 mod diff;
 mod plan_attachments;
+mod traceability;
 
 use axum::{
     Form, Router,
@@ -53,6 +54,14 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
         .route("/reviews/{version}/approve", post(approve))
         .route("/reviews/{version}/changes", post(request_changes))
         .route("/reviews/{version}/cancel", post(cancel))
+        .route(
+            "/tickets/{ticket}/traceability.png",
+            get(traceability::ticket),
+        )
+        .route(
+            "/revisions/{revision}/traceability.png",
+            get(traceability::revision),
+        )
         .route("/revisions/{revision}", get(changes::review))
         .route("/revisions/{revision}/patch", get(changes::download_patch))
         .route("/revisions/{revision}/approve", post(changes::approve))

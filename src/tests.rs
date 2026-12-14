@@ -2559,3 +2559,59 @@ fn attachment_validation_limits_file_sizes_and_rejects_unsafe_inputs() {
         Err(Error::Invalid(_))
     ));
 }
+
+#[tokio::test]
+async fn traceability_png_requires_current_approval_for_publication() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("reviews.db"))?;
+    db.run(|conn| {
+        let plan = submit(conn, submission("first", None, "Internal plan contents"))?;
+        store::decide(conn, plan.version, Decision::Approved, "Plan Reviewer")?;
+        conn.execute("INSERT INTO changes (id, ticket_id) VALUES (1, ?1)", [&plan.ticket_id])?;
+        conn.execute(
+            "INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key,
+             target_branch, target_sha, base_sha, head_sha) VALUES (1,1,?1,'one','main','t','b','a1b2c3d4')",
+            [plan.version],
+        )?;
+        Ok(())
+    }).await?;
+    let host = "127.0.0.1:8401";
+    let app = web::router(db.clone(), vec![host.into()], None);
+    let request = |path| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(path)
+                .header("host", host)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let revision = "/revisions/1/traceability.png";
+    assert_eq!(request(revision).await?.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        request("/tickets/missing/traceability.png").await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    db.run(|conn| {
+        conn.execute("UPDATE revisions SET state = 'approved', reviewed_by = 'Code Reviewer', decided_at = CURRENT_TIMESTAMP", [])?;
+        Ok(())
+    }).await?;
+    let mut images = Vec::new();
+    for path in [revision, "/tickets/ticket-1/traceability.png"] {
+        let response = request(path).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let body = to_bytes(response.into_body(), 1_000_000).await?;
+        assert!(body.starts_with(b"\x89PNG\r\n\x1a\n"));
+        images.push(body);
+    }
+    assert_eq!(images[0], images[1]);
+    db.run(|conn| {
+        submit(conn, submission("replan", Some(1), "Revised direction"))?;
+        Ok(())
+    })
+    .await?;
+    assert_eq!(request(revision).await?.status(), StatusCode::CONFLICT);
+    Ok(())
+}

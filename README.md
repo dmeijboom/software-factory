@@ -92,6 +92,12 @@ The Pi skill follows check updates and browser decisions for pending code revisi
 
 The Pi skill checks approval and the published head and target before letting the normal PR workflow proceed. Software Factory does not intercept manual Git pushes. Factory stores the Git commit IDs, not the diff. The web server generates previews and temporary patch downloads from those commits on its host. No patch is sent to a review agent. Keep it private: anyone with access to this unauthenticated server can read the diffs and record decisions.
 
+### PR traceability image
+
+`GET /tickets/{ticket_id}/traceability.png` generates a compact, live PNG using the stable ticket ID (not the display key). It shows only the current plan and its latest code revision, with reviewer names, Europe/Amsterdam decision timestamps, the implementation model, and up to eight named code check results for that exact commit. Self-reported checks are labeled separately from Factory agent checks. No feedback text, source, paths, or email addresses are included.
+
+Revision status also returns `traceability_image_url` (`/revisions/{revision_id}/traceability.png`). This endpoint returns `409` unless the exact revision is the latest approved code revision under the current approved plan. The Pi skill requires a native GitHub attachment of that PNG when creating a PR; do not expose the private Factory service to GitHub. Reviewer names are configured Git attribution, not authenticated identities. Non-Nix installations need `rsvg-convert` on `PATH` and a fontconfig setup with DejaVu Sans.
+
 ## Adopt an existing GitHub PR
 
 In Pi, ask the `factory-submit` skill to adopt a GitHub PR URL for a Kaneo ticket. Pi reads the ticket, PR discussion, and diff and submits a source-linked summary via `adopt_pull_request`. Use a checkout of the PR’s base repository on the MCP host. The server verifies the locally fetched PR head and pins the supplied target and head commits. It never writes to GitHub or changes the checkout’s current branch.

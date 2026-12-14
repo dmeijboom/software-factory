@@ -107,6 +107,8 @@ struct RevisionStatus {
     #[serde(flatten)]
     revision: revisions::Status,
     review_url: String,
+    /// Download the PNG for this exact revision once it is ready to publish.
+    traceability_image_url: String,
     check_cursor: String,
 }
 
@@ -354,6 +356,10 @@ impl Server {
     fn revision_status(&self, revision: revisions::Status) -> RevisionStatus {
         RevisionStatus {
             review_url: format!("{}/revisions/{}", self.base_url, revision.revision_id),
+            traceability_image_url: format!(
+                "{}/revisions/{}/traceability.png",
+                self.base_url, revision.revision_id
+            ),
             check_cursor: crate::checks::cursor(&revision.checks),
             revision,
         }
