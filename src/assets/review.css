@@ -60,6 +60,7 @@ main.shell {
 .review-crumbs [aria-current] { color: var(--foreground); font-weight: 500; }
 
 .review-details {
+  overflow: clip;
   margin-block: .75rem 1.25rem;
   border: 1px solid var(--border);
   border-radius: .5rem;
@@ -71,10 +72,10 @@ main.shell {
   cursor: pointer;
   padding: .65rem .875rem;
   background: var(--muted);
-  border-radius: inherit;
   font-size: .875rem;
   font-weight: 600;
 }
+.review-details > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .review-details > summary::-webkit-details-marker { display: none; }
 .review-details > summary::before {
   content: "";
@@ -619,7 +620,6 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .comment-bubble header span { color: var(--muted-foreground); }
 .comment-bubble > :not(header) { margin: .875rem; }
 .comment-bubble a { text-decoration: underline; }
-.revision-details[open] > :not(summary) { margin: .375rem .5rem; }
 .revision-details .run-facts { padding: 0; gap: .5rem 1rem; }
 .revision-details .run-context { margin-top: .5rem; padding: .375rem 0 0; }
 .meta-group + .meta-group { padding-top: .5rem; border-top: 1px solid var(--border); }
