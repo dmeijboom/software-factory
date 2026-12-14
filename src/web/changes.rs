@@ -238,10 +238,7 @@ fn snapshot_bar(revision: &Revision) -> maud::Markup {
                 div { dt { "Target branch" } dd { code title=(&revision.target_branch) { (target) } " @ " (super::commit_chip(&revision.target_sha)) } }
                 div { dt { "Reviewed range" } dd { (super::commit_chip(&revision.base_sha)) " → " (super::commit_chip(&revision.head_sha)) } }
             }
-            dl.run-context {
-                div { dt { "Submitted" } dd { (super::timestamp(&revision.submitted_at)) } }
-                @if let Some(by) = &revision.reviewed_by { div { dt { "Reviewer" } dd { (by) } } }
-            }
+
     }
 }
 
@@ -649,14 +646,20 @@ fn render(
                         }
                     }
                     details.review-details.revision-details {
-                        summary { "Revision details" }
-                        @if let Some(source) = adoption { (adoption_summary(source, revision, entry, label)) }
-                        @else {
-                            section.meta-group aria-label="Submission" {
+                        summary { @if adoption.is_some() { "Pull request details" } @else { "Agent details" } }
+                        div {
+                            @if let Some(source) = adoption { (adoption_summary(source, revision, entry, label)) }
+                            @else {
                                 (run_facts(RunTrace { requester: revision.run.requester.as_ref(), agent: revision.run.agent.as_ref(), mcp_client: revision.run.mcp_client.as_ref(), submitted_by: None, reviewed_by: revision.reviewed_by.as_deref(), submitted_at: &revision.submitted_at }))
                             }
+                            @if revision.run.agent.is_none() || adoption.is_some() {
+                                dl.run-facts { div { dt { "Submitted" } dd { (super::timestamp(&revision.submitted_at)) } } }
+                            }
                         }
-                        section.meta-group aria-label="Git snapshot" { (snapshot_bar(revision)) }
+                    }
+                    details.review-details.revision-details {
+                        summary { "Git details" }
+                        div { (snapshot_bar(revision)) }
                     }
 
                 }

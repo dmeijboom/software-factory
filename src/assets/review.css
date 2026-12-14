@@ -622,7 +622,15 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .comment-bubble a { text-decoration: underline; }
 .revision-details .run-facts { padding: 0; gap: .5rem 1rem; }
 .revision-details .run-context { margin-top: .5rem; padding: .375rem 0 0; }
-.meta-group + .meta-group { padding-top: .5rem; border-top: 1px solid var(--border); }
+.review-sidebar :is(label.label, .revision-details dt) {
+  color: var(--foreground);
+  font-size: .875rem;
+  font-weight: 500;
+  line-height: 1;
+}
+.revision-details .run-facts dt { margin-bottom: .375rem; }
+.revision-details .run-context { align-items: baseline; }
+.revision-details .run-context > div { align-items: baseline; }
 
 .revision-index { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding-inline: .875rem; }
 .commit-history li { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .25rem .75rem; padding-block: .5rem; }

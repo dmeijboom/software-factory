@@ -1086,7 +1086,8 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         }
         if path == "/revisions/2" || path.ends_with("?tab=checks") {
             assert!(!body.contains("Your Git name"));
-            assert!(body.contains("Revision details"));
+            assert!(body.contains("<summary>Agent details</summary>"));
+            assert!(body.contains("<summary>Git details</summary>"));
             assert!(body.contains("<strong>Review note</strong>"));
             assert!(body.contains("data-harness=\"codex\""));
             assert!(!body.contains("class=\"check-tag\""));
