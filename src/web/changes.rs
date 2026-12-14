@@ -413,7 +413,7 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                                 li {
                                     div.agent-finding-heading {
                                         strong { (finding.title) }
-                                        span.finding-severity { (finding.severity.label()) @if finding.severity != crate::checks::Severity::Info { " severity" } }
+                                        (check_tag("advisory", finding.severity.label()))
                                     }
                                     @if let Some(path) = &finding.path {
                                         @let location = finding.line.map_or_else(|| path.clone(), |line| format!("{path}:{line}"));

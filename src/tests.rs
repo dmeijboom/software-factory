@@ -1769,6 +1769,7 @@ repositories = ["github:example/review-repo"]
         "fixture/review-model",
         "<details class=\"agent-check\">",
         "<dt>Model</dt><dd><code>fixture/review-model</code>",
+        "<span class=\"check-tag\" data-check-state=\"advisory\">Medium</span>",
         "1 finding",
         "?tab=changes#file-2",
         "ADR conflict",
