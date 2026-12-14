@@ -646,3 +646,6 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .diff-semantic del { background: light-dark(#ffcece, #653338); text-decoration: line-through; }
 .diff-semantic ins { background: light-dark(#c2edcc, #28583b); text-decoration: none; }
 .diff-semantic del + ins { margin-inline-start: .2em; }
+
+.plan-code-link { font-size: .875rem; text-decoration: underline; text-underline-offset: .15em; }
+.review-content > :is(.check-card, .evidence-comment) + .plan-document { margin-top: 1rem; }

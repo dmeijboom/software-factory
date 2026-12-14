@@ -218,6 +218,7 @@ fn review_header(
     parent_plan: Option<&Version>,
     artifact: String,
     status: (&str, &str),
+    related: Markup,
 ) -> Markup {
     html! {
         header.review-header {
@@ -233,7 +234,7 @@ fn review_header(
                 span aria-current="page" { (artifact) }
             }
             h1 { (title) }
-            div.review-context { (repository_link(repo)) span.badge data-variant=(status.1) { (status.0) } }
+            div.review-context { (repository_link(repo)) span.badge data-variant=(status.1) { (status.0) } (related) }
         }
     }
 }
@@ -278,8 +279,9 @@ fn review_tab(label: &str, href: &str, selected: bool, count: Option<usize>) -> 
 #[serde(rename_all = "snake_case")]
 enum PlanTab {
     #[default]
-    Plan,
-    Checks,
+    #[serde(alias = "plan", alias = "checks")]
+    Overview,
+    Versions,
     Changes,
 }
 
@@ -360,15 +362,18 @@ fn render_review(
     let repo = crate::git::repository(&version.workspace.repo);
     let git_commit = version.workspace.commit.as_deref();
     let path = format!("/reviews/{}", version.version);
-    let checks_path = format!("{path}?tab=checks");
+    let versions_path = format!("{path}?tab=versions");
     let changes_path = format!("{path}?tab=changes");
     let (content, diagrams) = match tab {
-        PlanTab::Plan => {
+        PlanTab::Overview => {
             let (plan, diagrams) = markdown::render(&version.plan);
             (
                 html! {
-                    article.card aria-labelledby="plan" {
-                        header { h2 id="plan" { "Implementation plan" } }
+                    @if !version.checks.is_empty() { (changes::check_results(&version.checks, &path, None)) }
+                    @if let Decision::ChangesRequested { feedback } = review {
+                        (changes::reviewer_comment(version.reviewed_by.as_deref().unwrap_or("Reviewer"), version.decided_at.as_deref(), feedback))
+                    }
+                    article.card.plan-document aria-label="Implementation plan" {
                         div.plan-markdown { (plan) }
                     }
                 },
@@ -386,29 +391,16 @@ fn render_review(
             },
             false,
         ),
-        PlanTab::Checks => (
-            changes::check_results(&version.checks, &checks_path, None),
-            false,
-        ),
+        PlanTab::Versions => (version_history(version, history), false),
     };
     let mut response = layout(
         title,
         html! {
-            (review_header(title, (key, version.kaneo.url.as_deref()), &repo, None, format!("Plan v{}", version.number), (status, variant)))
-            @if current && revisions.first().is_some_and(|revision| revision.plan_version_id == Some(version.version)) {
-                section.card.code-review-callout aria-label="Code review" {
-                    div { (changes::revision_summary(revisions)) }
+            (review_header(title, (key, version.kaneo.url.as_deref()), &repo, None, format!("Plan v{}", version.number), (status, variant), html! {
+                @if let Some(revision) = revisions.iter().find(|r| r.plan_version_id == Some(version.version)) {
+                    a.plan-code-link href=(format!("/revisions/{}", revision.id)) { "Review code r" (revision.number) " →" }
                 }
-            }
-            details.review-details {
-                summary { "Review details" }
-                div.review-meta.review-context {
-                    @if let Some(board) = version.kaneo.board_name.as_ref().or(version.kaneo.board_id.as_ref()) { span { (board) } }
-                    @if let Some(branch) = &version.workspace.branch { code { (branch) } }
-                    @if let Some(commit) = git_commit { (commit_chip(commit)) }
-                }
-                (run_trace(version))
-            }
+            }))
             @if !current {
                 section.card.notice aria-label="Older version" {
                     header {
@@ -422,14 +414,13 @@ fn render_review(
             div.review-grid {
                 div.review-content {
                     nav.review-tabs aria-label="Plan content" {
-                        (review_tab("Plan", &path, tab == PlanTab::Plan, None))
-                        (review_tab("Checks", &checks_path, tab == PlanTab::Checks, Some(version.checks.len())))
+                        (review_tab("Overview", &path, tab == PlanTab::Overview, None))
+                        (review_tab("Versions", &versions_path, tab == PlanTab::Versions, Some(history.len())))
                         (review_tab("Changes", &changes_path, tab == PlanTab::Changes, None))
                     }
                     (content)
                 }
-                @if history.len() > 1 || cancellable || !matches!(review, Decision::Pending) || matches!(version.decision, Decision::Cancelled { .. }) {
-                    div.review-aside.review-sidebar {
+                div.review-aside.review-sidebar {
                         @if let Decision::Cancelled { by, at, reason } = &version.decision {
                             section.card aria-labelledby="cancelled" {
                                 header {
@@ -445,19 +436,30 @@ fn render_review(
                                 }
                             }
                         }
-                        @if let Decision::ChangesRequested { feedback } = review {
-                            article.card aria-labelledby="feedback" {
-                                header { h2 id="feedback" { "Reviewer feedback" } }
-                                div.plan-text { (feedback) }
+                        @let outcome = html! {
+                            @if !matches!(review, Decision::Pending) {
+                                p.review-meta {
+                                    @if matches!(review, Decision::Approved) { "Approved" } @else { "Changes requested" }
+                                    @if let Some(by) = &version.reviewed_by { " by " (by) }
+                                    @if let Some(at) = &version.decided_at { " · " (timestamp(at)) }
+                                }
+                            }
+                        };
+                        @if cancellable { (decision_card(&path, version.number, pending, git_commit.is_some(), has_reviewer, outcome)) } @else { (outcome) }
+                        details.review-details.revision-details {
+                            summary { "Agent details" }
+                            div { (run_trace(version))
+                                @if version.agent.is_none() { dl.run-facts { div { dt { "Submitted" } dd { (timestamp(&version.submitted_at)) } } } }
                             }
                         }
-                        @if cancellable {
-                            (decision_card(&path, version.number, pending, git_commit.is_some(), has_reviewer))
+                        details.review-details.revision-details {
+                            summary { "Git details" }
+                            div { dl.run-facts {
+                                @if let Some(board) = version.kaneo.board_name.as_ref().or(version.kaneo.board_id.as_ref()) { div { dt { "Board" } dd { (board) } } }
+                                @if let Some(branch) = &version.workspace.branch { div { dt { "Branch" } dd { code { (branch) } } } }
+                                div { dt { "Commit" } dd { @if let Some(commit) = git_commit { (commit_chip(commit)) } @else { "Not recorded" } } }
+                            } }
                         }
-                        @if history.len() > 1 {
-                            (version_history(version, history))
-                        }
-                    }
                 }
             }
         },
@@ -483,7 +485,7 @@ struct RunTrace<'a> {
 fn run_trace(version: &Version) -> Markup {
     html! {
         @if version.agent.is_some() || version.requester.is_some() || version.submitted_by.is_some() || version.reviewed_by.is_some() {
-            section.run-trace aria-label="Run provenance" {
+            section aria-label="Run provenance" {
                 (run_facts(RunTrace {
                     requester: version.requester.as_ref(), agent: version.agent.as_ref(),
                     mcp_client: version.mcp_client.as_ref(), submitted_by: version.submitted_by.as_deref(),
@@ -561,11 +563,13 @@ fn decision_card(
     pending: bool,
     git_bound: bool,
     has_reviewer: bool,
+    outcome: Markup,
 ) -> Markup {
     html! {
-        article.card aria-labelledby="decision" {
-            header {
-                h2 id="decision" { @if pending { "Review decision" } @else { "Review actions" } }
+        details.review-details open {
+            summary id="decision" { @if pending { "Record a decision" } @else { "Review decision" } }
+            div {
+                (outcome)
                 @if !has_reviewer { p { (MISSING_REVIEWER) } }
                 @if pending && !git_bound {
                     p { "Submit a Git-based revision to enable approval." }
@@ -602,10 +606,8 @@ fn decision_card(
 
 fn version_history(version: &Version, history: &[store::VersionEntry]) -> Markup {
     html! {
-        nav.card aria-labelledby="version-history" {
-            header { h2 id="version-history" { "Version history" } }
-            div {
-                ol.version-list data-history="Version history" {
+        nav.revision-index aria-label="Version history" {
+                ol.commit-history data-history="Version history" data-page-size="10" {
                     @for entry in history {
                         @let latest = entry.id == version.current_version;
                         @let (_, label, variant) = if entry.state == "pending" && !latest {
@@ -620,13 +622,12 @@ fn version_history(version: &Version, history: &[store::VersionEntry]) -> Markup
                                 } @else {
                                     a href=(format!("/reviews/{}", entry.id)) { "Version " (entry.number) }
                                 }
-                                @if latest { small.review-meta { "Latest" } }
+                                p.review-meta { "Submitted " (timestamp(&entry.submitted_at)) @if latest { " · Latest" } }
                             }
                             span.badge data-variant=(variant) { (label) }
                         }
                     }
                 }
-            }
         }
     }
 }

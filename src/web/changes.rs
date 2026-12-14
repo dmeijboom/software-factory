@@ -148,55 +148,6 @@ fn status(state: &str, latest: bool) -> (&str, &str) {
         })
 }
 
-pub(super) fn revision_summary(history: &[revisions::Entry]) -> maud::Markup {
-    html! {
-        @if let Some(latest) = history.first() {
-            @let (label, variant) = status(&latest.state, true);
-            div.revision-summary {
-                div.revision-overview {
-                    h2 { "Code review" }
-                    span { "Revision " (latest.number) }
-                    span.badge data-variant=(variant) { (label) }
-                }
-                a.btn href=(format!("/revisions/{}", latest.id)) data-size="sm" { "Review code" }
-                (revision_history_disclosure(history))
-            }
-        }
-    }
-}
-
-fn revision_history_disclosure(history: &[revisions::Entry]) -> maud::Markup {
-    html! {
-        @if history.len() > 1 {
-            details.revision-disclosure {
-                summary { "Revision history (" (history.len()) ")" }
-                (history_list(history, None))
-            }
-        }
-    }
-}
-
-fn history_list(history: &[revisions::Entry], selected: Option<i64>) -> maud::Markup {
-    html! {
-        ol.version-list data-history="Revision history" {
-            @for (index, item) in history.iter().enumerate() {
-                @let (label, variant) = status(&item.state, index == 0);
-                li {
-                    div {
-                        @if selected == Some(item.id) {
-                            span aria-current="page" { "Revision " (item.number) }
-                        } @else {
-                            a href=(format!("/revisions/{}", item.id)) { "Revision " (item.number) }
-                        }
-                        @if index == 0 { small.review-meta { "Latest" } }
-                    }
-                    span.badge data-variant=(variant) { (label) }
-                }
-            }
-        }
-    }
-}
-
 fn commit_history(revision: &Revision, selected: i64) -> maud::Markup {
     let subjects = crate::git::commit_subjects(
         &revision.root,
@@ -304,10 +255,20 @@ enum CommentAuthor<'a> {
     Reviewer(&'a str),
 }
 
+pub(super) fn reviewer_comment(author: &str, at: Option<&str>, body: &str) -> maud::Markup {
+    comment(
+        "reviewer-feedback",
+        CommentAuthor::Reviewer(author),
+        at,
+        body,
+        html! {},
+    )
+}
+
 fn comment(
     id: &str,
     author: CommentAuthor<'_>,
-    at: &str,
+    at: Option<&str>,
     body: &str,
     links: maud::Markup,
 ) -> maud::Markup {
@@ -332,7 +293,7 @@ fn comment(
         article.evidence-comment id=(id) aria-label=(label) {
             div.comment-avatar { (icon) }
             div.comment-bubble {
-                header { strong { (name) } span { "commented · " (super::timestamp(at)) } }
+                header { strong { (name) } span { "commented" @if let Some(at) = at { " · " (super::timestamp(at)) } } }
                 div.verification-note { (crate::markdown::render_note(body)) }
                 (links)
             }
@@ -343,7 +304,7 @@ fn comment(
 fn verification(revision: &Revision) -> maud::Markup {
     html! {
         @if let Some(verification) = revision.verification() {
-            (comment("verification", CommentAuthor::Agent(revision.run.agent.as_ref().map_or("Submitting agent", |agent| &agent.name)), &revision.submitted_at, &verification.note, html! {
+            (comment("verification", CommentAuthor::Agent(revision.run.agent.as_ref().map_or("Submitting agent", |agent| &agent.name)), Some(&revision.submitted_at), &verification.note, html! {
                     @if !verification.earlier_revisions.is_empty() {
                         p { "Earlier evidence:" }
                         ul {
@@ -384,7 +345,7 @@ fn discussion(revision: &Revision, comments: &[revisions::Comment]) -> maud::Mar
         ));
     }
     thread.sort_by_key(|(at, ..)| *at);
-    html! { @for (at, id, author, body) in thread { (comment(&id, author, at, body, html! {})) } }
+    html! { @for (at, id, author, body) in thread { (comment(&id, author, Some(at), body, html! {})) } }
 }
 
 fn finding_breakdown(findings: &[crate::checks::Finding]) -> String {
@@ -541,7 +502,7 @@ fn render(
         title,
         html! {
             @let ticket = adoption.map(|source| &source.kaneo).or_else(|| plan.map(|plan| &plan.kaneo));
-            (super::review_header(title, (ticket.and_then(|t| t.ticket_key.as_deref()).unwrap_or(&revision.ticket_id), ticket.and_then(|t| t.url.as_deref())), &crate::git::repository(&revision.repo), plan, format!("Code r{}", entry.number), (label, variant)))
+            (super::review_header(title, (ticket.and_then(|t| t.ticket_key.as_deref()).unwrap_or(&revision.ticket_id), ticket.and_then(|t| t.url.as_deref())), &crate::git::repository(&revision.repo), plan, format!("Code r{}", entry.number), (label, variant), html! {}))
             @if let Some(source) = adoption {
                 div.related-review {
                     span.badge data-variant="outline" { "Adopted from GitHub" }

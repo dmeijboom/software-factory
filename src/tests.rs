@@ -212,10 +212,10 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(body.contains(">Plan review</span>"));
     assert!(body.contains("&lt;script&gt;test&lt;/script&gt;"));
     assert!(body.contains("/assets/mermaid.js"));
-    assert!(body.contains(&format!("href=\"{root}\" aria-current=\"page\">Plan")));
-    assert!(body.contains(&format!("href=\"{root}?tab=checks\">Checks")));
+    assert!(body.contains(&format!("href=\"{root}\" aria-current=\"page\">Overview")));
+    assert!(body.contains(&format!("href=\"{root}?tab=versions\">Versions")));
     assert!(
-        matches!((body.find("?tab=checks"), body.find("?tab=changes")),
+        matches!((body.find("?tab=versions"), body.find("?tab=changes")),
         (Some(checks), Some(changes)) if checks < changes)
     );
     assert!(!body.contains("Check results"));
@@ -254,13 +254,9 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 262_144).await?;
     let body = std::str::from_utf8(&body)?;
-    assert!(body.contains(&format!(
-        "href=\"{checks_url}\" aria-current=\"page\">Checks"
-    )));
-    assert!(body.contains("No checks for this review."));
-    assert!(body.contains("Approve version 1"));
-    assert!(!body.contains("plan-markdown"));
-    assert!(!body.contains("/assets/mermaid.js"));
+    assert!(body.contains(&format!("href=\"{root}\" aria-current=\"page\">Overview")));
+    assert!(!body.contains("No checks for this review."));
+    assert!(body.contains("plan-markdown"));
     assert!(body.contains("56f741d3"));
     assert!(!body.contains("/work/agents"));
     assert!(!body.contains("git@github.com:"));
@@ -333,11 +329,12 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     let body = std::str::from_utf8(&body)?;
     assert!(!body.contains("Approve version 1"));
     assert!(body.contains("Open current version"));
+    assert!(body.find("Add tests").unwrap() < body.find("plan-markdown").unwrap());
     let current_page = app
         .clone()
         .oneshot(req(
             "GET",
-            &format!("/reviews/{}", second.version),
+            &format!("/reviews/{}?tab=versions", second.version),
             host,
             None,
             "",
@@ -1120,11 +1117,11 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(body.contains("class=\"directory-status\" data-state=\"pending\""));
         }
         if path.starts_with("/reviews/") {
-            assert!(body.contains("class=\"card code-review-callout\""));
+            assert!(body.contains("Review code r2"));
         }
         if path == "/" || path.starts_with("/reviews/") {
             assert!(body.contains("href=\"/revisions/2\""));
-            assert_eq!(body.contains("href=\"/revisions/1\""), path != "/");
+            assert!(!body.contains("href=\"/revisions/1\""));
         }
         assert!(!body.contains(excluded), "{path}: {excluded}");
         assert!(
@@ -1186,7 +1183,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         let body = to_bytes(response.into_body(), 262_144).await?;
         let body = std::str::from_utf8(&body)?;
         assert!(!body.contains("code-review-callout"), "{path}");
-        assert!(!body.contains(">Review code</a>"), "{path}");
+        assert_eq!(body.contains("Review code r2"), id == plan.version);
     }
     for path in ["/revisions/1", "/revisions/2?tab=changes"] {
         let response = app.clone().oneshot(request(path, None, origin)?).await?;
@@ -1655,7 +1652,7 @@ repositories = ["github:example/review-repo"]
     let checks_url = format!("/reviews/{plan}?tab=checks");
     let body = review_page(checks_url.clone()).await?;
     assert!(body.contains("Queued"));
-    assert!(body.contains(&format!("href=\"{checks_url}\">Refresh status")));
+    assert!(body.contains(&format!("href=\"/reviews/{plan}\">Refresh status")));
     git(&root, &["switch", "-c", "after-submit"])?;
     fs::write(root.join("feature.txt"), "not the submitted content\n")?;
     git(
