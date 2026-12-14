@@ -814,3 +814,35 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
   .cancel-panel > summary.btn[data-variant="outline"]:not([aria-disabled="true"]):hover { background: var(--danger-tint); color: var(--danger-ink); border-color: var(--danger-ink); }
   .btn[data-variant="destructive"]:not(:disabled, [aria-disabled="true"]):hover { background: color-mix(in srgb, var(--destructive) 85%, black); }
 }
+
+.plan-attachments { margin-block: 1rem; }
+.plan-attachments > h2 { margin-bottom: .5rem; font-size: .875rem; font-weight: 650; }
+.plan-attachment-list { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .5rem; }
+.plan-attachment-list > li { min-width: 0; max-width: 100%; }
+.plan-attachment-list > li:has(details[open]) { flex-basis: 100%; }
+.plan-attachment-tile {
+  display: grid;
+  gap: .25rem;
+  padding: .5rem;
+  font-size: .8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  width: min(9.5rem, 100%);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--interactive);
+}
+.plan-attachment-tile:hover { background: var(--muted); }
+.plan-attachment-tile:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.plan-attachment-thumbnail {
+  width: 100%;
+  height: 4.5rem;
+  border-radius: .25rem;
+  background: var(--muted);
+  object-fit: contain;
+}
+.plan-attachment-document { margin: 0; background: var(--card); }
+.plan-attachment-document > summary { flex-wrap: wrap; overflow-wrap: anywhere; }
+.plan-attachment-document[open] > summary { border-bottom: 1px solid var(--border); }
+.plan-attachments > ul:not(.plan-attachment-list) { font-size: .875rem; overflow-wrap: anywhere; }

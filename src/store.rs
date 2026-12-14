@@ -4,6 +4,8 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::attachments;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
@@ -221,6 +223,8 @@ pub struct Submission {
     pub agent_reasoning: Option<String>,
     /// The complete plan to review, including acceptance criteria and checks.
     pub plan: String,
+    /// Up to 10 attachments, at most 25 MiB in total file bytes. Omit to keep the previous version’s attachments; pass [] to remove all.
+    pub attachments: Option<Vec<attachments::Input>>,
     /// Latest version ID for a revision; omit for the first submission.
     pub expected_version: Option<i64>,
     /// Unique per submission. Reuse this key and the same payload on retry.
@@ -271,6 +275,7 @@ pub struct Version {
     pub reviewed_by: Option<String>,
     pub checks: Vec<crate::checks::Check>,
     pub plan: String,
+    pub attachments: Vec<attachments::Summary>,
     pub decision: Decision,
     pub previous_decision: Option<Decision>,
     pub submitted_at: String,
@@ -318,6 +323,7 @@ impl Store {
             include_str!("migrations/adoption.sql"),
             include_str!("migrations/comments.sql"),
             include_str!("migrations/revision_title.sql"),
+            include_str!("migrations/plan_attachments.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -473,6 +479,7 @@ pub fn submit(
         return Err(Error::Invalid("Kaneo URL must be an absolute HTTP(S) URL."));
     }
 
+    let supplied_attachments = input.attachments.map(attachments::validate).transpose()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM changes WHERE ticket_id = ?1 AND pr_url IS NOT NULL)",
@@ -506,6 +513,14 @@ pub fn submit(
                 && version.workspace == input.workspace
                 && version.kaneo == input.kaneo
                 && version.agent == run.agent
+                && attachments::list(&tx, id)?
+                    == match supplied_attachments {
+                        Some(attachments) => attachments,
+                        None => previous
+                            .map(|id| attachments::list(&tx, id))
+                            .transpose()?
+                            .unwrap_or_default(),
+                    }
             {
                 Ok(version)
             } else {
@@ -555,6 +570,15 @@ pub fn submit(
         ],
         |row| row.get(0),
     )?;
+    let attachments = match supplied_attachments {
+        Some(attachments) => attachments,
+        None => input
+            .expected_version
+            .map(|id| attachments::list(&tx, id))
+            .transpose()?
+            .unwrap_or_default(),
+    };
+    attachments::save(&tx, id, &attachments)?;
     run.save(&tx, RunOwner::Plan(id))?;
     if let Some(config) = config {
         crate::check_worker::enqueue(&tx, config, RunOwner::Plan(id), &input.workspace.root)?;
@@ -644,14 +668,14 @@ pub struct VersionEntry {
     pub state: String,
 }
 
-pub fn previous_plan_text(conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
+pub fn previous_plan(conn: &Connection, id: i64) -> rusqlite::Result<Option<(i64, String)>> {
     conn.query_row(
-        "SELECT prior.plan FROM versions current
+        "SELECT prior.id, prior.plan FROM versions current
          JOIN versions prior ON prior.id = current.previous_version
                             AND prior.ticket_id = current.ticket_id
          WHERE current.id = ?1",
         [id],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()
 }
@@ -765,6 +789,7 @@ fn version_from_row(conn: &Connection, row: &Row<'_>) -> rusqlite::Result<Versio
         mcp_client: provenance.mcp_client,
         reviewed_by: row.get(18)?,
         plan: row.get(7)?,
+        attachments: attachments::summaries(conn, row.get(0)?)?,
         decision,
         previous_decision,
         submitted_at: row.get(10)?,

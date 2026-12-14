@@ -66,6 +66,20 @@ The home page lists the latest version per ticket. Search by ticket, repository,
 
 The plan **Overview** shows automated checks and reviewer feedback above the document. **Agent details** and **Git details** are in the sidebar. The **Changes** tab shows a line-by-line diff of the plan text against its previous version, with long lines wrapped. Plan bodies render Markdown and fenced `mermaid` diagrams. Raw HTML is displayed as text, external images are blocked, and an invalid diagram stays visible as source. Mermaid (12.4.1) is bundled locally and loaded only when a plan contains a diagram. See `src/assets/mermaid.LICENSE`.
 
+Plan versions can carry **Attachments**, shown below the plan and above reviewer comments. Images open from small thumbnails, Markdown appendices expand in place, and links open only when clicked. **Changes** lists attachments added, removed, or replaced since the preceding version, even if the plan text is unchanged. File contents are snapshotted; a linked page can change. Attachments are for human review and are not sent to automated reviewers. Anyone who can access the review server can view its attachments.
+
+Pass up to 10 entries in `submit_plan.attachments`, with up to 25 MiB of file contents total and up to 64 KiB per Markdown appendix. Names must be unique within the version. Omit the field on revisions to keep the preceding version's attachments. Pass the complete new list to replace it, or `[]` to remove everything.
+
+```json
+[
+  {"kind":"image","name":"Review mockup.png","media_type":"image/png","base64":"<standard padded base64>"},
+  {"kind":"markdown","name":"Accessibility notes.md","content":"## Keyboard navigation\nTab order follows the layout."},
+  {"kind":"link","name":"Tracking issue","url":"https://example.com/issue/42"}
+]
+```
+
+Images support PNG, JPEG, and WebP. Build requests containing image data programmatically rather than pasting encoded bytes into the model context.
+
 ## Review changes locally
 
 Open **Review code** from the plan page. **Overview** shows automated checks followed by agent comments. **Revisions** lists each round by its optional `submit_revision.title` (a single line, up to 120 characters), falling back to the Git commit subject; **Changes** shows the file-by-file diff and patch download. Revision metadata and decisions stay in the sidebar.

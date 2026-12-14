@@ -1,5 +1,6 @@
 mod changes;
 mod diff;
+mod plan_attachments;
 
 use axum::{
     Form, Router,
@@ -13,7 +14,7 @@ use maud::{DOCTYPE, Markup, PreEscaped, html};
 use serde::Deserialize;
 
 use crate::{
-    markdown,
+    attachments, markdown,
     store::{self, Decision, Error, REVIEW_STATES, Store, Version},
 };
 
@@ -45,6 +46,10 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             get(async || css(include_str!("assets/review.css"))),
         )
         .route("/reviews/{version}", get(review))
+        .route(
+            "/reviews/{version}/attachments/{position}",
+            get(plan_attachments::image),
+        )
         .route("/reviews/{version}/approve", post(approve))
         .route("/reviews/{version}/changes", post(request_changes))
         .route("/reviews/{version}/cancel", post(cancel))
@@ -301,7 +306,7 @@ async fn review(
     Extension(reviewer): Extension<Option<String>>,
     Query(query): Query<PlanQuery>,
 ) -> Result<Response, WebError> {
-    let (version, history, revisions, plan_diff) = db
+    let (version, history, revisions, documents, plan_diff) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let version = store::get(&tx, id)?;
@@ -309,15 +314,30 @@ async fn review(
             let revisions = crate::revisions::histories(&tx, Some(&version.ticket_id))?
                 .remove(&version.ticket_id)
                 .unwrap_or_default();
-            let previous = if query.tab == PlanTab::Changes {
-                store::previous_plan_text(&tx, id)?
+            let documents = if query.tab == PlanTab::Overview {
+                attachments::markdown(&tx, id)?
+            } else {
+                Vec::new()
+            };
+            let comparison = if query.tab == PlanTab::Changes {
+                if let Some((previous, text)) = store::previous_plan(&tx, id)? {
+                    Some((
+                        text,
+                        attachments::list(&tx, previous)?,
+                        attachments::list(&tx, id)?,
+                    ))
+                } else {
+                    None
+                }
             } else {
                 None
             };
             tx.commit()?;
-            let plan_diff =
-                previous.map(|previous| crate::git::plan_diff(&previous, &version.plan));
-            Ok((version, history, revisions, plan_diff))
+            let plan_diff = comparison.map(|(previous, before, after)| PlanDiff {
+                text: crate::git::plan_diff(&previous, &version.plan),
+                attachments: plan_attachments::changes(&before, &after),
+            });
+            Ok((version, history, revisions, documents, plan_diff))
         })
         .await?;
     Ok(render_review(
@@ -325,9 +345,15 @@ async fn review(
         &history,
         &revisions,
         query.tab,
+        &documents,
         plan_diff,
         reviewer.is_some(),
     ))
+}
+
+struct PlanDiff {
+    text: std::io::Result<String>,
+    attachments: Markup,
 }
 
 fn render_review(
@@ -335,7 +361,8 @@ fn render_review(
     history: &[store::VersionEntry],
     revisions: &[crate::revisions::Entry],
     tab: PlanTab,
-    plan_diff: Option<std::io::Result<String>>,
+    documents: &[(i64, String)],
+    plan_diff: Option<PlanDiff>,
     has_reviewer: bool,
 ) -> Response {
     let current = version.version == version.current_version;
@@ -371,6 +398,7 @@ fn render_review(
     let (content, diagrams) = match tab {
         PlanTab::Overview => {
             let (plan, diagrams) = markdown::render(&version.plan);
+            let (attachments, attachment_diagrams) = plan_attachments::overview(version, documents);
             (
                 html! {
                     @if !version.checks.is_empty() { (changes::check_results(&version.checks, &path, None)) }
@@ -381,21 +409,23 @@ fn render_review(
                         }
                         button.plan-toggle type="button" aria-controls="plan-content" aria-expanded="false" { "Show full plan" }
                     }
+                    (attachments)
                     @if let Decision::ChangesRequested { feedback } = review {
                         (changes::reviewer_comment(version.reviewed_by.as_deref().unwrap_or("Reviewer"), version.decided_at.as_deref(), feedback))
                     }
                 },
-                diagrams,
+                diagrams || attachment_diagrams,
             )
         }
         PlanTab::Changes => (
             html! {
-                @match plan_diff {
+                @match plan_diff.as_ref().map(|diff| &diff.text) {
                     None => { p.review-meta { "This is the first version. There is no previous plan to compare." } }
                     Some(Err(_)) => { p.review-meta role="status" { "Could not compare the plan versions." } }
                     Some(Ok(patch)) if patch.is_empty() => { p.review-meta { "No changes to the plan text." } }
-                    Some(Ok(patch)) => { div.diff-body { (diff::Patch::parse(&patch).render_plan()) } }
+                    Some(Ok(patch)) => { div.diff-body { (diff::Patch::parse(patch).render_plan()) } }
                 }
+                @if let Some(diff) = plan_diff { (diff.attachments) }
             },
             false,
         ),
@@ -465,10 +495,27 @@ fn render_review(
         },
         diagrams,
     ).into_response();
-    if diagrams {
-        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-        ));
+    let images = tab == PlanTab::Overview
+        && version.attachments.iter().any(|attachment| {
+            attachment
+                .media_type
+                .as_deref()
+                .is_some_and(|mime| mime.starts_with("image/"))
+        });
+    if diagrams || images {
+        let styles = if diagrams {
+            "'self' 'unsafe-inline'"
+        } else {
+            "'self'"
+        };
+        let images = if images { "'self' data:" } else { "data:" };
+        if let Ok(policy) = HeaderValue::from_str(&format!(
+            "default-src 'none'; script-src 'self'; style-src {styles}; img-src {images}; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        )) {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_SECURITY_POLICY, policy);
+        }
     }
     response
 }

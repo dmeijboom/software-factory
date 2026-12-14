@@ -34,6 +34,7 @@ fn submission(key: &str, previous: Option<i64>, plan: &str) -> Submission {
         agent_session_id: Some("test-session".into()),
         agent_reasoning: Some("high".into()),
         plan: plan.into(),
+        attachments: None,
         expected_version: previous,
         idempotency_key: key.into(),
     }
@@ -2369,4 +2370,189 @@ async fn completed_directory_requires_clean_current_plan_and_revision() -> anyho
         Ok(())
     }).await?;
     Ok(())
+}
+
+#[tokio::test]
+async fn plan_attachments_follow_the_exact_version_and_show_above_feedback() -> anyhow::Result<()> {
+    use crate::attachments::{ImageType, Input};
+
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0yQAAAAASUVORK5CYII=";
+    const PLAN: &str = "# Plan\n\n![Remote image](https://example.test/hidden.png)\n\n![Local image](/reviews/1/attachments/0)";
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("plans.db"))?;
+    let ids = db
+        .run(|conn| {
+            let appendix = |content: &str| Input::Markdown {
+                name: "Notes.md".into(),
+                content: content.into(),
+            };
+            let original = || {
+                let mut input = submission("original", None, PLAN);
+                input.attachments = Some(vec![
+                    Input::Image {
+                        name: "Mockup.png".into(),
+                        media_type: ImageType::Png,
+                        base64: PNG.into(),
+                    },
+                    appendix("## Accessibility\n\n<script>alert(1)</script>"),
+                    Input::Link {
+                        name: "Design spec".into(),
+                        url: "https://example.test/spec".into(),
+                    },
+                ]);
+                input
+            };
+            let first = submit(conn, original())?;
+            assert_eq!(submit(conn, original())?.version, first.version);
+            assert_eq!(first.attachments.len(), 3);
+            assert!(
+                !serde_json::to_string(&first)
+                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?
+                    .contains(PNG)
+            );
+            let mut changed_retry = original();
+            changed_retry.attachments = Some(vec![appendix("A different file")]);
+            assert!(matches!(
+                submit(conn, changed_retry),
+                Err(Error::Conflict(_))
+            ));
+            store::decide(
+                conn,
+                first.version,
+                Decision::request_changes("Please add keyboard coverage.")?,
+                "Reviewer",
+            )?;
+            let second = submit(conn, submission("inherit", Some(first.version), PLAN))?;
+            assert_eq!(second.attachments, first.attachments);
+            let mut revision = submission("change-attachments", Some(second.version), PLAN);
+            revision.attachments = Some(vec![
+                appendix("## Updated"),
+                Input::Link {
+                    name: "Demo".into(),
+                    url: "https://example.test/demo".into(),
+                },
+            ]);
+            let third = submit(conn, revision)?;
+            let mut clear = submission("clear", Some(third.version), PLAN);
+            clear.attachments = Some(vec![]);
+            let fourth = submit(conn, clear)?;
+            assert!(fourth.attachments.is_empty());
+            assert_eq!(
+                submit(conn, submission("inherit", Some(first.version), PLAN))?.version,
+                second.version
+            );
+            Ok([first.version, second.version, third.version, fourth.version])
+        })
+        .await?;
+    let app = web::router(db, vec!["localhost:8401".into()], None);
+    let get = |path: String| {
+        let app = app.clone();
+        async move {
+            Ok::<_, anyhow::Error>(
+                app.oneshot(
+                    Request::get(path)
+                        .header("host", "localhost:8401")
+                        .body(Body::empty())?,
+                )
+                .await?,
+            )
+        }
+    };
+    let overview = get(format!("/reviews/{}", ids[0])).await?;
+    assert!(
+        overview.headers()["content-security-policy"]
+            .to_str()?
+            .contains("img-src 'self' data:")
+    );
+    let body = String::from_utf8(to_bytes(overview.into_body(), 262_144).await?.to_vec())?;
+    assert!(
+        body.find("plan-document")
+            .zip(body.find("plan-attachments-heading"))
+            .is_some_and(|(plan, files)| plan < files)
+    );
+    assert!(
+        body.find("plan-attachments-heading")
+            .zip(body.find("reviewer-feedback"))
+            .is_some_and(|(files, feedback)| files < feedback)
+    );
+    assert_eq!(body.matches("<img ").count(), 1);
+    assert!(!body.contains("hidden.png"));
+    assert!(body.contains("<h2>Accessibility</h2>"));
+    assert!(body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(body.contains("href=\"https://example.test/spec\""));
+    for id in &ids[..2] {
+        let image = get(format!("/reviews/{id}/attachments/0")).await?;
+        assert_eq!(image.status(), StatusCode::OK);
+        assert_eq!(image.headers()["content-type"], "image/png");
+        assert_eq!(image.headers()["x-content-type-options"], "nosniff");
+        assert!(
+            to_bytes(image.into_body(), 262_144)
+                .await?
+                .starts_with(b"\x89PNG")
+        );
+        assert_eq!(
+            get(format!("/reviews/{id}/attachments/1")).await?.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    let changes = get(format!("/reviews/{}?tab=changes", ids[2])).await?;
+    let body = String::from_utf8(to_bytes(changes.into_body(), 262_144).await?.to_vec())?;
+    for expected in [
+        "No changes to the plan text.",
+        "Replaced: </strong>Notes.md",
+        "Added: </strong>Demo",
+        "Removed: </strong>Mockup.png",
+        "Removed: </strong>Design spec",
+    ] {
+        assert!(body.contains(expected), "{expected}");
+    }
+    let cleared = get(format!("/reviews/{}", ids[3])).await?;
+    assert!(
+        !String::from_utf8(to_bytes(cleared.into_body(), 262_144).await?.to_vec())?
+            .contains("plan-attachments-heading")
+    );
+    Ok(())
+}
+
+#[test]
+fn attachment_validation_limits_file_sizes_and_rejects_unsafe_inputs() {
+    use crate::attachments::{ImageType, Input, validate};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let link = |name: &str, url: &str| Input::Link {
+        name: name.into(),
+        url: url.into(),
+    };
+    let image = |name: &str, bytes: &[u8]| Input::Image {
+        name: name.into(),
+        media_type: ImageType::Png,
+        base64: STANDARD.encode(bytes),
+    };
+    let markdown = |bytes| Input::Markdown {
+        name: "Notes.md".into(),
+        content: "x".repeat(bytes),
+    };
+    for invalid in [
+        vec![link("Spec", "javascript:alert(1)")],
+        vec![link("Spec", "https://user@example.test")],
+        vec![link("Spec\nother", "https://example.test")],
+        vec![
+            link("Spec", "https://example.test"),
+            link(" Spec ", "https://example.test/alt"),
+        ],
+        vec![image("Script.png", b"<svg></svg>")],
+        vec![markdown(65_537)],
+        (0..11)
+            .map(|i| link(&i.to_string(), "https://example.test"))
+            .collect(),
+    ] {
+        assert!(matches!(validate(invalid), Err(Error::Invalid(_))));
+    }
+    let mut bytes = vec![0; 25 * 1024 * 1024];
+    bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    assert!(validate(vec![image("Large.png", &bytes)]).is_ok());
+    assert!(matches!(
+        validate(vec![image("Large.png", &bytes), markdown(1)]),
+        Err(Error::Invalid(_))
+    ));
 }

@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     agent_config::Config,
+    attachments::MAX_REQUEST_BYTES,
     git::RequesterWorktree,
     implementation, revisions,
     store::{self, Attribution, ClientIdentity, Error, Store, Submission, Version},
@@ -405,11 +406,10 @@ pub async fn serve_stdio(
         requester_worktree: RequesterWorktree::LaunchDirectory,
         config: config.map(Arc::new),
     };
-    server
-        .serve(rmcp::transport::stdio())
-        .await?
-        .waiting()
-        .await?;
+    let (read, write) = rmcp::transport::stdio();
+    let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(read, write)
+        .with_max_line_length(MAX_REQUEST_BYTES);
+    server.serve(transport).await?.waiting().await?;
     Ok(())
 }
 
@@ -437,6 +437,7 @@ pub fn http_router_with_config(
         },
         LocalSessionManager::default().into(),
         StreamableHttpServerConfig::default()
+            .with_max_request_body_bytes(MAX_REQUEST_BYTES)
             .enforce_origin_validation()
             .with_json_response(true),
     );

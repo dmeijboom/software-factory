@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1"
 axum = "0.8"
+base64 = "0.23"
 clap = { version = "4", features = ["derive", "env"] }
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-zoneinfo"] }
 maud = "0.27"

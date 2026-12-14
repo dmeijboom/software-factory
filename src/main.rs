@@ -1,5 +1,6 @@
 mod adoption;
 mod agent_config;
+mod attachments;
 mod check_worker;
 mod checks;
 mod directory;

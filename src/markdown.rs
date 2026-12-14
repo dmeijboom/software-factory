@@ -20,12 +20,22 @@ pub fn render(source: &str) -> (PreEscaped<String>, bool) {
     let mut diagrams = false;
     let mut html = String::new();
     let mut labeled_code = false;
+    let mut blocked_images = 0;
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_GFM;
     let events = Parser::new_ext(source, options)
         .flat_map(|event| match event {
+            Event::Start(Tag::Image { ref dest_url, .. }) if blocked_images > 0 || !dest_url.starts_with("data:") => {
+                blocked_images += 1;
+                [None, None]
+            }
+            Event::End(TagEnd::Image) if blocked_images > 0 => {
+                blocked_images -= 1;
+                [None, None]
+            }
+            _ if blocked_images > 0 && !matches!(event, Event::Text(_)) => [None, None],
             Event::Html(text) | Event::InlineHtml(text) => [Some(Event::Text(text)), None],
             Event::Start(Tag::Link {
                 link_type,
