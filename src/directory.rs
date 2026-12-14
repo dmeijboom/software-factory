@@ -102,6 +102,13 @@ pub async fn home(
                 .flatten()
                 .any(|text| text.to_lowercase().contains(&query)))
     });
+    let (completed, plans): (Vec<_>, Vec<_>) =
+        plans.into_iter().partition(|(plan, _)| plan.completed);
+    let active_count = plans.len() + adopted.len();
+    let filtered = !query.is_empty()
+        || !filters.repo.is_empty()
+        || !filters.board.is_empty()
+        || !filters.state.is_empty();
     Ok(review_layout(
         "Reviews",
         html! {
@@ -142,7 +149,7 @@ pub async fn home(
                     button.btn type="submit" { "Filter" }
                 }
             }
-            @if plans.is_empty() && adopted.is_empty() {
+            @if active_count == 0 && completed.is_empty() {
                 section.card.notice {
                     header {
                         @if has_reviews {
@@ -154,9 +161,9 @@ pub async fn home(
                         }
                     }
                 }
-            } @else {
+            } @else if active_count > 0 {
                 p.directory-count.review-meta {
-                    (plans.len() + adopted.len()) " " @if plans.len() + adopted.len() == 1 { "ticket" } @else { "tickets" }
+                    (active_count) " active " @if active_count == 1 { "ticket" } @else { "tickets" }
                 }
                 div.directory-results {
                     div.directory-columns aria-hidden="true" {
@@ -188,38 +195,19 @@ pub async fn home(
                             }
                         }
                         @for (plan, repo) in plans {
-                            @let key = plan.ticket_key.as_deref().unwrap_or(&plan.ticket_id);
-                            @let title = plan.title.as_deref().unwrap_or(key);
-                            @let history = revisions.get(&plan.ticket_id).map(Vec::as_slice).unwrap_or_default();
-                            li.directory-ticket {
-                                header.directory-ticket-header {
-                                    h2 { a href=(format!("/reviews/{}", plan.version)) { (title) } }
-                                    div.review-meta.directory-ticket-context {
-                                        @if key != title { span.directory-ticket-key { (key) } }
-                                        (repository_link(&repo))
-                                        @if let Some(board) = plan.board_name.as_ref().or(plan.board_id.as_ref()) { span { (board) } }
-                                    }
-                                }
-                                section.directory-stage aria-label="Plan review" {
-                                    h3 { "Plan" }
-                                    div.directory-stage-line {
-                                        a href=(format!("/reviews/{}", plan.version)) aria-label=(format!("Open plan version {} for {key}", plan.number)) { "Version " (plan.number) }
-                                        (status_badge(&plan.state))
-                                    }
-                                }
-                                section.directory-stage aria-label="Code review" {
-                                    h3 { "Code review" }
-                                    @if let Some(revision) = history.first() {
-                                        div.directory-stage-line {
-                                            a href=(format!("/revisions/{}", revision.id)) aria-label=(format!("Review code: revision {} for {key}", revision.number)) { "Revision " (revision.number) }
-                                            (status_badge(&revision.state))
-                                        }
-                                    } @else {
-                                        p.review-meta { "No revision yet" }
-                                    }
-                                }
-                            }
+                            (plan_row(&plan, &repo, revisions.get(&plan.ticket_id).and_then(|h| h.first())))
                         }
+                    }
+                }
+            } @else { p.directory-count { "No reviews need attention" } }
+            @if !completed.is_empty() {
+                p.directory-count.review-meta.completed-count {
+                    (completed.len()) " completed " @if completed.len() == 1 { "ticket" } @else { "tickets" }
+                }
+                details.review-details.directory-completed open[filtered] {
+                    summary { "Completed" }
+                    ul.directory-list aria-label="Completed tickets" {
+                        @for (plan, repo) in completed { (plan_row(&plan, &repo, revisions.get(&plan.ticket_id).and_then(|h| h.first()))) }
                     }
                 }
             }
@@ -227,6 +215,45 @@ pub async fn home(
         false,
         "Overview",
     ))
+}
+
+fn plan_row(
+    plan: &store::PlanSummary,
+    repo: &crate::git::Repository,
+    revision: Option<&crate::revisions::Entry>,
+) -> Markup {
+    html! {
+        @let key = plan.ticket_key.as_deref().unwrap_or(&plan.ticket_id);
+        @let title = plan.title.as_deref().unwrap_or(key);
+        li.directory-ticket {
+            header.directory-ticket-header {
+                h2 { a href=(format!("/reviews/{}", plan.version)) { (title) } }
+                div.review-meta.directory-ticket-context {
+                    @if key != title { span.directory-ticket-key { (key) } }
+                    (repository_link(repo))
+                    @if let Some(board) = plan.board_name.as_ref().or(plan.board_id.as_ref()) { span { (board) } }
+                }
+            }
+            section.directory-stage aria-label="Plan review" {
+                h3 { "Plan" }
+                div.directory-stage-line {
+                    a href=(format!("/reviews/{}", plan.version)) aria-label=(format!("Open plan version {} for {key}", plan.number)) { "Version " (plan.number) }
+                    (status_badge(&plan.state))
+                }
+            }
+            section.directory-stage aria-label="Code review" {
+                h3 { "Code review" }
+                @if let Some(revision) = revision {
+                    div.directory-stage-line {
+                        a href=(format!("/revisions/{}", revision.id)) aria-label=(format!("Review code: revision {} for {key}", revision.number)) { "Revision " (revision.number) }
+                        (status_badge(&revision.state))
+                    }
+                } @else {
+                    p.review-meta { "No revision yet" }
+                }
+            }
+        }
+    }
 }
 
 fn status_badge(state: &str) -> Markup {

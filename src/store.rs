@@ -789,6 +789,7 @@ pub const REVIEW_STATES: [(&str, &str, &str); 4] = [
 ];
 
 pub struct PlanSummary {
+    pub completed: bool,
     pub version: i64,
     pub number: i64,
     pub ticket_id: String,
@@ -808,13 +809,22 @@ pub fn directory(conn: &Connection) -> Result<Vec<PlanSummary>> {
     let mut statement = conn.prepare(
         "SELECT v.id, v.number, t.id, v.ticket_key, v.ticket_title, t.repo,
            v.board_id, v.board_name, CASE WHEN v.cancelled_at IS NOT NULL THEN 'cancelled' ELSE v.state END,
-           p.requester_name, v.submitted_by, p.agent_name, v.reviewed_by
+           p.requester_name, v.submitted_by, p.agent_name, v.reviewed_by,
+           v.state = 'approved' AND v.cancelled_at IS NULL AND EXISTS (
+               SELECT 1 FROM revisions r WHERE r.id = (
+                   SELECT latest.id FROM changes c JOIN revisions latest ON latest.change_id = c.id
+                   WHERE c.ticket_id = t.id ORDER BY latest.number DESC LIMIT 1
+               ) AND r.plan_version_id = v.id AND r.state = 'approved'
+               AND NOT EXISTS (SELECT 1 FROM checks k WHERE (k.plan_version_id = v.id OR k.revision_id = r.id)
+                   AND (k.status NOT IN ('passed', 'skipped') OR json_array_length(k.findings_json) > 0))
+           )
          FROM tickets t JOIN versions v ON v.id = (
            SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1
          ) LEFT JOIN run_provenance p ON p.plan_version_id = v.id ORDER BY v.id DESC",
     )?;
     let rows = statement.query_map([], |row| {
         Ok(PlanSummary {
+            completed: row.get(13)?,
             version: row.get(0)?,
             number: row.get(1)?,
             ticket_id: row.get(2)?,

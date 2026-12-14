@@ -2196,3 +2196,30 @@ async fn adoption_migration_keeps_revision_checks_and_provenance() -> anyhow::Re
         .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn completed_directory_requires_clean_current_plan_and_revision() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("reviews.db"))?;
+    db.run(|conn| {
+        let plan = submit(conn, submission("first", None, "Plan"))?;
+        let complete = |conn: &rusqlite::Connection| -> Result<bool, Error> { Ok(store::directory(conn)?[0].completed) };
+        store::decide(conn, plan.version, Decision::Approved, "Reviewer")?;
+        assert!(!complete(conn)?);
+        conn.execute("INSERT INTO changes (id,ticket_id) VALUES (1,?1)", [&plan.ticket_id])?;
+        conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha, state, reviewed_by, decided_at) VALUES (1,1,?1,'one','main','t','b','h','approved','Reviewer',CURRENT_TIMESTAMP)", [plan.version])?;
+        assert!(complete(conn)?);
+        for (plan_id, rev_id) in [(Some(plan.version), None), (None,Some(1_i64))] {
+            conn.execute("INSERT INTO checks (plan_version_id,revision_id,kind,name,status,profile_json,git_dir,adr_paths_json) VALUES (?1,?2,'agent','review','queued','{}','repo','[]')", (plan_id,rev_id))?;
+            for (status, findings, expected) in [("queued","[]",false),("running","[]",false),("failed","[]",false),("errored","[]",false),("passed","[{}]",false),("passed","[]",true)] {
+                conn.execute("UPDATE checks SET status=?1,findings_json=?2", (status,findings))?;
+                assert_eq!(complete(conn)?,expected,"{status} {findings}");
+            }
+            conn.execute("DELETE FROM checks", [])?;
+        }
+        conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1,2,?1,'two','main','t','b','h2')", [plan.version])?;
+        assert!(!complete(conn)?);
+        Ok(())
+    }).await?;
+    Ok(())
+}

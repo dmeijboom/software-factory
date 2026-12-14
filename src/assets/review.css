@@ -685,3 +685,16 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .diff-semantic del + ins { margin-inline-start: .2em; }
 
 .review-content > :is(.check-card, .evidence-comment) + .plan-document { margin-top: 1rem; }
+
+.completed-count { margin-top: 1rem; }
+.directory-completed { margin-top: 0; background: var(--card); }
+.directory-completed[open] > .directory-list { margin: 0; border-top: 1px solid var(--border); }
+
+.btn:not(:disabled, [aria-disabled="true"]) { cursor: pointer; }
+.btn { transition-property: background-color, border-color, color; }
+@media (hover: hover) {
+  .btn:not([data-variant], :disabled, [aria-disabled="true"]):hover { background: color-mix(in srgb, var(--primary) 88%, var(--interactive)); }
+  .btn[data-variant="outline"]:not(:disabled, [aria-disabled="true"]):hover { background: var(--accent); color: var(--accent-foreground); border-color: var(--interactive); }
+  .cancel-panel > summary.btn[data-variant="outline"]:not([aria-disabled="true"]):hover { background: var(--danger-tint); color: var(--danger-ink); border-color: var(--danger-ink); }
+  .btn[data-variant="destructive"]:not(:disabled, [aria-disabled="true"]):hover { background: color-mix(in srgb, var(--destructive) 85%, black); }
+}
