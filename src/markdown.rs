@@ -39,7 +39,18 @@ pub fn render(source: &str) -> (PreEscaped<String>, bool) {
             event
         }
         _ => event,
-    });
+    })
+    .flat_map(|event| match event {
+        Event::Start(Tag::Table(_)) => [
+            Some(Event::Html(
+                r#"<div class="markdown-table" role="region" aria-label="Markdown table" tabindex="0">"#.into(),
+            )),
+            Some(event),
+        ],
+        Event::End(TagEnd::Table) => [Some(event), Some(Event::Html("</div>".into()))],
+        _ => [Some(event), None],
+    })
+    .flatten();
     push_html(&mut html, events);
     (PreEscaped(html), diagrams)
 }

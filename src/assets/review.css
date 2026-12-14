@@ -190,8 +190,23 @@ main.shell {
 .plan-markdown :not(pre) > code { padding: .15em .3em; }
 .plan-markdown pre { padding: .75rem 1rem; overflow-x: auto; }
 .plan-markdown blockquote { border-inline-start: .2rem solid var(--border); padding-inline-start: 1rem; }
-.plan-markdown table { display: block; overflow-x: auto; }
-.plan-markdown :is(td, th) { padding: .35rem .65rem; border: 1px solid var(--border); }
+.markdown-table {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+}
+.markdown-table:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.markdown-table table { width: 100%; border-collapse: collapse; }
+.markdown-table :is(td, th) {
+  min-width: 6rem;
+  padding: .55rem .75rem;
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+.markdown-table th { background: var(--muted); font-weight: 650; }
+.markdown-table td { border-top: 1px solid var(--border); }
+.markdown-table code { overflow-wrap: anywhere; }
 .plan-markdown hr { border-color: var(--border); }
 .plan-diagram { overflow-x: auto; }
 .plan-diagram img { max-width: 100%; margin-inline: auto; }
