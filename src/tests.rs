@@ -1742,6 +1742,12 @@ repositories = ["github:example/review-repo"]
             )?)
         }
     };
+    let revision_page = || review_page(format!("/revisions/{first}"));
+    assert!(
+        revision_page()
+            .await?
+            .contains("data-state=\"pending\" data-variant=\"secondary\">Checking</span>")
+    );
     let checks_url = format!("/reviews/{plan}?tab=checks");
     let body = review_page(checks_url.clone()).await?;
     assert!(body.contains("Queued"));
@@ -1806,6 +1812,38 @@ repositories = ["github:example/review-repo"]
     let update: serde_json::Value = serde_json::from_slice(&body)?;
     assert_eq!(update["status"], "checks_changed");
     assert_eq!(update["check_cursor"], checks::cursor(&runs));
+    assert!(revision_page().await?.contains(">Review needed</span>"));
+    for (activity, badge) in [
+        ("fixing", "Agent revising"),
+        ("waiting", "Review needed"),
+        ("revision_limit", "Review needed"),
+        ("fixing", "Agent revising"),
+    ] {
+        let response = review_watch(
+            &db,
+            serde_json::json!({
+                "kind":"revision", "ticket_id":"ticket-1", "revision_id":first,
+                "check_cursor":"", "activity":activity,
+            }),
+        )
+        .await?;
+        assert_eq!(response.0, StatusCode::OK);
+        let body = revision_page().await?;
+        assert!(body.contains(&format!(">{badge}</span>")));
+        assert_eq!(
+            body.contains("Automatic revision limit reached."),
+            activity == "revision_limit"
+        );
+    }
+    db.run(move |conn| {
+        conn.execute(
+            "UPDATE revisions SET fixing_until = unixepoch() - 1 WHERE id = ?1",
+            [first],
+        )?;
+        Ok(())
+    })
+    .await?;
+    assert!(revision_page().await?.contains(">Review needed</span>"));
     for (id, finding) in [(draft, "Draft finding"), (plan, "Plan finding")] {
         let runs = db
             .run(move |conn| Ok(checks::list(conn, store::RunOwner::Plan(id))?))

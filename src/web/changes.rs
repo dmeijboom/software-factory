@@ -150,6 +150,30 @@ fn status(state: &str, latest: bool) -> (&'static str, &'static str, &'static st
         .unwrap_or(("unknown", "Unknown", "outline"))
 }
 
+fn review_status(
+    revision: &Revision,
+    entry: &revisions::Entry,
+) -> (&'static str, &'static str, &'static str) {
+    if !revision.can_decide(entry.id) {
+        return status(&entry.state, false);
+    }
+    let label = if revision.checks.iter().any(|check| check.status.pending()) {
+        "Checking"
+    } else if revision.fixing {
+        "Agent revising"
+    } else if revision.revision_limit_reached
+        || revision
+            .checks
+            .iter()
+            .any(|check| matches!(check.status, Status::Failed | Status::Errored))
+    {
+        "Review needed"
+    } else {
+        "Ready for review"
+    };
+    ("pending", label, "secondary")
+}
+
 fn commit_history(revision: &Revision, selected: i64) -> maud::Markup {
     let subjects = crate::git::commit_subjects(
         &revision.root,
@@ -162,7 +186,7 @@ fn commit_history(revision: &Revision, selected: i64) -> maud::Markup {
     html! {
         ol.commit-history data-history="Revision history" data-page-size="10" {
             @for (i, entry) in revision.history.iter().enumerate() {
-                @let (state, label, variant) = status(&entry.state, i == 0);
+                @let (state, label, variant) = if entry.id == selected { review_status(revision, entry) } else { status(&entry.state, i == 0) };
                 li {
                     div {
                         a.commit-subject href=(format!("/revisions/{}", entry.id)) aria-current=[(entry.id == selected).then_some("page")] { (entry.title.as_deref().or_else(|| subjects.get(&entry.head_sha).map(String::as_str)).unwrap_or("Commit message unavailable")) }
@@ -203,6 +227,7 @@ pub(super) fn check_results(
     checks: &[Check],
     refresh: &str,
     patch: Option<(&str, &super::diff::Patch<'_>)>,
+    revising: bool,
 ) -> maud::Markup {
     let pending = checks.iter().filter(|check| check.status.pending()).count();
     let total = |status| checks.iter().filter(|check| check.status == status).count();
@@ -235,7 +260,7 @@ pub(super) fn check_results(
                         @if pending > 0 { (check_tag("pending", &format!("{pending} pending"))) }
                     }
                 }
-                @if pending > 0 {
+                @if pending > 0 || revising {
                     a.card-action.btn data-variant="outline" data-size="sm" href=(refresh) { "Refresh status" }
                 }
             }
@@ -485,7 +510,7 @@ fn render(
     let latest = revision.history.first().is_some_and(|entry| entry.id == id);
     let plan = revision.plan.as_ref();
     let superseded_plan = plan.filter(|plan| plan.version != plan.current_version);
-    let status = status(&entry.state, latest && superseded_plan.is_none());
+    let status = review_status(revision, entry);
     let (_, label, _) = status;
     let adoption = revision.adoption.as_ref();
     let title = adoption
@@ -590,7 +615,7 @@ fn render(
                         }
                     } @else {
                         @let changes = ReviewQuery::link(&path, &Tab::Changes, if previous.is_some() { Comparison::All } else { Comparison::Previous });
-                        (check_results(&revision.checks, &link(&Tab::Overview), patch.as_ref().map(|patch| (changes.as_str(), patch))))
+                        (check_results(&revision.checks, &link(&Tab::Overview), patch.as_ref().map(|patch| (changes.as_str(), patch)), revision.fixing && revision.can_decide(id)))
                         (verification(revision))
                         (discussion(revision, comments))
                     }
@@ -604,6 +629,7 @@ fn render(
                         details.review-details open {
                             summary id="decision" { "Record a decision" }
                             div {
+                                @if revision.revision_limit_reached { p { "Automatic revision limit reached." } }
                                 @if !has_reviewer { p { (MISSING_REVIEWER) } }
                                 @if !can_approve { p { "Approval requires readable Git snapshots with changes." } }
                             }

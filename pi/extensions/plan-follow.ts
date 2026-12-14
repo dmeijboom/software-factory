@@ -16,6 +16,8 @@ type Review = {
   revision_limit_reached?: boolean;
 };
 
+type Activity = "fixing" | "revision_limit" | "waiting";
+
 type Update =
   | { status: "pending" | "decided" }
   | { status: "checks_changed"; check_cursor: string; checks: { kind: string; status: string }[] };
@@ -71,7 +73,7 @@ async function reportTurn(pi: ExtensionAPI, watch: Implementation, cwd: string, 
 export default function (pi: ExtensionAPI, report = reportTurn, request = fetch, retryDelay = delay) {
   const statusKey = "software-factory";
   let implementation: Implementation | undefined;
-  let watch: { controller: AbortController; label: string; waiting: string; notice?: string; decided?: boolean } | undefined;
+  let watch: { controller: AbortController; label: string; phase: string; waiting: string; activity?: Activity; code: boolean; notice?: string; decided?: boolean } | undefined;
 
   function stop(ctx: ExtensionContext) {
     watch?.controller.abort();
@@ -79,11 +81,22 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
     ctx.ui.setStatus(statusKey, undefined);
   }
 
+  function show(ctx: ExtensionContext, current: NonNullable<typeof watch>, phase: string) {
+    current.phase = phase;
+    ctx.ui.setStatus(statusKey, `${current.label} · ${phase}`);
+  }
+
   function deliver(ctx: ExtensionContext) {
     if (!watch?.notice || !ctx.isIdle()) return;
     const content = watch.notice;
     if (watch.decided) watch = undefined;
-    else watch.notice = undefined;
+    else {
+      watch.notice = undefined;
+      if (watch.code) {
+        watch.activity = "fixing";
+        show(ctx, watch, "Agent revising");
+      }
+    }
     pi.sendMessage({ customType: "software-factory-review", content, display: false }, { triggerTurn: true });
   }
 
@@ -94,16 +107,20 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
     const authorization = review.continue_workflow
       ? "Continue the already authorized factory-submit workflow; recheck the exact review and worktree before acting. If the current decision is changes requested, address the human feedback without counting that submission toward the automatic limit. Start its replacement at zero automatic revisions and omit revision_limit_reached; allow findings to wake Pi again when checks can be acted on. An approved plan also starts code review with a separate budget."
       : "This is a status-only watch. Report the decision without editing or publishing.";
-    let cursor = review.check_cursor;
+    const { code } = current;
+    let cursor = code ? "" : review.check_cursor;
     let retryMs = 1000;
+    let reported: Activity | undefined;
     try {
       while (!signal.aborted) {
         let update: Update;
         try {
+          const activity = current.activity;
           const response = await request(url, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ ...subject, check_cursor: cursor }),
+            body: JSON.stringify({ ...subject, check_cursor: cursor,
+              activity: activity === "fixing" || activity !== reported ? activity : undefined }),
             signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
             redirect: "error",
           });
@@ -117,9 +134,10 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
             return;
           }
           update = await response.json() as Update;
+          reported = activity;
         } catch {
           if (signal.aborted) return;
-          ctx.ui.setStatus(statusKey, `${current.label} · Reconnecting to Factory…`);
+          ctx.ui.setStatus(statusKey, `${current.label} · Reconnecting…`);
           await retryDelay(retryMs, undefined, { signal });
           retryMs = Math.min(retryMs * 2, 30_000);
           continue;
@@ -136,16 +154,21 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
         if (update.status === "checks_changed") {
           cursor = update.check_cursor;
           const agents = update.checks.filter((check) => check.kind === "agent");
-          if (!review.revision_limit_reached && agents.some((check) => check.status === "queued" || check.status === "running")) {
-            ctx.ui.setStatus(statusKey, `${current.label} · Agent checks running`);
-            continue;
-          }
-          if (!review.revision_limit_reached && review.continue_workflow && review.wake_on_findings && agents.some((check) => check.status === "failed")) {
+          const pending = agents.some((check) => check.status === "queued" || check.status === "running");
+          const failed = agents.some((check) => check.status === "failed");
+          const problems = failed || agents.some((check) => check.status === "errored");
+          if (code && !review.revision_limit_reached) current.waiting = problems ? "Review needed" : "Ready for review";
+          if (pending && (code || !review.revision_limit_reached)) {
+            current.phase = code ? "Checking" : "Agent checks running";
+          } else if (!review.revision_limit_reached && review.continue_workflow && review.wake_on_findings && failed) {
             current.notice = `Agent checks finished with findings for ${current.label} (${JSON.stringify(subject)}). Fetch its current status and follow the factory-submit skill. Assess concrete findings against the existing scope and automatic revision limit. If no further automatic edits are warranted, rearm factory_watch_review with wake_on_findings=false. If the limit was reached, also pass revision_limit_reached=true. Do not push without approval.`;
+            current.phase = code ? "Agent queued" : current.waiting;
             deliver(ctx);
+          } else {
+            current.phase = current.waiting;
           }
         }
-        ctx.ui.setStatus(statusKey, current.waiting);
+        show(ctx, current, current.phase);
       }
     } catch (error) {
       if (!signal.aborted) {
@@ -181,9 +204,14 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
       stop(ctx);
       const label = `${review.kind === "plan" ? "Plan" : "Revision"} ${review.id}`;
       const reason = review.revision_limit_reached ? "10-revision limit reached. Please review manually." : undefined;
-      const current = { controller: new AbortController(), label, waiting: `${label} · ${reason ?? "Awaiting your decision"}` };
+      const code = review.kind === "revision";
+      const waiting = code ? (reason ? "Review needed" : "Ready for review") : reason ?? "Awaiting your decision";
+      const activity = code && review.continue_workflow
+        ? reason ? "revision_limit" : !review.wake_on_findings ? "waiting" : undefined
+        : undefined;
+      const current: NonNullable<typeof watch> = { controller: new AbortController(), label, waiting, phase: code && !reason ? "Loading" : waiting, activity, code };
       watch = current;
-      ctx.ui.setStatus(statusKey, current.waiting);
+      show(ctx, current, current.phase);
       void follow(review, url, ctx, current);
       const text = `${reason ? `${reason} ` : ""}Watching ${label} in the background. End the turn without polling.`;
       return { content: [{ type: "text", text }], details: undefined, terminate: true };
@@ -192,7 +220,7 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
 
   pi.registerCommand("factory-follow-status", {
     description: "Show the current Software Factory review watch",
-    handler: async (_args, ctx) => ctx.ui.notify(watch?.waiting ?? "No Factory review watch is active.", "info"),
+    handler: async (_args, ctx) => ctx.ui.notify(watch ? `${watch.label} · ${watch.phase}` : "No Factory review watch is active.", "info"),
   });
   pi.registerCommand("factory-follow-stop", {
     description: "Stop the current Software Factory review watch",
@@ -241,7 +269,13 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
   pi.on("agent_settled", (event, ctx) => {
     implementation = undefined;
     if (event.aborted) stop(ctx);
-    else deliver(ctx);
+    else {
+      if (watch?.activity === "fixing") {
+        watch.activity = "waiting";
+        show(ctx, watch, watch.waiting);
+      }
+      deliver(ctx);
+    }
   });
   pi.on("session_tree", (_event, ctx) => stop(ctx));
   pi.on("session_shutdown", (_event, ctx) => stop(ctx));

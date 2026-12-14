@@ -52,20 +52,22 @@ test("review waits outlive the model turn and wake only for meaningful updates",
   const f = fixture();
   assert.equal((await f.watch()).terminate, true);
   assert.equal(f.requests[0].revision_id, 7);
-  assert.match(f.status(), /Revision 7 · Awaiting your decision/);
+  assert.match(f.status(), /Revision 7 · Loading/);
   f.settle();
   f.requests[0].resolve(update("pending"));
   await setImmediate();
-  assert.equal(f.requests[1].check_cursor, "queued");
+  assert.equal(f.requests[1].check_cursor, "");
   f.requests[1].resolve(checks("failed", "running"));
   await setImmediate();
-  assert.match(f.status(), /Agent checks running/);
+  assert.equal(f.status(), "Revision 7 · Checking");
   assert.equal(f.messages.length, 0);
   f.requests[2].resolve(checks("failed", "passed"));
   await setImmediate();
   assert.equal(f.requests[3].check_cursor, "failed,passed");
   assert.match(f.messages[0].content, /finished with findings/);
   assert.equal(f.messages[0].triggerTurn, true);
+  assert.equal(f.requests[3].activity, "fixing");
+  assert.equal(f.status(), "Revision 7 · Agent revising");
   f.requests[3].resolve(update("decided"));
   await setImmediate();
   assert.match(f.messages[1].content, /browser decision/);
@@ -93,13 +95,13 @@ for (const options of [{ wake_on_findings: false }, { continue_workflow: false }
 test("shows the 10-revision limit and still wakes for a human decision", async () => {
   const f = fixture();
   const result = await f.watch({ revision_limit_reached: true });
-  const reason = "10-revision limit reached. Please review manually.";
+  assert.equal(f.requests[0].activity, "revision_limit");
   assert.match(result.content[0].text, /10-revision limit reached/);
-  assert.equal(f.status(), `Revision 7 · ${reason}`);
+  assert.equal(f.status(), "Revision 7 · Review needed");
   f.settle();
   f.requests[0].resolve(checks("failed", "failed"));
   await setImmediate();
-  assert.equal(f.status(), `Revision 7 · ${reason}`);
+  assert.equal(f.status(), "Revision 7 · Review needed");
   assert.equal(f.messages.length, 0);
   f.requests[1].resolve(update("decided"));
   await setImmediate();
@@ -111,10 +113,26 @@ test("shows the 10-revision limit and still wakes for a human decision", async (
 
   await f.watch({ id: 8 });
   f.settle();
-  assert.match(f.status(), /Revision 8 · Awaiting your decision/);
+  assert.match(f.status(), /Revision 8 · Loading/);
   f.requests[2].resolve(checks("failed"));
   await setImmediate();
   assert.match(f.messages[1].content, /finished with findings/);
+  f.shutdown();
+});
+
+test("code review loads existing checks and status-only watches never claim findings", async () => {
+  const f = fixture();
+  await f.watch({ continue_workflow: false });
+  f.settle();
+  assert.equal(f.requests[0].check_cursor, "");
+  f.requests[0].resolve(checks("failed"));
+  await setImmediate();
+  assert.equal(f.status(), "Revision 7 · Review needed");
+  assert.equal(f.requests[1].activity, undefined);
+  assert.equal(f.messages.length, 0);
+  f.requests[1].resolve(checks("passed"));
+  await setImmediate();
+  assert.equal(f.status(), "Revision 7 · Ready for review");
   f.shutdown();
 });
 

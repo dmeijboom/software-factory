@@ -461,7 +461,11 @@ pub fn http_router_with_config(
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum WatchWait {
     Plan(ReviewWait),
-    Revision(RevisionWait),
+    Revision {
+        #[serde(flatten)]
+        input: RevisionWait,
+        activity: Option<revisions::Activity>,
+    },
 }
 
 async fn wait_http(
@@ -484,30 +488,40 @@ async fn wait_http(
                 .wait_for_review(input.ticket_id, input.version, input.check_cursor, wait)
                 .await
         }
-        WatchWait::Revision(input) => {
-            let observed = input.check_cursor.clone();
-            revisions::wait(
-                &store,
-                input.ticket_id,
-                input.revision_id,
-                input.check_cursor,
-                wait,
-            )
-            .await
-            .map(|revision| {
-                if revision.decision != store::Decision::Pending {
-                    return ReviewUpdate::Decided;
+        WatchWait::Revision { input, activity } => {
+            async {
+                if let Some(activity) = activity {
+                    let ticket = input.ticket_id.clone();
+                    let id = input.revision_id;
+                    store
+                        .run(move |conn| revisions::record_activity(conn, &ticket, id, activity))
+                        .await?;
                 }
-                let check_cursor = crate::checks::cursor(&revision.checks);
-                if observed.as_ref() == Some(&check_cursor) {
-                    ReviewUpdate::Pending
-                } else {
-                    ReviewUpdate::ChecksChanged {
-                        check_cursor,
-                        checks: revision.checks,
+                let observed = input.check_cursor.clone();
+                revisions::wait(
+                    &store,
+                    input.ticket_id,
+                    input.revision_id,
+                    input.check_cursor,
+                    wait,
+                )
+                .await
+                .map(|revision| {
+                    if revision.decision != store::Decision::Pending {
+                        return ReviewUpdate::Decided;
                     }
-                }
-            })
+                    let check_cursor = crate::checks::cursor(&revision.checks);
+                    if observed.as_ref() == Some(&check_cursor) {
+                        ReviewUpdate::Pending
+                    } else {
+                        ReviewUpdate::ChecksChanged {
+                            check_cursor,
+                            checks: revision.checks,
+                        }
+                    }
+                })
+            }
+            .await
         }
     };
     match update {

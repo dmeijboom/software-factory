@@ -410,7 +410,7 @@ fn render_review(
             let (attachments, attachment_diagrams) = plan_attachments::overview(version, documents);
             (
                 html! {
-                    @if !version.checks.is_empty() { (changes::check_results(&version.checks, &path, None)) }
+                    @if !version.checks.is_empty() { (changes::check_results(&version.checks, &path, None, false)) }
                     script src="/assets/plan-preview.js" defer {}
                     article.plan-document aria-label="Implementation plan" {
                         div.plan-preview data-truncated {

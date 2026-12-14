@@ -73,6 +73,8 @@ pub struct Revision {
     pub head_sha: String,
     pub source_branch: Option<String>,
     pub checks: Vec<Check>,
+    pub fixing: bool,
+    pub revision_limit_reached: bool,
     verification: Option<Verification>,
     legacy_checks: Vec<Check>,
     pub submitted_at: String,
@@ -187,11 +189,14 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         repo,
         root,
         adoption,
+        fixing,
+        revision_limit_reached,
     ) = conn
         .query_row(
             "SELECT r.change_id, r.plan_version_id, r.target_branch, r.target_sha, r.base_sha,
                 r.head_sha, r.source_branch, r.submitted_at, r.feedback,
-                r.reviewed_by, r.decided_at, r.verification_json, t.id, t.repo, t.root, r.adoption_json
+                r.reviewed_by, r.decided_at, r.verification_json, t.id, t.repo, t.root, r.adoption_json,
+                COALESCE(r.fixing_until > unixepoch(), 0), r.revision_limit_reached
          FROM revisions r JOIN changes c ON c.id = r.change_id
          JOIN tickets t ON t.id = c.ticket_id
          WHERE r.id = ?1",
@@ -222,6 +227,8 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                     } else {
                         Some(checks::decode(r, 15)?)
                     },
+                    r.get(16)?,
+                    r.get(17)?,
                 ))
             },
         )
@@ -260,6 +267,8 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         head_sha,
         source_branch,
         checks,
+        fixing,
+        revision_limit_reached,
         legacy_checks,
         verification,
         submitted_at,
@@ -611,6 +620,39 @@ pub fn submit(
     let submitted = status(&tx, id)?;
     tx.commit()?;
     Ok(submitted)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Activity {
+    Fixing,
+    RevisionLimit,
+    Waiting,
+}
+
+pub fn record_activity(
+    conn: &mut Connection,
+    ticket: &str,
+    id: i64,
+    activity: Activity,
+) -> Result<(), Error> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let revision = get(&tx, id)?;
+    if revision.ticket_id != ticket || !revision.can_decide(id) {
+        return Ok(());
+    }
+    // Pi renews this lease with each long poll (20 seconds plus reconnect time).
+    tx.execute(
+        "UPDATE revisions SET fixing_until = CASE WHEN ?2 THEN unixepoch() + 60 END,
+         revision_limit_reached = ?3 WHERE id = ?1",
+        (
+            id,
+            matches!(activity, Activity::Fixing),
+            matches!(activity, Activity::RevisionLimit),
+        ),
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub async fn wait(
