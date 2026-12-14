@@ -114,6 +114,28 @@ struct LatestRevision {
     revision: Option<RevisionStatus>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct CommentInput {
+    /// Exact database revision ID, not its display number.
+    revision_id: i64,
+    /// General Markdown comment, up to 4,096 bytes.
+    body: String,
+    harness: Option<ClientIdentity>,
+}
+#[derive(Deserialize, JsonSchema)]
+struct CommentThread {
+    revision_id: i64,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct PostedComment {
+    comment_id: i64,
+}
+#[derive(Serialize, JsonSchema)]
+struct Comments {
+    comments: Vec<revisions::Comment>,
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
@@ -245,6 +267,38 @@ impl Server {
             .await
             .map_err(tool_error)?;
         Ok(Json(self.revision_status(revision)))
+    }
+
+    #[tool(
+        description = "Append a general Markdown comment to an exact code revision. Does not submit evidence to checks, start a check, or change the decision. Returns the comment ID."
+    )]
+    async fn add_revision_comment(
+        &self,
+        Parameters(input): Parameters<CommentInput>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<PostedComment>, ErrorData> {
+        let (author, _) = submission_identities(input.harness.as_ref(), &context)?;
+        self.store
+            .run(move |conn| {
+                revisions::add_comment(conn, input.revision_id, &author.name, &input.body)
+            })
+            .await
+            .map(|comment_id| Json(PostedComment { comment_id }))
+            .map_err(tool_error)
+    }
+
+    #[tool(
+        description = "Read general agent comments on an exact code revision in posting order. Submission verification is separate."
+    )]
+    async fn list_revision_comments(
+        &self,
+        Parameters(input): Parameters<CommentThread>,
+    ) -> Result<Json<Comments>, ErrorData> {
+        self.store
+            .run(move |conn| revisions::comments(conn, input.revision_id))
+            .await
+            .map(|comments| Json(Comments { comments }))
+            .map_err(tool_error)
     }
 
     #[tool(

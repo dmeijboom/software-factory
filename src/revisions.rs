@@ -3,6 +3,52 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::store::{self, ClientIdentity, Decision, Error, RunOwner, RunProvenance, Version};
 
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct Comment {
+    pub id: i64,
+    pub author: String,
+    pub body: String,
+    pub created_at: String,
+}
+
+pub fn add_comment(
+    conn: &Connection,
+    revision: i64,
+    author: &str,
+    body: &str,
+) -> Result<i64, Error> {
+    let author = store::validate_actor(author)?;
+    if body.trim().is_empty() || body.len() > 4096 {
+        return Err(Error::Invalid(
+            "Supply a Markdown comment of 1–4,096 bytes.",
+        ));
+    }
+    let rows = conn.execute("INSERT INTO revision_comments (revision_id, author, body) SELECT id, ?2, ?3 FROM revisions WHERE id = ?1", params![revision, author, body])?;
+    if rows == 0 {
+        return Err(Error::NotFound);
+    }
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn comments(conn: &Connection, revision: i64) -> Result<Vec<Comment>, Error> {
+    conn.query_row("SELECT 1 FROM revisions WHERE id = ?1", [revision], |_| {
+        Ok(())
+    })
+    .optional()?
+    .ok_or(Error::NotFound)?;
+    let mut stmt = conn.prepare("SELECT id, author, body, created_at FROM revision_comments WHERE revision_id = ?1 ORDER BY id")?;
+    Ok(stmt
+        .query_map([revision], |row| {
+            Ok(Comment {
+                id: row.get(0)?,
+                author: row.get(1)?,
+                body: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub struct Entry {
     pub id: i64,
     pub number: i64,

@@ -979,6 +979,7 @@ fn is_constraint_error(result: rusqlite::Result<usize>) -> bool {
 
 #[tokio::test]
 async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow::Result<()> {
+    use crate::revisions;
     let dir = tempfile::tempdir()?;
     let db = Store::open(dir.path().join("plans.db"))?;
     let plan = db
@@ -1001,6 +1002,12 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
                 ).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
                 checks::save_submitted(conn, store::RunOwner::Revision(number), &submitted)?;
             }
+            assert!(matches!(revisions::add_comment(conn, 2, "pi", " "), Err(Error::Invalid(_))));
+            assert!(matches!(revisions::add_comment(conn, 42, "pi", "note"), Err(Error::NotFound)));
+            let first = revisions::add_comment(conn, 2, "codex", "**Review note**")?;
+            let second = revisions::add_comment(conn, 2, "pi", "Follow-up")?;
+            assert_eq!(revisions::comments(conn, 2)?.iter().map(|c| c.id).collect::<Vec<_>>(), [first, second]);
+            assert!(revisions::comments(conn, 1)?.is_empty());
             Ok(plan)
         })
         .await?;
@@ -1080,6 +1087,8 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         if path == "/revisions/2" || path.ends_with("?tab=checks") {
             assert!(!body.contains("Your Git name"));
             assert!(body.contains("Revision details"));
+            assert!(body.contains("<strong>Review note</strong>"));
+            assert!(body.contains("data-harness=\"codex\""));
             assert!(!body.contains("class=\"check-tag\""));
             assert!(!body.contains("Submitted checks"));
             assert!(!body.contains("Agent checks"));

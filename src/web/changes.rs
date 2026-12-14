@@ -66,10 +66,15 @@ pub(super) async fn review(
     let show_changes = query.tab == Tab::Changes;
     let show_overview = query.tab == Tab::Overview;
     let comparison = query.comparison;
-    let (revision, diff, can_approve) = db
+    let (revision, diff, can_approve, comments) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let revision = revisions::get(&tx, id)?;
+            let comments = if show_overview {
+                revisions::comments(&tx, id)?
+            } else {
+                Vec::new()
+            };
             tx.commit()?;
             let can_approve = revision.has_changes() == Ok(true);
             let needs_preview = show_changes
@@ -83,10 +88,18 @@ pub(super) async fn review(
                 .flatten();
             let base = previous.map_or(revision.base_sha.as_str(), |entry| &entry.head_sha);
             let diff = needs_preview.then(|| revision.preview(base, show_changes));
-            Ok((revision, diff, can_approve))
+            Ok((revision, diff, can_approve, comments))
         })
         .await?;
-    render(id, &revision, diff, can_approve, reviewer.is_some(), query)
+    render(
+        id,
+        &revision,
+        &comments,
+        diff,
+        can_approve,
+        reviewer.is_some(),
+        query,
+    )
 }
 
 pub(super) async fn download_patch(
@@ -257,15 +270,24 @@ pub(super) fn check_results(
     }
 }
 
+fn comment(id: &str, author: &str, at: &str, body: &str, links: maud::Markup) -> maud::Markup {
+    let harness = crate::harness::Harness::from_client(author);
+    html! {
+        article.evidence-comment id=(id) aria-label="Agent comment" {
+            div.comment-avatar { (harness.icon()) }
+            div.comment-bubble {
+                header { strong { (harness.name) } span { "commented · " (at) " UTC" } }
+                div.verification-note { (crate::markdown::render_note(body)) }
+                (links)
+            }
+        }
+    }
+}
+
 fn verification(revision: &Revision) -> maud::Markup {
     html! {
         @if let Some(verification) = revision.verification() {
-            @let harness = crate::harness::Harness::from_client(revision.run.agent.as_ref().map_or("Submitting agent", |agent| &agent.name));
-            article.evidence-comment id="verification" aria-label="Submitter comment" {
-                div.comment-avatar { (harness.icon()) }
-                div.comment-bubble {
-                    header { strong { (harness.name) } span { "commented · " (revision.submitted_at) " UTC" } }
-                    div.verification-note { (crate::markdown::render_note(&verification.note)) }
+            (comment("verification", revision.run.agent.as_ref().map_or("Submitting agent", |agent| &agent.name), &revision.submitted_at, &verification.note, html! {
                     @if !verification.earlier_revisions.is_empty() {
                         p { "Earlier evidence:" }
                         ul {
@@ -276,8 +298,7 @@ fn verification(revision: &Revision) -> maud::Markup {
                             }
                         }
                     }
-                }
-            }
+            }))
         }
     }
 }
@@ -384,6 +405,7 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
 fn render(
     id: i64,
     revision: &Revision,
+    comments: &[revisions::Comment],
     diff: Option<Result<crate::git::ReviewPreview, &str>>,
     can_approve: bool,
     has_reviewer: bool,
@@ -500,6 +522,7 @@ fn render(
                         @let changes = ReviewQuery::link(&path, &Tab::Changes, if previous.is_some() { Comparison::All } else { Comparison::Previous });
                         (check_results(&revision.checks, &link(&Tab::Overview), patch.as_ref().map(|patch| (changes.as_str(), patch))))
                         (verification(revision))
+                        @for item in comments { (comment(&format!("comment-{}", item.id), &item.author, &item.created_at, &item.body, html! {})) }
                     }
                 }
                 div.review-aside.review-sidebar {
@@ -513,7 +536,7 @@ fn render(
                         }
                     }
                     @if revision.can_decide(id) {
-                        details.review-details {
+                        details.review-details open {
                             summary id="decision" { "Record a decision" }
                             div {
                                 @if !has_reviewer { p { (MISSING_REVIEWER) } }

@@ -316,6 +316,7 @@ impl Store {
             include_str!("implementation.sql"),
             include_str!("verification.sql"),
             include_str!("adoption.sql"),
+            include_str!("comments.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
