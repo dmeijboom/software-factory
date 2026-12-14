@@ -375,7 +375,7 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                                 li {
                                     div.agent-finding-heading {
                                         strong { (finding.title) }
-                                        (check_tag("advisory", finding.severity.label()))
+                                        span.finding-severity { (finding.severity.label()) @if finding.severity != crate::checks::Severity::Info { " severity" } }
                                     }
                                     @if let Some(path) = &finding.path {
                                         @let location = finding.line.map_or_else(|| path.clone(), |line| format!("{path}:{line}"));
@@ -391,10 +391,9 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                             }
                         }
                     }
-                    dl.agent-check-meta.review-meta {
-                        div { dt { "Agent · Advisory" } dd { (check.name) } }
-                        @if let Some(model) = &check.model { div { dt { "Model" } dd { (model) } } }
-                        div { dt { "Status" } dd { (check.status.as_str()) } }
+                    @if let Some(model) = &check.model {
+                        p.check-model { "Reviewed with " (model) }
+
                     }
                 }
             }

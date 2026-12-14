@@ -498,7 +498,8 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   --check-color: var(--muted-foreground);
   --check-tint: var(--muted);
 }
-.check-summary { display: flex; flex-wrap: wrap; gap: .375rem; margin-top: .375rem; }
+.check-summary { display: flex; flex-wrap: wrap; gap: .375rem; }
+.check-card > header { row-gap: .2rem; }
 .check-tag {
   display: inline-flex;
   align-items: center;
@@ -519,7 +520,7 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   display: grid;
   grid-template-columns: 1.125rem minmax(0, 1fr) auto;
   align-items: start;
-  gap: .625rem;
+  gap: .125rem .625rem;
   padding: .75rem;
   font-size: .875rem;
 }
@@ -545,12 +546,12 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .agent-check-details { padding: .75rem; border-top: 1px solid var(--border); font-size: .875rem; overflow-wrap: anywhere; }
 .agent-findings { display: grid; gap: .75rem; }
 .agent-findings a { text-decoration: underline; }
-.agent-check-meta { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin-top: .5rem; }
-.agent-check-meta > div { display: flex; flex-wrap: wrap; gap: .35rem; }
-.agent-check-meta dd { color: var(--foreground); }
+.check-model, .finding-severity { font-size: .75rem; color: var(--muted-foreground); }
+.agent-check-details > * + .check-model { margin-top: .625rem; }
+.finding-severity { white-space: nowrap; }
 
 .check-outcome { display: block; margin-top: .375rem; }
-.agent-findings > li { padding: .75rem; border: 1px solid var(--border); border-radius: var(--radius); }
+.agent-findings > li { padding-inline-start: .75rem; border-inline-start: 2px solid var(--border); }
 .agent-findings > li > p, .finding-evidence { margin-top: .375rem; }
 :is(.finding-evidence, .verification-note) > * + * { margin-top: .5rem; }
 :is(.finding-evidence, .verification-note) :is(ul, ol) { padding-inline-start: 1.25rem; }
@@ -585,7 +586,7 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .check-excerpt .check-outcome { margin: 0; }
 @media (max-width: 40rem) {
   .check-card > header, .check-card > div { padding-inline: 1rem; }
-  .check-row { grid-template-columns: .625rem minmax(0, 1fr) auto; gap: .375rem .5rem; }
+  .check-row { grid-template-columns: .625rem minmax(0, 1fr) auto; gap: .125rem .5rem; }
 }
 
 .evidence-comment { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .5rem; margin-top: 1rem; }

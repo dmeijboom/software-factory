@@ -1704,7 +1704,7 @@ repositories = ["github:example/review-repo"]
         let body = review_page(format!("/reviews/{id}?tab=checks")).await?;
         for value in [
             "Automated checks",
-            "Agent · Advisory",
+            "Reviewed with ",
             "1 failed",
             "Failed · 1 finding",
             "A focused &lt;summary&gt;.",
@@ -1718,13 +1718,14 @@ repositories = ["github:example/review-repo"]
         assert!(!body.contains("Refresh status"));
     }
     let body = review_page(format!("/revisions/{first}?tab=checks")).await?;
+    assert!(!body.contains("Agent · Advisory"));
     for value in [
         "adr-review",
-        "builtin:plan-alignment",
+        "Plan alignment",
         "Plan mismatch",
         "fixture/review-model",
         "<details class=\"agent-check\">",
-        "Agent · Advisory",
+        "Reviewed with ",
         "1 finding",
         "?tab=changes#file-2",
         "ADR conflict",
