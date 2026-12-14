@@ -1354,6 +1354,14 @@ case "$*" in
     case "$prompt" in *'z_language_test.go'*|*'feature.txt'*) exit 1 ;; esac
     [ -f nested/z_language.rs ] || exit 1
     title='Rust finding' ;;
+  *'Review the Python source and stub changes'*)
+    case "$prompt" in *'z_language.py'*'z_language.pyi'*) ;; *) exit 1 ;; esac
+    case "$prompt" in *'z_language_test.go'*|*'feature.txt'*) exit 1 ;; esac
+    [ -f nested/z_language.py ] && [ -f nested/z_language.pyi ] || exit 1
+    title='Python finding' ;;
+  *'OWASP Top 10:2025'*) title='OWASP finding' ;;
+  *'Review security by design'*) title='Security design finding' ;;
+  *'Review privacy by design'*) title='Privacy design finding' ;;
   *'Effective JavaScript'*|*'directly from react.dev'*)
     case "$*" in *' --tools read,grep,find,ls,read_docs '*) ;; *) exit 1 ;; esac
     case "$prompt" in *'z_language.js'*'z_language.tsx'*) ;; *) exit 1 ;; esac
@@ -1580,13 +1588,20 @@ repositories = ["github:example/review-repo"]
                 )?;
                 assert_eq!(first.revision_id, retry.revision_id);
                 let runs = checks::list(conn, store::RunOwner::Revision(first.revision_id))?;
-                assert_eq!(runs.len(), 2);
-                assert_eq!(first.checks.len(), 2);
+                assert_eq!(runs.len(), 5);
+                assert_eq!(first.checks.len(), 5);
+                for name in [
+                    "builtin:plan-alignment",
+                    "builtin:owasp",
+                    "builtin:security-by-design",
+                    "builtin:privacy-by-design",
+                ] {
+                    assert!(runs.iter().any(|check| check.name == name));
+                }
                 assert_eq!(
                     first.verification.as_ref().map(|v| v.note.as_str()),
                     Some("12 tests passed.")
                 );
-                assert_eq!(runs[1].name, "builtin:plan-alignment");
                 assert!(
                     runs.iter()
                         .all(|check| check.kind == Kind::Agent && check.status == Status::Queued)
@@ -1698,10 +1713,17 @@ repositories = ["github:example/review-repo"]
     git(&root, &["switch", "work"])?;
     fs::remove_file(root.join("untracked.txt"))?;
     let runs = result??;
-    assert_eq!(runs[0].status, Status::Failed, "{:?}", runs[0].error);
-    assert_eq!(runs[0].findings[0].title, "ADR conflict");
-    assert_eq!(runs[1].status, Status::Failed, "{:?}", runs[1].error);
-    assert_eq!(runs[1].findings[0].title, "Plan mismatch");
+    for (name, finding) in [
+        ("adr-review", "ADR conflict"),
+        ("builtin:plan-alignment", "Plan mismatch"),
+    ] {
+        let check = runs
+            .iter()
+            .find(|check| check.name == name)
+            .ok_or_else(|| anyhow::anyhow!("missing {name} check"))?;
+        assert_eq!(check.status, Status::Failed, "{:?}", check.error);
+        assert_eq!(check.findings[0].title, finding);
+    }
     let (status, body) = review_watch(&db, serde_json::json!({
         "kind":"revision", "ticket_id":"ticket-1", "revision_id":first, "check_cursor":initial_cursor,
     })).await?;
@@ -1790,6 +1812,8 @@ repositories = ["github:example/review-repo"]
     fs::write(root.join("z_language_test.go"), "package example\n")?;
     fs::create_dir(root.join("nested"))?;
     fs::write(root.join("nested/z_language.rs"), "fn example() {}\n")?;
+    fs::write(root.join("nested/z_language.py"), "value = 1\n")?;
+    fs::write(root.join("nested/z_language.pyi"), "value: int\n")?;
     fs::write(
         root.join("nested/z_language.js"),
         "export const value = 1;\n",
@@ -1846,7 +1870,7 @@ repositories = ["github:example/review-repo"]
 
     worker.abort();
     let runs = result??;
-    assert_eq!(runs.len(), 7);
+    assert_eq!(runs.len(), 11);
     for (name, finding) in [
         ("adr-review", "ADR conflict"),
         ("builtin:plan-alignment", "Plan mismatch"),
@@ -1855,6 +1879,10 @@ repositories = ["github:example/review-repo"]
         ("builtin:language-javascript", "JavaScript finding"),
         ("builtin:framework-react", "React finding"),
         ("builtin:helm", "Helm finding"),
+        ("builtin:language-python", "Python finding"),
+        ("builtin:owasp", "OWASP finding"),
+        ("builtin:security-by-design", "Security design finding"),
+        ("builtin:privacy-by-design", "Privacy design finding"),
     ] {
         let check = runs
             .iter()
@@ -1889,6 +1917,23 @@ repositories = ["github:example/review-repo"]
     assert!(all_changes.contains("value=\"all\" selected>All changes against"));
     assert!(!all_changes.contains("-first"));
     let checks = review_page(format!("/revisions/{second}?tab=checks")).await?;
+    for (profile, title) in [
+        ("builtin:plan-alignment", "Plan alignment"),
+        ("builtin:language-go", "Go review"),
+        ("builtin:language-rust", "Rust review"),
+        ("builtin:language-javascript", "JavaScript review"),
+        ("builtin:language-python", "Python review"),
+        ("builtin:framework-react", "React review"),
+        ("builtin:helm", "Helm review"),
+        ("builtin:owasp", "OWASP review"),
+        ("builtin:security-by-design", "Security by design"),
+        ("builtin:privacy-by-design", "Privacy by design"),
+    ] {
+        assert!(checks.contains(&format!(
+            "<span class=\"check-description\"><strong>{title}</strong></span>"
+        )));
+        assert!(checks.contains(&format!("<dt>Profile</dt><dd><code>{profile}</code>")));
+    }
     assert!(checks.contains("?tab=changes&amp;comparison=all#file-3"));
 
     let large_revision = review_page(format!("/revisions/{second}?tab=changes")).await?;

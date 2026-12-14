@@ -381,13 +381,7 @@ fn check_badge(status: Status) -> (&'static str, &'static str) {
 
 fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) -> maud::Markup {
     let (tone, label) = check_badge(check.status);
-    let name = match check.name.as_str() {
-        "builtin:language-go" => "Go review",
-        "builtin:language-rust" => "Rust review",
-        "builtin:language-javascript" => "JavaScript review",
-        "builtin:plan-alignment" => "Plan alignment",
-        name => name,
-    };
+    let name = crate::agent_config::builtin_title(&check.name).unwrap_or(&check.name);
     let result = match check.findings.len() {
         0 => label.to_owned(),
         1 => format!("{label} · 1 finding"),

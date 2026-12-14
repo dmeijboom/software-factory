@@ -126,8 +126,20 @@ enum Builtin {
     LanguageGo,
     LanguageRust,
     LanguageJavascript,
+    LanguagePython,
+    Owasp,
+    SecurityByDesign,
+    PrivacyByDesign,
     FrameworkReact,
     Helm,
+}
+
+struct BuiltinDefinition {
+    name: &'static str,
+    title: &'static str,
+    event: Event,
+    prompt: &'static str,
+    path_globs: &'static [&'static str],
 }
 
 impl Builtin {
@@ -136,52 +148,90 @@ impl Builtin {
         "**/*.cts",
     ];
 
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 10] = [
         Self::PlanAlignment,
         Self::LanguageGo,
         Self::LanguageRust,
         Self::LanguageJavascript,
+        Self::LanguagePython,
+        Self::Owasp,
+        Self::SecurityByDesign,
+        Self::PrivacyByDesign,
         Self::FrameworkReact,
         Self::Helm,
     ];
 
-    fn definition(self) -> (&'static str, Event, &'static str, &'static [&'static str]) {
+    fn definition(self) -> BuiltinDefinition {
         match self {
-            Self::PlanAlignment => (
-                "builtin:plan-alignment",
-                Event::RevisionSubmitted,
-                include_str!("prompts/plan-alignment.md"),
-                &[],
-            ),
-            Self::LanguageGo => (
-                "builtin:language-go",
-                Event::RevisionSubmitted,
-                include_str!("prompts/language-go.md"),
-                &["**/*.go"],
-            ),
-            Self::LanguageRust => (
-                "builtin:language-rust",
-                Event::RevisionSubmitted,
-                include_str!("prompts/language-rust.md"),
-                &["**/*.rs"],
-            ),
-            Self::LanguageJavascript => (
-                "builtin:language-javascript",
-                Event::RevisionSubmitted,
-                include_str!("prompts/language-javascript.md"),
-                Self::JAVASCRIPT_PATHS,
-            ),
-            Self::FrameworkReact => (
-                "builtin:framework-react",
-                Event::RevisionSubmitted,
-                include_str!("prompts/framework-react.md"),
-                Self::JAVASCRIPT_PATHS,
-            ),
-            Self::Helm => (
-                "builtin:helm",
-                Event::RevisionSubmitted,
-                include_str!("prompts/helm.md"),
-                &[
+            Self::PlanAlignment => BuiltinDefinition {
+                name: "builtin:plan-alignment",
+                title: "Plan alignment",
+                event: Event::RevisionSubmitted,
+                prompt: include_str!("prompts/plan-alignment.md"),
+                path_globs: &[],
+            },
+            Self::LanguageGo => BuiltinDefinition {
+                name: "builtin:language-go",
+                title: "Go review",
+                event: Event::RevisionSubmitted,
+                prompt: include_str!("prompts/language-go.md"),
+                path_globs: &["**/*.go"],
+            },
+            Self::LanguageRust => BuiltinDefinition {
+                name: "builtin:language-rust",
+                title: "Rust review",
+                event: Event::RevisionSubmitted,
+                prompt: include_str!("prompts/language-rust.md"),
+                path_globs: &["**/*.rs"],
+            },
+            Self::LanguageJavascript => BuiltinDefinition {
+                name: "builtin:language-javascript",
+                title: "JavaScript review",
+                event: Event::RevisionSubmitted,
+                prompt: include_str!("prompts/language-javascript.md"),
+                path_globs: Self::JAVASCRIPT_PATHS,
+            },
+            Self::LanguagePython => BuiltinDefinition {
+                name: "builtin:language-python",
+                title: "Python review",
+                event: Event::RevisionSubmitted,
+                prompt: include_str!("prompts/language-python.md"),
+                path_globs: &["**/*.py", "**/*.pyi"],
+            },
+            Self::Owasp => BuiltinDefinition {
+                name: "builtin:owasp",
+                title: "OWASP review",
+                event: Event::RevisionSubmitted,
+                prompt: include_str!("prompts/owasp.md"),
+                path_globs: &[],
+            },
+            Self::SecurityByDesign => BuiltinDefinition {
+                name: "builtin:security-by-design",
+                title: "Security by design",
+                event: Event::RevisionSubmitted,
+                prompt: include_str!("prompts/security-by-design.md"),
+                path_globs: &[],
+            },
+            Self::PrivacyByDesign => BuiltinDefinition {
+                name: "builtin:privacy-by-design",
+                title: "Privacy by design",
+                event: Event::RevisionSubmitted,
+                prompt: include_str!("prompts/privacy-by-design.md"),
+                path_globs: &[],
+            },
+            Self::FrameworkReact => BuiltinDefinition {
+                name: "builtin:framework-react",
+                title: "React review",
+                event: Event::RevisionSubmitted,
+                prompt: include_str!("prompts/framework-react.md"),
+                path_globs: Self::JAVASCRIPT_PATHS,
+            },
+            Self::Helm => BuiltinDefinition {
+                name: "builtin:helm",
+                title: "Helm review",
+                event: Event::RevisionSubmitted,
+                prompt: include_str!("prompts/helm.md"),
+                path_globs: &[
                     "**/Chart.yaml",
                     "**/Chart.lock",
                     "**/values.yaml",
@@ -191,9 +241,17 @@ impl Builtin {
                     "**/templates/**",
                     "**/.helmignore",
                 ],
-            ),
+            },
         }
     }
+}
+
+pub fn builtin_title(name: &str) -> Option<&'static str> {
+    Builtin::ALL
+        .into_iter()
+        .map(Builtin::definition)
+        .find(|definition| definition.name == name)
+        .map(|definition| definition.title)
 }
 
 #[derive(Default, Deserialize)]
@@ -344,7 +402,13 @@ impl Config {
             .as_deref()
             .unwrap_or("anthropic/claude-sonnet-4-6");
         for builtin in Builtin::ALL {
-            let (name, event, prompt, globs) = builtin.definition();
+            let BuiltinDefinition {
+                name,
+                event,
+                prompt,
+                path_globs: globs,
+                ..
+            } = builtin.definition();
             let settings = file.builtin_agents.remove(&builtin).unwrap_or_default();
             let enabled = settings.enabled.unwrap_or(true);
             let model = settings.model.unwrap_or_else(|| review_model.to_owned());
@@ -524,7 +588,7 @@ repositories = ["github:example/repo"]
             ),
         )?;
         let config = Config::discover(Some(&path), None)?.context("missing config")?;
-        assert_eq!(config.workflows.len(), 4);
+        assert_eq!(config.workflows.len(), 8);
         let rust = &config.workflows[0];
         assert_eq!(rust.agent, "builtin:language-rust");
         assert_eq!(rust.profile.timeout_seconds, 42);
