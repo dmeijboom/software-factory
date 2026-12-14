@@ -280,9 +280,65 @@ main.shell {
 .markdown-table td { border-top: 1px solid var(--border); }
 .markdown-table code { overflow-wrap: anywhere; }
 .plan-markdown hr { margin-block: 1.5rem; border-color: var(--border); }
-.plan-diagram img { max-width: 100%; margin-inline: auto; }
-.plan-diagram details { margin-block-start: .5rem; }
-.plan-diagram summary { color: var(--interactive); cursor: pointer; font-size: .875rem; }
+.plan-diagram {
+  overflow: clip;
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+}
+.plan-diagram figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  padding: .5rem .75rem;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font-size: .8125rem;
+  font-weight: 650;
+}
+.plan-diagram-hint { font-weight: 400; }
+.plan-diagram button {
+  margin-inline-start: auto;
+  min-height: 2rem;
+  padding-inline: .625rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--interactive);
+  cursor: pointer;
+}
+.plan-diagram button:hover, .plan-diagram button[aria-pressed="true"] { background: var(--accent); }
+.plan-diagram-viewport {
+  display: flex;
+  overflow: auto;
+  max-block-size: min(60vh, 36rem);
+  padding: .75rem;
+  background: #f5f7fa;
+}
+.plan-diagram-viewport[data-theme="dark"] { background: #14181e; }
+.plan-diagram-viewport img {
+  flex: none;
+  max-inline-size: none;
+  height: auto;
+  margin: auto;
+}
+.plan-diagram-viewport.is-fitted img {
+  max-inline-size: 100%;
+  max-block-size: calc(min(60vh, 36rem) - 1.5rem);
+  object-fit: contain;
+}
+.plan-diagram details { border-top: 1px solid var(--border); }
+.plan-diagram summary {
+  padding: .5rem .75rem;
+  color: var(--interactive);
+  cursor: pointer;
+  font-size: .875rem;
+}
+.plan-diagram :is(.plan-diagram-viewport, summary):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.plan-diagram pre { margin: 0 .75rem .75rem; }
 
 .decision-actions, .review-buttons, .directory-filters {
   display: grid;
