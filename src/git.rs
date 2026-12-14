@@ -591,6 +591,49 @@ pub fn snapshot(
     })
 }
 
+pub fn adopted_base(
+    root: &str,
+    number: u64,
+    target_ref: &str,
+    target: &str,
+    head: &str,
+) -> Result<String, crate::store::Error> {
+    use crate::store::Error;
+    let run = |args: &[&str]| {
+        snapshot_git(root)
+            .args(args)
+            .output()
+            .map_err(|_| Error::Invalid("Could not read the GitHub PR snapshot."))
+    };
+    if !run(&["check-ref-format", target_ref])?.status.success() {
+        return Err(Error::Invalid("Invalid PR target branch."));
+    }
+    let pr_ref = format!("refs/software-factory/pulls/{number}/head");
+    let pr_head = run(&["rev-parse", "--verify", &format!("{pr_ref}^{{commit}}")])?;
+    if !pr_head.status.success() || String::from_utf8_lossy(&pr_head.stdout).trim_end() != head {
+        return Err(Error::Conflict(
+            "Fetch the PR head and verify it matches the supplied GitHub SHA.",
+        ));
+    }
+    let target_commit = run(&["rev-parse", "--verify", &format!("{target}^{{commit}}")])?;
+    if !target_commit.status.success()
+        || String::from_utf8_lossy(&target_commit.stdout).trim_end() != target
+    {
+        return Err(Error::Conflict(
+            "Fetch the exact GitHub target commit before adopting the PR.",
+        ));
+    }
+    let ancestors = run(&["merge-base", "--all", target, head])?;
+    let base = String::from_utf8_lossy(&ancestors.stdout);
+    let base = base.trim_end_matches('\n');
+    if !ancestors.status.success() || !full_sha(base) {
+        return Err(Error::Conflict(
+            "PR target and head must share exactly one Git merge base.",
+        ));
+    }
+    Ok(base.to_owned())
+}
+
 pub fn retain_snapshot(root: &str, shas: &[&str]) -> Result<(), crate::store::Error> {
     use crate::store::Error;
     use std::{collections::BTreeSet, io::Write, process::Stdio};

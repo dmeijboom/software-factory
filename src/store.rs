@@ -298,6 +298,8 @@ impl Store {
         }
         let store = Self(path);
         let mut conn = store.connect()?;
+        // Rebuilding revisions must preserve its dependent check and provenance rows.
+        conn.pragma_update(None, "foreign_keys", false)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
         let migrations = [
@@ -313,6 +315,7 @@ impl Store {
             include_str!("checks.sql"),
             include_str!("implementation.sql"),
             include_str!("verification.sql"),
+            include_str!("adoption.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -322,6 +325,16 @@ impl Store {
         }
         for migration in migrations.iter().skip(version as usize) {
             tx.execute_batch(migration)?;
+        }
+        if version < migrations.len() as i64
+            && tx
+                .query_row("SELECT 1 FROM pragma_foreign_key_check LIMIT 1", [], |_| {
+                    Ok(())
+                })
+                .optional()?
+                .is_some()
+        {
+            anyhow::bail!("Foreign key violation after database migration");
         }
         tx.commit()?;
         Ok(store)
@@ -459,6 +472,13 @@ pub fn submit(
     }
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM changes WHERE ticket_id = ?1 AND pr_url IS NOT NULL)",
+        [&input.ticket_id],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(Error::Conflict("This ticket uses the adopted PR workflow."));
+    }
     let current = match latest(&tx, &input.ticket_id) {
         Ok(version) => Some(version),
         Err(Error::NotFound) => None,

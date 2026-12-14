@@ -1,3 +1,4 @@
+mod adoption;
 mod agent_config;
 mod check_worker;
 mod checks;

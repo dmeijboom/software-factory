@@ -130,7 +130,7 @@ pub(super) async fn download_patch(
                 .then(|| revision.previous(id))
                 .flatten();
             let base = previous.map_or(revision.base_sha.as_str(), |entry| &entry.head_sha);
-            crate::git::review_patch(&revision.plan.workspace.root, base, &revision.head_sha)
+            crate::git::review_patch(&revision.root, base, &revision.head_sha)
                 .map_err(Error::Conflict)
         })
         .await?;
@@ -403,15 +403,20 @@ fn render(
         .find(|entry| entry.id == id)
         .ok_or(Error::NotFound)?;
     let latest = revision.history.first().is_some_and(|entry| entry.id == id);
-    let plan = &revision.plan;
-    let plan_superseded = plan.version != plan.current_version;
-    let (label, variant) = status(&entry.state, latest && !plan_superseded);
-    let title = plan
-        .kaneo
-        .title
-        .as_deref()
-        .or(plan.kaneo.ticket_key.as_deref())
-        .unwrap_or(&plan.ticket_id);
+    let plan = revision.plan.as_ref();
+    let superseded_plan = plan.filter(|plan| plan.version != plan.current_version);
+    let (label, variant) = status(&entry.state, latest && superseded_plan.is_none());
+    let adoption = revision.adoption.as_ref();
+    let title = adoption
+        .map(|source| source.title.as_str())
+        .or_else(|| {
+            let plan = plan?;
+            plan.kaneo
+                .title
+                .as_deref()
+                .or(plan.kaneo.ticket_key.as_deref())
+        })
+        .unwrap_or(&revision.ticket_id);
     let path = format!("/revisions/{id}");
     let patch = diff
         .as_ref()
@@ -444,10 +449,22 @@ fn render(
                     span.badge data-variant="outline" { "Revision " (entry.number) }
                 }
                 div.review-meta.review-context {
-                    a href=(format!("/reviews/{}", plan.version)) { "Plan version " (plan.number) }
-                    (super::repository_link(&crate::git::repository(&plan.workspace.repo)))
+                    @if let Some(source) = adoption {
+                        span.badge data-variant="outline" { "Adopted from GitHub" }
+                        a href=(&source.pr_url) { "Original PR" }
+                        @let key = source.kaneo.ticket_key.as_deref().unwrap_or(&revision.ticket_id);
+                        @if let Some(url) = &source.kaneo.url {
+                            a href=(url) { (key) }
+                        } @else { span { (key) } }
+                    } @else if let Some(plan) = plan {
+                        a href=(format!("/reviews/{}", plan.version)) { "Plan version " (plan.number) }
+                    }
+                    (super::repository_link(&crate::git::repository(&revision.repo)))
                 }
             }
+            @if let Some(source) = adoption {
+                (adoption_summary(source, revision, entry, label))
+            } @else {
             section.run-trace aria-label="Revision information" {
                 nav.review-tabs.meta-tabs aria-label="Revision metadata" {
                     a href=(link(&query.tab, &MetaTab::Run)) aria-current=[(query.meta == MetaTab::Run).then_some("page")] { "Run" }
@@ -465,7 +482,8 @@ fn render(
                     p.run-facts.review-meta { "No run provenance was recorded for this revision." }
                 }
             }
-            @if plan_superseded {
+            }
+            @if let Some(plan) = superseded_plan {
                 section.card.notice aria-label="Superseded plan" {
                     header {
                         h2 { "A newer plan supersedes this review" }
@@ -477,7 +495,7 @@ fn render(
                 section.card.notice {
                     header {
                         h2 { "This revision is read-only" }
-                        p { "Only the latest revision of the current approved plan can receive a decision." }
+                        p { "Only the latest pending revision can receive a decision." }
                         @if !latest {
                             @if let Some(current) = revision.history.first() {
                                 a.card-action.btn data-variant="outline" data-size="sm" href=(format!("/revisions/{}", current.id)) { "Open latest revision" }
@@ -562,6 +580,57 @@ fn render(
         false,
         "Change review",
     ))
+}
+
+fn adoption_summary(
+    source: &crate::adoption::Source,
+    revision: &Revision,
+    entry: &revisions::Entry,
+    label: &str,
+) -> maud::Markup {
+    let ticket = source
+        .kaneo
+        .ticket_key
+        .as_deref()
+        .unwrap_or(&revision.ticket_id);
+    let ticket_url = source
+        .kaneo
+        .url
+        .as_deref()
+        .map_or_else(String::new, |url| format!(" ({url})"));
+    let mut markdown = format!(
+        "### Software Factory — adopted PR, revision {}\n\n- PR: {}\n- Ticket: {ticket}{ticket_url}\n- PR head: `{}`\n- Factory decision: {label}\n\n{}\n",
+        entry.number,
+        source.pr_url,
+        revision.head_sha,
+        source.summary.trim(),
+    );
+    if let Some(feedback) = &revision.feedback {
+        markdown.push_str("\n#### Factory review feedback\n\n");
+        markdown.push_str(feedback);
+        markdown.push('\n');
+    }
+    html! {
+        section.card aria-labelledby="adoption-summary" {
+            header {
+                h2 id="adoption-summary" { "Adopted PR summary" }
+                p { "Reconstructed from the PR and ticket for commit " (short_sha(&revision.head_sha)) ". No Factory plan was created." }
+            }
+            div {
+                div.verification-note { (crate::markdown::render_note(&source.summary)) }
+                details {
+                    summary { "GitHub comment preview" }
+                    textarea.textarea id="github-summary" aria-label="GitHub summary Markdown" readonly rows="8" { "\n" (markdown) }
+                }
+                button.btn type="button" data-copy="github-summary" { "Copy GitHub summary" }
+                span.review-meta role="status" {}
+            }
+        }
+        details.run-trace {
+            summary { "Git snapshot" }
+            (snapshot_bar(revision, None))
+        }
+    }
 }
 
 fn short_sha(sha: &str) -> maud::Markup {

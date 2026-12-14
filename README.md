@@ -76,6 +76,12 @@ The Pi skill follows check updates and browser decisions for pending code revisi
 
 The Pi skill checks approval and the published head and target before letting the normal PR workflow proceed. Software Factory does not intercept manual Git pushes. Factory stores the Git commit IDs, not the diff. The web server generates previews and temporary patch downloads from those commits on its host. No patch is sent to a review agent. Keep it private: anyone with access to this unauthenticated server can read the diffs and record decisions.
 
+## Adopt an existing GitHub PR
+
+In Pi, ask the `factory-submit` skill to adopt a GitHub PR URL for a Kaneo ticket. Pi reads the ticket, PR discussion, and diff and submits a source-linked summary via `adopt_pull_request`. Use a checkout of the PR’s base repository on the MCP host. The server verifies the locally fetched PR head and pins the supplied target and head commits. It never writes to GitHub or changes the checkout’s current branch.
+
+Adopted revisions are labeled **Adopted from GitHub** in the overview and code review. They have no plan and use human review rather than plan-backed agent checks. Review the pinned diff, approve or request changes locally, and use **Copy GitHub summary** to paste Markdown into the existing PR. If the PR changes, adopt a fresh snapshot for the same ticket to keep the previous review intact and review the new commit separately. Tickets already using the plan workflow can’t be adopted.
+
 ## Continue an implementation from your harness
 
 Start the plan workflow from Pi as above or use MCP from another harness. Software Factory tracks continuation for the exact approved plan and worktree. Pi's `plan-follow.ts` reports when an authorized implementation turn ends without a submitted revision; Factory decides whether to continue in that session, pause, or switch to code review of an existing revision. It pauses after two consecutive unchanged worktree observations or eight automatic continuations. Only a worktree fingerprint is sent, not source or command output. The Pi integration uses the same loopback HTTP service as MCP; set `AGENTS_MCP_PORT` in Pi's environment if it isn't 8402.

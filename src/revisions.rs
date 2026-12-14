@@ -7,12 +7,16 @@ pub struct Entry {
     pub id: i64,
     pub number: i64,
     pub state: String,
-    pub plan_version_id: i64,
+    pub plan_version_id: Option<i64>,
     pub head_sha: String,
 }
 
 pub struct Revision {
-    pub plan: Version,
+    pub plan: Option<Version>,
+    pub ticket_id: String,
+    pub repo: String,
+    pub root: String,
+    pub adoption: Option<crate::adoption::Source>,
     pub run: RunProvenance,
     pub history: Vec<Entry>,
     pub target_branch: String,
@@ -54,7 +58,7 @@ impl Revision {
         self.history
             .first()
             .is_some_and(|entry| entry.id == id && entry.state == "pending")
-            && self.current_approved_plan()
+            && self.reviewable()
     }
 
     pub fn previous(&self, id: i64) -> Option<&Entry> {
@@ -67,11 +71,11 @@ impl Revision {
         base: &str,
         semantic: bool,
     ) -> Result<crate::git::ReviewPreview, &'static str> {
-        crate::git::review_preview(&self.plan.workspace.root, base, &self.head_sha, semantic)
+        crate::git::review_preview(&self.root, base, &self.head_sha, semantic)
     }
 
     pub fn has_changes(&self) -> Result<bool, &'static str> {
-        crate::git::has_revision_changes(&self.plan.workspace.root, &self.base_sha, &self.head_sha)
+        crate::git::has_revision_changes(&self.root, &self.base_sha, &self.head_sha)
     }
 }
 
@@ -129,19 +133,23 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         reviewed_by,
         decided_at,
         verification,
+        ticket_id,
+        repo,
+        root,
+        adoption,
     ) = conn
         .query_row(
             "SELECT r.change_id, r.plan_version_id, r.target_branch, r.target_sha, r.base_sha,
                 r.head_sha, r.source_branch, r.submitted_at, r.feedback,
-                r.reviewed_by, r.decided_at, r.verification_json
+                r.reviewed_by, r.decided_at, r.verification_json, t.id, t.repo, t.root, r.adoption_json
          FROM revisions r JOIN changes c ON c.id = r.change_id
-         JOIN versions v ON v.id = r.plan_version_id AND v.ticket_id = c.ticket_id
+         JOIN tickets t ON t.id = c.ticket_id
          WHERE r.id = ?1",
             [id],
             |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
-                    r.get(1)?,
+                    r.get::<_, Option<i64>>(1)?,
                     r.get(2)?,
                     r.get(3)?,
                     r.get(4)?,
@@ -155,6 +163,14 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                         None
                     } else {
                         Some(checks::decode(r, 11)?)
+                    },
+                    r.get(12)?,
+                    r.get(13)?,
+                    r.get(14)?,
+                    if matches!(r.get_ref(15)?, rusqlite::types::ValueRef::Null) {
+                        None
+                    } else {
+                        Some(checks::decode(r, 15)?)
                     },
                 ))
             },
@@ -179,7 +195,11 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         .into_iter()
         .partition(|check| check.kind == Kind::Agent);
     Ok(Revision {
-        plan: store::get(conn, plan_id)?,
+        plan: plan_id.map(|id| store::get(conn, id)).transpose()?,
+        ticket_id,
+        repo,
+        root,
+        adoption,
         run: RunProvenance::for_revision(conn, id)?,
         history,
         target_branch,
@@ -213,7 +233,7 @@ pub fn decide(
     let revision = get(&tx, id)?;
     if !revision.can_decide(id) {
         return Err(Error::Conflict(
-            "Only the latest pending revision of the current approved plan can receive a decision.",
+            "Only the latest pending review can receive a decision, and any linked plan must still be approved.",
         ));
     }
     if state == "approved" && !revision.has_changes().map_err(Error::Conflict)? {
@@ -276,8 +296,10 @@ pub struct Status {
     pub revision_id: i64,
     pub current_revision_id: i64,
     pub number: i64,
-    pub plan_version_id: i64,
+    pub plan_version_id: Option<i64>,
     pub plan_current_and_approved: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adoption: Option<crate::adoption::Source>,
     pub checks: Vec<Check>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<Verification>,
@@ -293,13 +315,19 @@ pub struct Status {
 
 impl Revision {
     fn current_approved_plan(&self) -> bool {
-        self.plan.version == self.plan.current_version
-            && self.plan.decision == Decision::Approved
-            && self.plan.workspace.commit.is_some()
+        self.plan.as_ref().is_some_and(|plan| {
+            plan.version == plan.current_version
+                && plan.decision == Decision::Approved
+                && plan.workspace.commit.is_some()
+        })
+    }
+
+    fn reviewable(&self) -> bool {
+        self.adoption.is_some() || self.current_approved_plan()
     }
 }
 
-fn status(conn: &Connection, id: i64) -> Result<Status, Error> {
+pub(crate) fn status(conn: &Connection, id: i64) -> Result<Status, Error> {
     let revision = get(conn, id)?;
     revision_status(id, revision)
 }
@@ -327,10 +355,11 @@ fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
         revision_id: id,
         current_revision_id: latest.id,
         number: entry.number,
-        plan_version_id: revision.plan.version,
+        plan_version_id: entry.plan_version_id,
         plan_current_and_approved: revision.current_approved_plan(),
         run: revision.run,
-        worktree_root: revision.plan.workspace.root,
+        adoption: revision.adoption,
+        worktree_root: revision.root,
         head_sha: revision.head_sha,
         base_sha: revision.base_sha,
         target_ref: revision.target_branch,
@@ -531,7 +560,10 @@ pub async fn wait(
         let ticket = ticket.clone();
         let current = store.run(move |conn| latest_status(conn, &ticket)).await?;
         let current = current
-            .filter(|status| status.revision_id == id && status.plan_current_and_approved)
+            .filter(|status| {
+                status.revision_id == id
+                    && (status.adoption.is_some() || status.plan_current_and_approved)
+            })
             .ok_or(Error::Conflict(
                 "The revision or its plan is no longer current and approved for review.",
             ))?;

@@ -188,7 +188,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
         ),
         (
             "?state=approved",
-            "No plans match",
+            "No reviews match",
             "Ship the review directory",
         ),
     ] {
@@ -1157,34 +1157,34 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
     Ok(())
 }
 
+fn git(root: &std::path::Path, args: &[&str]) -> anyhow::Result<String> {
+    let output = std::process::Command::new("git")
+        .current_dir(root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args([
+            "-c",
+            "user.name=Tester",
+            "-c",
+            "user.email=test@example.test",
+        ])
+        .args(args)
+        .output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8(output.stdout)?.trim_end().to_owned())
+}
+
 #[tokio::test]
 async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Result<()> {
     use crate::{
         agent_config::Config, check_worker, git::RequesterWorktree::SubmittedRoot, revisions,
     };
     use std::os::unix::fs::PermissionsExt;
-    use std::{fs, path::Path, process::Command, time::Duration};
-
-    fn git(root: &Path, args: &[&str]) -> anyhow::Result<String> {
-        let output = Command::new("git")
-            .current_dir(root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .args([
-                "-c",
-                "user.name=Tester",
-                "-c",
-                "user.email=test@example.test",
-            ])
-            .args(args)
-            .output()?;
-        anyhow::ensure!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok(String::from_utf8(output.stdout)?.trim_end().to_owned())
-    }
+    use std::{fs, process::Command, time::Duration};
 
     fn submit_revision(
         conn: &mut rusqlite::Connection,
@@ -1989,5 +1989,149 @@ async fn factory_persists_implementation_continuations_and_yields_to_code_review
         }).to_string()))?).await?;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn adopt_and_review_a_pinned_pr_without_a_plan() -> anyhow::Result<()> {
+    use crate::{adoption, git::RequesterWorktree::SubmittedRoot, revisions};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = Store::open(root.join("factory.db"))?;
+    git(&root, &["init", "-b", "main"])?;
+    git(
+        &root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/Example/Repo.git",
+        ],
+    )?;
+    git(&root, &["commit", "--allow-empty", "-m", "target"])?;
+    let target = git(&root, &["rev-parse", "HEAD"])?;
+    std::fs::write(root.join("file.txt"), "feature\n")?;
+    git(&root, &["add", "file.txt"])?;
+    git(&root, &["commit", "-m", "feature"])?;
+    let head = git(&root, &["rev-parse", "HEAD"])?;
+    let pr_ref = "refs/software-factory/pulls/7/head";
+    git(&root, &["update-ref", pr_ref, &head])?;
+    let expected_head = head.clone();
+    let id = db.run(move |conn| {
+        let input = |ticket: &str, head: &str, expected_revision: Option<i64>, key: &str| adoption::Submission {
+            ticket_id: ticket.into(),
+            worktree_root: root.to_string_lossy().into_owned(),
+            head_sha: head.into(), target_sha: target.clone(), target_branch: "main".into(),
+            expected_revision, idempotency_key: key.into(),
+            source: adoption::Source {
+                pr_url: "https://github.com/Example/Repo/pull/7".into(), title: "Add the feature".into(),
+                kaneo: store::Kaneo { ticket_key: Some("ENG-7".into()), url: Some("https://kaneo.example/task/7".into()), ..Default::default() },
+                summary: "Adds a feature. [Open question](https://github.com/example/repo/pull/7#issuecomment-1). <example>".into(),
+            },
+        };
+        assert!(matches!(adoption::submit(conn, input("ticket-1", &target, None, "wrong-head"), SubmittedRoot), Err(Error::Conflict(_))));
+        let first = adoption::submit(conn, input("ticket-1", &head, None, "first"), SubmittedRoot)?;
+        assert_eq!(first.plan_version_id, None);
+        assert!(matches!(store::latest(conn, "ticket-1"), Err(Error::NotFound)));
+        assert!(matches!(submit(conn, submission("plan", None, "Plan")), Err(Error::Conflict(_))));
+        assert_eq!(adoption::submit(conn, input("ticket-1", &head, None, "first"), SubmittedRoot)?.revision_id, first.revision_id);
+        assert!(matches!(adoption::submit(conn, input("ticket-2", &head, None, "other"), SubmittedRoot), Err(Error::Conflict(_))));
+        let latest = adoption::submit(conn, input("ticket-1", &head, Some(first.revision_id), "second"), SubmittedRoot)?;
+        assert!(matches!(revisions::decide(conn, first.revision_id, Decision::Approved, "Reviewer"), Err(Error::Conflict(_))));
+        assert!(revisions::get(conn, latest.revision_id)?.can_decide(latest.revision_id));
+        Ok(latest.revision_id)
+    }).await?;
+    let app = web::router(
+        db.clone(),
+        vec!["localhost".into()],
+        Some("Reviewer".into()),
+    );
+    for (path, expected) in [
+        ("/".into(), "Adopted from GitHub"),
+        (format!("/revisions/{id}"), "Copy GitHub summary"),
+        (
+            format!("/revisions/{id}?tab=changes&comparison=all"),
+            "file.txt",
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&path)
+                    .header("host", "localhost")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
+        assert!(body.contains(expected), "{path}");
+        assert!(!body.contains("/reviews/"));
+        if path != "/" {
+            assert!(body.contains(&expected_head));
+            assert!(body.contains("https://kaneo.example/task/7"));
+            assert!(body.contains("&lt;example&gt;"));
+        }
+    }
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/revisions/{id}/approve"))
+                .header("host", "localhost")
+                .header("origin", "http://localhost")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let reviewed =
+        revisions::wait(&db, "ticket-1".into(), id, None, std::time::Duration::ZERO).await?;
+    assert_eq!(reviewed.decision, Decision::Approved);
+    assert_eq!(reviewed.head_sha, expected_head);
+    Ok(())
+}
+
+#[tokio::test]
+async fn adoption_migration_keeps_revision_checks_and_provenance() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("v12.db");
+    let legacy = rusqlite::Connection::open(&path)?;
+    for migration in [
+        include_str!("schema.sql"),
+        include_str!("metadata.sql"),
+        include_str!("git.sql"),
+        include_str!("trace.sql"),
+        include_str!("run.sql"),
+        include_str!("mcp_client.sql"),
+        include_str!("revisions.sql"),
+        include_str!("provenance.sql"),
+        include_str!("agent_runs.sql"),
+        include_str!("plan_agent_runs.sql"),
+        include_str!("checks.sql"),
+        include_str!("implementation.sql"),
+        include_str!("verification.sql"),
+    ] {
+        legacy.execute_batch(migration)?;
+    }
+    legacy.execute_batch("INSERT INTO tickets (id, repo, root) VALUES ('ticket', '/repo', '/repo');
+        INSERT INTO versions (id, ticket_id, number, plan, idempotency_key) VALUES (10, 'ticket', 1, 'Plan', 'plan');
+        INSERT INTO changes (id, ticket_id) VALUES (20, 'ticket');
+        INSERT INTO revisions (id, change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha)
+        VALUES (42, 20, 1, 10, 'revision', 'main', 'target', 'base', 'head');
+        INSERT INTO checks (revision_id, kind, name, status) VALUES (42, 'submitted', 'Test', 'passed');
+        INSERT INTO run_provenance (revision_id, agent_name, agent_version) VALUES (42, 'Pi', '1');")?;
+    drop(legacy);
+    Store::open(path)?
+        .run(|conn| {
+            let revision = crate::revisions::get(conn, 42)?;
+            assert_eq!(revision.plan.ok_or(Error::NotFound)?.version, 10);
+            assert_eq!(revision.run.agent.ok_or(Error::NotFound)?.name, "Pi");
+            assert_eq!(
+                crate::checks::list(conn, store::RunOwner::Revision(42))?.len(),
+                1
+            );
+            Ok(())
+        })
+        .await?;
     Ok(())
 }

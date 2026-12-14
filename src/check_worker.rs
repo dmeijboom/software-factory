@@ -229,22 +229,24 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                 }
                 RunOwner::Revision(id) => {
                     let revision = revisions::get(conn, id)?;
+                    let verification = revision.verification();
+                    let plan = revision.plan.ok_or(Error::Conflict("This review has no plan."))?;
                     let previous = previous_revision_review(conn, job.id)?;
                     (|| {
-                        let adrs = snapshot_adrs(&job, &revision.plan.workspace.root, Some(&revision.target_sha))?;
+                        let adrs = snapshot_adrs(&job, &revision.root, Some(&revision.target_sha))?;
                         let (paths, truncated) = git::changed_paths(
-                            &revision.plan.workspace.root,
+                            &revision.root,
                             &revision.base_sha,
                             &revision.head_sha,
                             &job.profile.path_globs,
                         )?;
-                        let mut input = json!({"plan_version": revision.plan.version, "plan": revision.plan.plan,
+                        let mut input = json!({"plan_version": plan.version, "plan": plan.plan,
                             "base": revision.base_sha, "head": revision.head_sha, "target": revision.target_sha,
-                            "changed_paths": paths, "changed_paths_truncated": truncated, "target_adrs": adrs, "verification": revision.verification()});
+                            "changed_paths": paths, "changed_paths_truncated": truncated, "target_adrs": adrs, "verification": verification});
                         if let Some((id, head, findings)) = previous {
                             let mut review = json!({"revision_id": id, "head": head, "findings": findings});
                             if let Ok((paths, truncated)) = git::changed_paths(
-                                &revision.plan.workspace.root, &head, &revision.head_sha, &[],
+                                &revision.root, &head, &revision.head_sha, &[],
                             ) {
                                 review["changed_paths"] = json!(paths);
                                 review["changed_paths_truncated"] = json!(truncated);

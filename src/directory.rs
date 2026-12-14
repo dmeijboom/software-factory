@@ -25,12 +25,13 @@ pub async fn home(
     State(db): State<Store>,
     Query(filters): Query<Filters>,
 ) -> Result<Html<String>, WebError> {
-    let (plans, revisions) = db
+    let (plans, revisions, adopted) = db
         .run(|conn| {
             let tx = conn.transaction()?;
             Ok((
                 store::directory(&tx)?,
                 crate::revisions::histories(&tx, None)?,
+                crate::adoption::directory(&tx)?,
             ))
         })
         .await?;
@@ -51,8 +52,37 @@ pub async fn home(
                 .or_insert_with(|| plan.board_name.as_ref().unwrap_or(id).clone());
         }
     }
+    for (_, repo, source) in &adopted {
+        repos.insert(crate::git::repository(repo).name);
+        if let Some(id) = &source.kaneo.board_id {
+            boards
+                .entry(id.clone())
+                .or_insert_with(|| source.kaneo.board_name.as_ref().unwrap_or(id).clone());
+        }
+    }
     let query = filters.q.trim().to_lowercase();
-    let has_plans = !plans.is_empty();
+    let has_reviews = !plans.is_empty() || !adopted.is_empty();
+    let adopted: Vec<_> = adopted
+        .into_iter()
+        .filter_map(|(ticket, repo, source)| {
+            let revision = revisions.get(&ticket)?.first()?;
+            let repo = crate::git::repository(&repo);
+            ((filters.repo.is_empty() || filters.repo == repo.name)
+                && (filters.board.is_empty()
+                    || source.kaneo.board_id.as_deref() == Some(&filters.board))
+                && (filters.state.is_empty() || filters.state == revision.state)
+                && [
+                    ticket.as_str(),
+                    source.kaneo.ticket_key.as_deref().unwrap_or_default(),
+                    &repo.name,
+                    &source.title,
+                    &source.pr_url,
+                ]
+                .iter()
+                .any(|value| value.to_lowercase().contains(&query)))
+            .then_some((ticket, repo, source, revision))
+        })
+        .collect();
     plans.retain(|(plan, repo)| {
         (filters.repo.is_empty() || repo.name == filters.repo)
             && (filters.board.is_empty() || plan.board_id.as_deref() == Some(&filters.board))
@@ -76,7 +106,7 @@ pub async fn home(
         "Reviews",
         html! {
             header.review-title.directory-heading { h1 { "Reviews" } }
-            @if has_plans {
+            @if has_reviews {
                 form.directory-filters method="get" action="/" aria-label="Filter reviews" {
                     div.field.directory-search {
                         label.label for="q" { "Search" }
@@ -101,7 +131,7 @@ pub async fn home(
                         }
                     }
                     div.field {
-                        label.label for="state" { "Plan status" }
+                        label.label for="state" { "Review status" }
                         select.select id="state" name="state" {
                             option value="" { "All statuses" }
                             @for (state, label, _) in REVIEW_STATES {
@@ -112,21 +142,21 @@ pub async fn home(
                     button.btn type="submit" { "Filter" }
                 }
             }
-            @if plans.is_empty() {
+            @if plans.is_empty() && adopted.is_empty() {
                 section.card.notice {
                     header {
-                        @if has_plans {
-                            h2 { "No plans match these filters" }
+                        @if has_reviews {
+                            h2 { "No reviews match these filters" }
                             p { a href="/" { "Clear filters" } }
                         } @else {
-                            h2 { "No plans yet" }
-                            p { "Submit a plan from Pi to start a review." }
+                            h2 { "No reviews yet" }
+                            p { "Submit a plan or adopt a GitHub PR from Pi to start a review." }
                         }
                     }
                 }
             } @else {
                 p.directory-count.review-meta {
-                    (plans.len()) " " @if plans.len() == 1 { "ticket" } @else { "tickets" }
+                    (plans.len() + adopted.len()) " " @if plans.len() + adopted.len() == 1 { "ticket" } @else { "tickets" }
                 }
                 div.directory-results {
                     div.directory-columns aria-hidden="true" {
@@ -135,6 +165,28 @@ pub async fn home(
                         span { "Code review" }
                     }
                     ul.directory-list aria-label="Tickets" {
+                        @for (ticket, repo, source, revision) in adopted {
+                            li.directory-ticket {
+                                header.directory-ticket-header {
+                                    h2 { a href=(format!("/revisions/{}", revision.id)) { (source.title) } }
+                                    div.review-meta.directory-ticket-context {
+                                        span.directory-ticket-key { (source.kaneo.ticket_key.as_deref().unwrap_or(&ticket)) }
+                                        (repository_link(&repo))
+                                    }
+                                }
+                                section.directory-stage aria-label="GitHub provenance" {
+                                    h3 { "Source" }
+                                    a href=(source.pr_url) { "Adopted from GitHub" }
+                                }
+                                section.directory-stage aria-label="Code review" {
+                                    h3 { "Code review" }
+                                    div.directory-stage-line {
+                                        a href=(format!("/revisions/{}", revision.id)) { "Revision " (revision.number) }
+                                        (status_badge(&revision.state))
+                                    }
+                                }
+                            }
+                        }
                         @for (plan, repo) in plans {
                             @let key = plan.ticket_key.as_deref().unwrap_or(&plan.ticket_id);
                             @let title = plan.title.as_deref().unwrap_or(key);

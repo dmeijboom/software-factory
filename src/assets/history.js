@@ -45,3 +45,20 @@ for (const list of document.querySelectorAll('[data-history]')) {
   list.after(controls);
   render();
 }
+
+for (const button of document.querySelectorAll('button[data-copy]')) {
+  button.addEventListener('click', async () => {
+    const field = document.getElementById(button.dataset.copy);
+    const status = button.nextElementSibling;
+    try {
+      await navigator.clipboard.writeText(field.value);
+      status.textContent = 'Copied.';
+    } catch {
+      // Private HTTP review hosts may not have the Clipboard API.
+      field.closest('details').open = true;
+      field.focus();
+      field.select();
+      status.textContent = document.execCommand('copy') ? 'Copied.' : 'Press Ctrl+C or ⌘C to copy.';
+    }
+  });
+}

@@ -118,7 +118,7 @@ struct LatestRevision {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Submit plans and Git revisions for human review. Check the current approved plan and its Git worktree before implementing. Submit the committed implementation for local review before pushing or opening a PR.")
+            .with_instructions("Submit plans and Git revisions for human review. Check the current approved plan and its Git worktree before implementing. Submit the committed implementation for local review before pushing or opening a PR. For an existing GitHub PR, use adopt_pull_request to review a pinned snapshot without a plan.")
     }
 }
 
@@ -242,6 +242,22 @@ impl Server {
             .run(move |conn| {
                 revisions::submit(conn, input, worktree, harness, peer, config.as_deref())
             })
+            .await
+            .map_err(tool_error)?;
+        Ok(Json(self.revision_status(revision)))
+    }
+
+    #[tool(
+        description = "Adopt an existing GitHub PR into Factory code review without creating a plan. Read the ticket, PR description, review discussion and exact diff first; submit a source-linked Markdown summary of changes, ticket alignment and open questions. Fetch the PR head and target locally before submitting. Use again with expected_revision for a refreshed snapshot. Does not write to GitHub."
+    )]
+    async fn adopt_pull_request(
+        &self,
+        Parameters(input): Parameters<crate::adoption::Submission>,
+    ) -> Result<Json<RevisionStatus>, ErrorData> {
+        let worktree = self.requester_worktree;
+        let revision = self
+            .store
+            .run(move |conn| crate::adoption::submit(conn, input, worktree))
             .await
             .map_err(tool_error)?;
         Ok(Json(self.revision_status(revision)))
