@@ -7,6 +7,13 @@ mermaid.initialize({
   maxTextSize: 16384,
   maxEdges: 200,
   theme: 'base',
+  look: 'classic',
+  themeCSS: `
+    .node > rect.basic.label-container, .cluster > rect {
+      rx: 6px;
+      ry: 6px;
+    }
+  `,
   themeVariables: {
     darkMode: darkDiagram,
     background: darkDiagram ? '#14181e' : '#f5f7fa',
