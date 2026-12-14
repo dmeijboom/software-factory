@@ -1010,7 +1010,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
     let db = Store::open(dir.path().join("plans.db"))?;
     let plan = db
         .run(|conn| {
-            let plan = submit(conn, submission("first", None, "Initial plan"))?;
+            let plan = submit(conn, submission("first", None, "# Initial plan\n\n```mermaid\ngraph TD; A --> B\n```"))?;
             store::decide(conn, plan.version, Decision::Approved, "Reviewer")?;
             conn.execute(
                 "INSERT INTO changes (id, ticket_id) VALUES (1, ?1)",
@@ -1122,6 +1122,8 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(body.contains("id=\"verification\""));
             assert!(body.contains("id=\"decision\""));
             assert!(!body.contains("Git diff"));
+            assert!(body.contains("href=\"/revisions/2?tab=plan\">Plan</a>"));
+            assert!(!body.contains("<h1>Initial plan</h1>"));
         }
         if path.ends_with("?tab=verification") {
             assert!(
@@ -1217,9 +1219,20 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             id == plan.version
         );
     }
-    for path in ["/revisions/1", "/revisions/2?tab=changes"] {
+    for path in [
+        "/revisions/1",
+        "/revisions/2?tab=changes",
+        "/revisions/2?tab=plan",
+    ] {
         let response = app.clone().oneshot(request(path, None, origin)?).await?;
         assert_eq!(response.status(), StatusCode::OK);
+        if path.ends_with("?tab=plan") {
+            assert!(
+                response.headers()["content-security-policy"]
+                    .to_str()?
+                    .contains("style-src 'self' 'unsafe-inline'")
+            );
+        }
         let body = to_bytes(response.into_body(), 262_144).await?;
         let body = std::str::from_utf8(&body)?;
         assert!(
@@ -1232,6 +1245,20 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             newer.version
         )));
         assert!(!body.contains("id=\"decision\""));
+        if path.ends_with("?tab=plan") {
+            assert!(body.contains("href=\"/revisions/2?tab=plan\" aria-current=\"page\">Plan</a>"));
+            assert!(body.contains(&format!(
+                "class=\"btn\" data-variant=\"outline\" data-size=\"sm\" href=\"/reviews/{}\">Open plan v1 review<span aria-hidden=\"true\">→</span></a>",
+                plan.version
+            )));
+            let (_, tabs) = body.split_once("aria-label=\"Revision content\">").unwrap();
+            let (tabs, _) = tabs.split_once("</nav>").unwrap();
+            assert!(tabs.ends_with(">Changes</a>"), "{tabs}");
+            assert!(body.contains("<h1>Initial plan</h1>"));
+            assert!(body.contains("/assets/diagrams.js"));
+            assert!(!body.contains("Updated plan"));
+            assert!(!body.contains("Check results"));
+        }
     }
     Ok(())
 }
@@ -2258,6 +2285,7 @@ async fn adopt_and_review_a_pinned_pr_without_a_plan() -> anyhow::Result<()> {
     for (path, expected) in [
         ("/".into(), "Adopted from GitHub"),
         (format!("/revisions/{id}"), "Copy GitHub summary"),
+        (format!("/revisions/{id}?tab=plan"), "Check results"),
         (
             format!("/revisions/{id}?tab=changes&comparison=all"),
             "file.txt",
@@ -2276,6 +2304,7 @@ async fn adopt_and_review_a_pinned_pr_without_a_plan() -> anyhow::Result<()> {
         let body = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
         assert!(body.contains(expected), "{path}");
         assert!(!body.contains("/reviews/"));
+        assert!(!body.contains(">Plan</a>"));
         if path != "/" {
             assert!(body.contains(&expected_head));
             assert!(body.contains("https://kaneo.example/task/7"));

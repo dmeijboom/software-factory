@@ -440,7 +440,7 @@ fn render_review(
         ),
         PlanTab::Versions => (version_history(version, history), false),
     };
-    let mut response = layout(
+    let page = layout(
         title,
         html! {
             (review_header(title, (key, version.kaneo.url.as_deref()), &repo, None, format!("Plan v{}", version.number), status, html! {
@@ -503,7 +503,7 @@ fn render_review(
             }
         },
         diagrams,
-    ).into_response();
+    );
     let images = tab == PlanTab::Overview
         && version.attachments.iter().any(|attachment| {
             attachment
@@ -511,6 +511,11 @@ fn render_review(
                 .as_deref()
                 .is_some_and(|mime| mime.starts_with("image/"))
         });
+    document_response(page, diagrams, images)
+}
+
+fn document_response(page: Html<String>, diagrams: bool, images: bool) -> Response {
+    let mut response = page.into_response();
     if diagrams || images {
         let styles = if diagrams {
             "'self' 'unsafe-inline'"

@@ -665,6 +665,10 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 }
 .review-tabs a:hover { color: var(--interactive); }
 .review-tabs a[aria-current] { border-color: var(--interactive); color: var(--foreground); font-weight: 600; }
+@media (max-width: 30rem) {
+  .revision-tabs { flex-wrap: wrap; gap: .375rem; }
+  .revision-tabs a { padding-inline: .375rem; }
+}
 
 [data-check-state="passed"] {
   --check-color: var(--success-ink);
@@ -832,7 +836,8 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
   border-radius: .5rem;
   background: var(--card);
 }
-.plan-document > .plan-preview { padding: .875rem; }
+.plan-review-source { display: flex; justify-content: flex-end; margin-bottom: .75rem; }
+.plan-document > :is(.plan-preview, .plan-markdown) { padding: .875rem; }
 .plan-preview[data-truncated] > .plan-markdown {
   max-block-size: 12lh;
   overflow: clip;

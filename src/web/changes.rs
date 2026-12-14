@@ -1,8 +1,8 @@
-use axum::extract::Query;
+use axum::{extract::Query, response::Response};
 
 use super::{
-    Extension, Form, Html, MISSING_REVIEWER, Path, Redirect, ReviewForm, RunTrace, State, WebError,
-    html, review_layout, review_tab, reviewer_identity, run_facts,
+    Extension, Form, MISSING_REVIEWER, Path, Redirect, ReviewForm, RunTrace, State, WebError, html,
+    review_layout, review_tab, reviewer_identity, run_facts,
 };
 use crate::{
     checks::{Check, Status},
@@ -18,6 +18,7 @@ enum Tab {
     Overview,
     Revisions,
     Changes,
+    Plan,
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq, serde::Deserialize)]
@@ -41,6 +42,7 @@ impl ReviewQuery {
             Tab::Overview => "overview",
             Tab::Revisions => "revisions",
             Tab::Changes => "changes",
+            Tab::Plan => "plan",
         };
         let range = if comparison == Comparison::All {
             "&comparison=all"
@@ -61,16 +63,17 @@ pub(super) async fn review(
     State(db): State<Store>,
     Path(id): Path<i64>,
     Extension(reviewer): Extension<Option<String>>,
-    Query(query): Query<ReviewQuery>,
-) -> Result<Html<String>, WebError> {
-    let show_changes = query.tab == Tab::Changes;
-    let show_overview = query.tab == Tab::Overview;
-    let show_history = query.tab == Tab::Revisions;
-    let comparison = query.comparison;
-    let (revision, diff, can_approve, comments, history) = db
+    Query(mut query): Query<ReviewQuery>,
+) -> Result<Response, WebError> {
+    let (revision, diff, can_approve, comments, history, query) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let revision = revisions::get(&tx, id)?;
+            if query.tab == Tab::Plan && revision.plan.is_none() {
+                query.tab = Tab::Overview;
+            }
+            let show_changes = query.tab == Tab::Changes;
+            let show_overview = query.tab == Tab::Overview;
             let comments = if show_overview {
                 revisions::comments(&tx, id)?
             } else {
@@ -84,13 +87,13 @@ pub(super) async fn review(
                         .checks
                         .iter()
                         .any(|check| check.findings.iter().any(|finding| finding.path.is_some()));
-            let previous = (show_changes && comparison == Comparison::Previous)
+            let previous = (show_changes && query.comparison == Comparison::Previous)
                 .then(|| revision.previous(id))
                 .flatten();
             let base = previous.map_or(revision.base_sha.as_str(), |entry| &entry.head_sha);
             let diff = needs_preview.then(|| revision.preview(base, show_changes));
-            let history = show_history.then(|| commit_history(&revision, id));
-            Ok((revision, diff, can_approve, comments, history))
+            let history = (query.tab == Tab::Revisions).then(|| commit_history(&revision, id));
+            Ok((revision, diff, can_approve, comments, history, query))
         })
         .await?;
     render(
@@ -473,7 +476,7 @@ fn render(
     can_approve: bool,
     has_reviewer: bool,
     query: ReviewQuery,
-) -> Result<Html<String>, WebError> {
+) -> Result<Response, WebError> {
     let entry = revision
         .history
         .iter()
@@ -509,7 +512,13 @@ fn render(
         format!("{path}/patch")
     };
     let link = |tab| ReviewQuery::link(&path, tab, query.comparison);
-    Ok(review_layout(
+    let plan_document = plan
+        .filter(|_| query.tab == Tab::Plan)
+        .map(|plan| crate::markdown::render(&plan.plan));
+    let diagrams = plan_document
+        .as_ref()
+        .is_some_and(|(_, diagrams)| *diagrams);
+    let page = review_layout(
         title,
         html! {
             @let ticket = adoption.map(|source| &source.kaneo).or_else(|| plan.map(|plan| &plan.kaneo));
@@ -534,9 +543,12 @@ fn render(
             }
             div.review-grid {
                 div.review-content {
-                    nav.review-tabs aria-label="Revision content" {
+                    nav.review-tabs.revision-tabs aria-label="Revision content" {
                         (review_tab("Overview", &link(&Tab::Overview), query.tab == Tab::Overview, None))
                         (review_tab("Revisions", &link(&Tab::Revisions), query.tab == Tab::Revisions, Some(revision.history.len())))
+                        @if plan.is_some() {
+                            (review_tab("Plan", &link(&Tab::Plan), query.tab == Tab::Plan, None))
+                        }
                         (review_tab("Changes", &link(&Tab::Changes), query.tab == Tab::Changes, None))
                     }
                     @if query.tab == Tab::Changes {
@@ -565,6 +577,13 @@ fn render(
                             p.review-meta { "No changes between the recorded base and head." }
                         }
 
+                    } @else if let (Some(plan), Some((document, _))) = (plan, plan_document) {
+                        div.plan-review-source {
+                            a.btn data-variant="outline" data-size="sm" href=(format!("/reviews/{}", plan.version)) { "Open plan v" (plan.number) " review" span aria-hidden="true" { "→" } }
+                        }
+                        article.plan-document aria-label="Implementation plan" {
+                            div.plan-markdown { (document) }
+                        }
                     } @else if let Some(history) = history {
                         nav.revision-index aria-label="Revision history" {
                             (history)
@@ -624,9 +643,10 @@ fn render(
                 }
             }
         },
-        false,
+        diagrams,
         "Change review",
-    ))
+    );
+    Ok(super::document_response(page, diagrams, false))
 }
 
 fn adoption_summary(
