@@ -68,7 +68,7 @@ The **Changes** tab shows a line-by-line diff of the plan text against its previ
 
 ## Review changes locally
 
-Open **Review code** from the plan page. **Overview** shows automated checks followed by agent comments. **Revisions** lists earlier rounds; **Changes** shows the file-by-file diff and patch download. Revision metadata and decisions stay in the sidebar.
+Open **Review code** from the plan page. **Overview** shows automated checks followed by agent comments. **Revisions** lists each round by its optional `submit_revision.title` (a single line, up to 120 characters), falling back to the Git commit subject; **Changes** shows the file-by-file diff and patch download. Revision metadata and decisions stay in the sidebar.
 
 To leave a general note, call `add_revision_comment` with the exact `revision_id` from submission, `body` (Markdown, up to 4,096 bytes), and the agent’s `harness` identity if the MCP client is a bridge. Read the thread with `list_revision_comments({"revision_id": 7})`. Comments never change check results or approval state. Use the optional `submit_revision.verification` note only for evidence that automated checks should receive at submission time. Existing evidence stays visible as the first comment.
 

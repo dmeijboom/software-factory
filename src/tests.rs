@@ -1445,9 +1445,10 @@ repositories = ["github:example/review-repo"]
     assert!(format!("{error:#}").contains("builtin:plan-alignment requires"));
     let db = Store::open(dir.path().join("plans.db"))?;
     let request = move |plan_version_id,
-                        expected_revision,
+                        expected_revision: Option<i64>,
                         idempotency_key: &str,
                         head_sha: &str| revisions::Submission {
+        title: expected_revision.map(|_| "Fix the forwarding regression".to_owned()),
         ticket_id: "ticket-1".into(),
         plan_version_id,
         worktree_root: root_string.clone(),
@@ -1857,7 +1858,10 @@ repositories = ["github:example/review-repo"]
     assert!(!body.contains("Submitted checks"));
     let history = review_page(format!("/revisions/{second}?tab=revisions")).await?;
     assert!(history.contains("data-page-size=\"10\""));
-    assert!(history.find("Address feedback").unwrap() < history.find("Implement plan").unwrap());
+    assert!(
+        history.find("Fix the forwarding regression").unwrap()
+            < history.find("Implement plan").unwrap()
+    );
     assert!(history.contains("Submitted <time"));
     let first_changes = review_page(format!("/revisions/{first}?tab=changes")).await?;
     assert!(first_changes.contains("+proposed constraint"));

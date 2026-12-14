@@ -50,6 +50,7 @@ pub fn comments(conn: &Connection, revision: i64) -> Result<Vec<Comment>, Error>
 }
 
 pub struct Entry {
+    pub title: Option<String>,
     pub submitted_at: String,
     pub id: i64,
     pub number: i64,
@@ -141,7 +142,7 @@ pub fn histories(
     ticket: Option<&str>,
 ) -> Result<std::collections::BTreeMap<String, Vec<Entry>>, Error> {
     let mut statement = conn.prepare(
-        "SELECT c.ticket_id, r.id, r.number, r.state, r.plan_version_id, r.head_sha, r.submitted_at FROM changes c
+        "SELECT c.ticket_id, r.id, r.number, r.state, r.plan_version_id, r.head_sha, r.submitted_at, r.title FROM changes c
          JOIN revisions r ON r.change_id = c.id
          WHERE ?1 IS NULL OR c.ticket_id = ?1
          ORDER BY c.ticket_id, r.number DESC",
@@ -156,6 +157,7 @@ pub fn histories(
                 plan_version_id: row.get(4)?,
                 head_sha: row.get(5)?,
                 submitted_at: row.get(6)?,
+                title: row.get(7)?,
             },
         ))
     })?;
@@ -226,7 +228,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         .optional()?
         .ok_or(Error::NotFound)?;
     let mut statement = conn.prepare(
-        "SELECT id, number, state, plan_version_id, head_sha, submitted_at FROM revisions WHERE change_id = ?1 ORDER BY number DESC",
+        "SELECT id, number, state, plan_version_id, head_sha, submitted_at, title FROM revisions WHERE change_id = ?1 ORDER BY number DESC",
     )?;
     let history = statement
         .query_map([change], |r| {
@@ -237,6 +239,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                 plan_version_id: r.get(3)?,
                 head_sha: r.get(4)?,
                 submitted_at: r.get(5)?,
+                title: r.get(6)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -311,6 +314,8 @@ pub struct Verification {
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 pub struct Submission {
+    /// Short single-line summary of what changed in this revision (up to 120 characters). Defaults to the commit subject in history.
+    pub title: Option<String>,
     /// Stable Kaneo ticket ID.
     pub ticket_id: String,
     /// Exact current approved plan version ID, not its display number.
@@ -342,6 +347,8 @@ pub struct Submission {
 
 #[derive(schemars::JsonSchema, serde::Serialize)]
 pub struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub revision_id: i64,
     pub current_revision_id: i64,
     pub number: i64,
@@ -401,6 +408,7 @@ fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
         _ => return Err(rusqlite::Error::InvalidQuery.into()),
     };
     Ok(Status {
+        title: entry.title.clone(),
         revision_id: id,
         current_revision_id: latest.id,
         number: entry.number,
@@ -436,6 +444,14 @@ pub fn submit(
     config: Option<&crate::agent_config::Config>,
 ) -> Result<Status, Error> {
     use crate::git;
+    let title = input.title.as_deref().map(str::trim);
+    if title
+        .is_some_and(|s| s.is_empty() || s.chars().count() > 120 || s.chars().any(char::is_control))
+    {
+        return Err(Error::Invalid(
+            "Supply a single-line revision title of 1–120 characters.",
+        ));
+    }
     if input.idempotency_key.trim().is_empty()
         || input.idempotency_key.len() > 4096
         || input.target_ref.len() > 4096
@@ -504,7 +520,7 @@ pub fn submit(
     let retry = tx
         .query_row(
             "SELECT r.id, (r.plan_version_id = ?3 AND r.head_sha = ?4 AND r.target_branch = ?5
-                AND r.number = COALESCE((SELECT prior.number + 1
+                AND r.title IS ?7 AND r.number = COALESCE((SELECT prior.number + 1
                     FROM revisions prior WHERE prior.id = ?6 AND prior.change_id = r.change_id),
                     CASE WHEN ?6 IS NULL THEN 1 ELSE 0 END))
          FROM revisions r JOIN changes c ON c.id = r.change_id
@@ -515,7 +531,8 @@ pub fn submit(
                 input.plan_version_id,
                 input.head_sha,
                 input.target_ref,
-                input.expected_revision
+                input.expected_revision,
+                title
             ],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
         )
@@ -569,9 +586,9 @@ pub fn submit(
     )?;
     let id = tx.query_row(
         "INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch,
-          target_sha, base_sha, head_sha, source_branch, verification_json)
+          target_sha, base_sha, head_sha, source_branch, verification_json, title)
          SELECT c.id, COALESCE((SELECT MAX(number) FROM revisions WHERE change_id = c.id), 0) + 1,
-                ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
+                ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
         params![
             input.ticket_id,
             input.plan_version_id,
@@ -581,7 +598,7 @@ pub fn submit(
             snapshot.base,
             input.head_sha,
             snapshot.source,
-            verification_json,
+            verification_json, title,
         ],
         |row| row.get(0),
     )?;

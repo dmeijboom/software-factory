@@ -200,7 +200,11 @@ fn history_list(history: &[revisions::Entry], selected: Option<i64>) -> maud::Ma
 fn commit_history(revision: &Revision, selected: i64) -> maud::Markup {
     let subjects = crate::git::commit_subjects(
         &revision.root,
-        revision.history.iter().map(|e| e.head_sha.as_str()),
+        revision
+            .history
+            .iter()
+            .filter(|e| e.title.is_none())
+            .map(|e| e.head_sha.as_str()),
     );
     html! {
         ol.commit-history data-history="Revision history" data-page-size="10" {
@@ -208,8 +212,12 @@ fn commit_history(revision: &Revision, selected: i64) -> maud::Markup {
                 @let (label, variant) = status(&entry.state, i == 0);
                 li {
                     div {
-                        a.commit-subject href=(format!("/revisions/{}", entry.id)) aria-current=[(entry.id == selected).then_some("page")] { (subjects.get(&entry.head_sha).map(String::as_str).unwrap_or("Commit message unavailable")) }
-                        p.review-meta { "Submitted " (super::timestamp(&entry.submitted_at)) " · r" (entry.number) " · " (short_sha(&entry.head_sha)) }
+                        a.commit-subject href=(format!("/revisions/{}", entry.id)) aria-current=[(entry.id == selected).then_some("page")] { (entry.title.as_deref().or_else(|| subjects.get(&entry.head_sha).map(String::as_str)).unwrap_or("Commit message unavailable")) }
+                        div.commit-meta.review-meta {
+                            span { "Submitted " (super::timestamp(&entry.submitted_at)) }
+                            span { "r" (entry.number) }
+                            (super::commit_chip(&entry.head_sha))
+                        }
                     }
                     span.badge data-variant=(variant) { (label) }
                 }
@@ -227,8 +235,8 @@ fn snapshot_bar(revision: &Revision) -> maud::Markup {
     html! {
             dl.run-facts {
                 div { dt { "Source branch" } dd { code { (revision.source_branch.as_deref().unwrap_or("Detached HEAD")) } } }
-                div { dt { "Target branch" } dd { code title=(&revision.target_branch) { (target) } " @ " (short_sha(&revision.target_sha)) } }
-                div { dt { "Reviewed range" } dd { (short_sha(&revision.base_sha)) " → " (short_sha(&revision.head_sha)) } }
+                div { dt { "Target branch" } dd { code title=(&revision.target_branch) { (target) } " @ " (super::commit_chip(&revision.target_sha)) } }
+                div { dt { "Reviewed range" } dd { (super::commit_chip(&revision.base_sha)) " → " (super::commit_chip(&revision.head_sha)) } }
             }
             dl.run-context {
                 div { dt { "Submitted" } dd { (super::timestamp(&revision.submitted_at)) } }
@@ -633,7 +641,7 @@ fn adoption_summary(
         section.card aria-labelledby="adoption-summary" {
             header {
                 h2 id="adoption-summary" { "Adopted PR summary" }
-                p { "Reconstructed from the PR and ticket for commit " (short_sha(&revision.head_sha)) ". No Factory plan was created." }
+                p { "Reconstructed from the PR and ticket for commit " (super::commit_chip(&revision.head_sha)) ". No Factory plan was created." }
             }
             div {
                 div.verification-note { (crate::markdown::render_note(&source.summary)) }
@@ -647,10 +655,6 @@ fn adoption_summary(
         }
 
     }
-}
-
-fn short_sha(sha: &str) -> maud::Markup {
-    html! { code title=(sha) { (sha.get(..8).unwrap_or(sha)) } }
 }
 
 pub(super) async fn approve(

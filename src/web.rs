@@ -100,6 +100,15 @@ fn js(content: &'static str) -> impl IntoResponse {
     )
 }
 
+fn commit_chip(sha: &str) -> Markup {
+    html! {
+        span.commit-id title=(format!("Commit {sha}")) {
+            svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" aria-hidden="true" { circle cx="8" cy="8" r="3" {} path d="M1 8h4m6 0h4" {} }
+            span.visually-hidden { "Commit " } code { (sha.get(..8).unwrap_or(sha)) }
+        }
+    }
+}
+
 fn timestamp(utc: &str) -> Markup {
     timestamp_at(utc, jiff::Timestamp::now())
 }
@@ -396,7 +405,7 @@ fn render_review(
                 div.review-meta.review-context {
                     @if let Some(board) = version.kaneo.board_name.as_ref().or(version.kaneo.board_id.as_ref()) { span { (board) } }
                     @if let Some(branch) = &version.workspace.branch { code { (branch) } }
-                    @if let Some(commit) = git_commit { code title=(commit) { (commit.get(..8).unwrap_or(commit)) } }
+                    @if let Some(commit) = git_commit { (commit_chip(commit)) }
                 }
                 (run_trace(version))
             }
