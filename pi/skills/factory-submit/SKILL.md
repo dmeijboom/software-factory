@@ -47,7 +47,10 @@ After each resubmission, announce the new link, monitor its checks, and handle n
 
 ## Submit for review
 
-Write the complete plan in Markdown with steps, acceptance criteria, and verification. Use repo-relative paths and keep raw Git identifiers out of the plan body. Fenced `mermaid` is supported.
+Write the complete plan in Markdown with steps, acceptance criteria, and verification. Use repo-relative paths and keep raw Git identifiers out of the plan body.
+
+- Use a fenced `mermaid` diagram when it makes a flow easier to review, such as a sequence of service calls, a state transition, or a decision with multiple branches. Skip the diagram if prose is clearer.
+- Include highly relevant links in the plan body near the decisions they support. For example, link directly to the product documentation or API reference used to choose an approach or verify a constraint. Prefer specific pages or sections over generic homepages, and omit links that didn't inform the plan.
 
 Call `submit_plan` with the current Git metadata. Omit `expected_version` for a new plan; for revisions set it to the saved current version ID. Generate a fresh idempotency key and reuse it only when retrying the same payload. Include `kaneo.ticket_key`, `title`, `url` if known, project ID as `board_id`, and project name as `board_name`; reuse saved metadata if it's still accurate.
 
