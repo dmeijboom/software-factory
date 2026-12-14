@@ -1321,7 +1321,11 @@ IFS= read -r model || exit 1
 case "$model" in *'"modelId":"review-model"'* ) ;; *) exit 1 ;; esac
 printf '%s\n' '{"type":"response","id":"model","success":true}'
 IFS= read -r prompt || exit 1
-case "$prompt" in *'\"diff\"'*|*'diff --git'*) exit 1 ;; esac
+if [ -e feature.txt ]; then
+  case "$prompt" in *'\"diff\":['*'diff --git '*) ;; *) exit 1 ;; esac
+else
+  case "$prompt" in *'\"diff\"'*|*'diff --git'*) exit 1 ;; esac
+fi
 if [ -e package-lock.json ]; then
   case "$prompt" in *'\"previous_human_feedback\"'*'Add a case'*'\"revision_id\":'*) ;; *) exit 1 ;; esac
   case "$*" in
@@ -1361,7 +1365,12 @@ case "$*" in
     title='Python finding' ;;
   *'OWASP Top 10:2025'*) title='OWASP finding' ;;
   *'Review security by design'*) title='Security design finding' ;;
-  *'Review privacy by design'*) title='Privacy design finding' ;;
+  *'Review privacy by design'*)
+    if [ -e package-lock.json ]; then
+      case "$prompt" in *'\"diff_incomplete\":true'*) ;; *) exit 1 ;; esac
+      case "$prompt" in *'diff --git a/package-lock.json'*|*'large lockfile line'*) exit 1 ;; esac
+    fi
+    title='Privacy design finding' ;;
   *'Effective JavaScript'*|*'directly from react.dev'*)
     case "$*" in *' --tools read,grep,find,ls,read_docs '*) ;; *) exit 1 ;; esac
     case "$prompt" in *'z_language.js'*'z_language.tsx'*) ;; *) exit 1 ;; esac
@@ -1407,7 +1416,13 @@ if [ -e package-lock.json ]; then
   while [ ! -e "$PI_CODING_AGENT_DIR/release-checks" ]; do sleep 0.05; done
 fi
 printf '%s\n' '{"type":"response","id":"review","success":true,"data":{"disposition":"started"}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"A focused <summary>.\",\"findings\":[{\"severity\":\"medium\",\"title\":\"'"$title"'\",\"evidence\":\"<not HTML>.\\n\\n**Fix:** Check the result.\",\"path\":\"feature.txt\",\"line\":1,\"adr\":\"ADR.md\"}]}"}]}}'
+disposition=needs_action
+if [ "$title" = 'Privacy design finding' ]; then disposition=follow_up; fi
+extra=''
+if [ "$title" = 'Helm finding' ]; then
+  extra=',{\"disposition\":\"follow_up\",\"severity\":\"medium\",\"title\":\"Helm follow-up\",\"evidence\":\"Optional improvement.\"}'
+fi
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"A focused <summary>.\",\"findings\":[{\"severity\":\"medium\",\"disposition\":\"'"$disposition"'\",\"title\":\"'"$title"'\",\"evidence\":\"<not HTML>.\\n\\n**Fix:** Check the result.\",\"path\":\"feature.txt\",\"line\":1,\"adr\":\"ADR.md\"}'"$extra"']}"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
 IFS= read -r end || exit 0
 "#
@@ -1747,7 +1762,7 @@ repositories = ["github:example/review-repo"]
             "Automated checks",
             "<dt>Model</dt><dd><code>fixture/review-model</code>",
             "1 failed",
-            "Failed · 1 finding",
+            "data-check-state=\"failed\">1 finding</span>",
             "A focused &lt;summary&gt;.",
             finding,
             "&lt;not HTML&gt;.",
@@ -1927,7 +1942,16 @@ repositories = ["github:example/review-repo"]
             .iter()
             .find(|check| check.name == name)
             .ok_or_else(|| anyhow::anyhow!("missing {name} check"))?;
-        assert_eq!(check.status, Status::Failed, "{:?}", check.error);
+        let status = if name == "builtin:privacy-by-design" {
+            Status::Passed
+        } else {
+            Status::Failed
+        };
+        assert_eq!(check.status, status, "{:?}", check.error);
+        assert_eq!(
+            check.findings[0].disposition.needs_action(),
+            status == Status::Failed
+        );
         assert_eq!(check.findings[0].title, finding);
     }
     let body = review_page(format!("/revisions/{second}?tab=verification")).await?;
@@ -1974,6 +1998,9 @@ repositories = ["github:example/review-repo"]
         assert!(checks.contains(&format!("<dt>Profile</dt><dd><code>{profile}</code>")));
     }
     assert!(checks.contains("?tab=changes&amp;comparison=all#file-3"));
+    assert!(checks.contains("Passed · 1 follow-up"));
+    assert!(checks.contains("data-check-state=\"failed\">1 finding / 1 follow-up</span>"));
+    assert!(checks.contains("Follow-up · Medium"));
 
     let large_revision = review_page(format!("/revisions/{second}?tab=changes")).await?;
     assert!(large_revision.contains("value=\"previous\" selected>Since last revision"));

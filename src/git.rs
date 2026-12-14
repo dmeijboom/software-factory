@@ -364,10 +364,12 @@ impl PreviewBuffer {
     }
 }
 
-fn read_preview(mut reader: impl std::io::BufRead) -> std::io::Result<ReviewPreview> {
+fn read_preview(
+    mut reader: impl std::io::BufRead,
+    (mut bytes_left, mut lines_left): (usize, usize),
+) -> std::io::Result<ReviewPreview> {
     use std::io::{BufRead, Read};
     const MAX_FILES: usize = 1_000;
-    let (mut bytes_left, mut lines_left) = (2 * 1024 * 1024, 8_000);
     let mut preview = ReviewPreview::default();
     let mut current = None::<PreviewBuffer>;
     let mut line = Vec::new();
@@ -413,6 +415,43 @@ pub fn review_preview(
     head: &str,
     semantic: bool,
 ) -> Result<ReviewPreview, &'static str> {
+    let mut preview = diff_preview(root, base, head, &[], (2 * 1024 * 1024, 8_000))?;
+    if semantic {
+        semantic::populate(root, &mut preview);
+    }
+    Ok(preview)
+}
+
+pub fn agent_diff(
+    root: &str,
+    base: &str,
+    head: &str,
+    path_globs: &[String],
+) -> Result<(Vec<String>, bool), &'static str> {
+    let preview = diff_preview(root, base, head, path_globs, (64 * 1024, 1_200))?;
+    let mut incomplete = preview.truncated;
+    let patches = preview
+        .files
+        .into_iter()
+        .filter_map(|file| {
+            if file.notice.is_some() || !file.text.lines().any(|line| line.starts_with("@@ ")) {
+                incomplete = true;
+                None
+            } else {
+                Some(file.text)
+            }
+        })
+        .collect();
+    Ok((patches, incomplete))
+}
+
+fn diff_preview(
+    root: &str,
+    base: &str,
+    head: &str,
+    path_globs: &[String],
+    budget: (usize, usize),
+) -> Result<ReviewPreview, &'static str> {
     use std::{io::BufReader, process::Stdio};
 
     let mut child = revision_diff_command(
@@ -427,6 +466,7 @@ pub fn review_preview(
             "--submodule=short",
         ],
     )?
+    .args(path_globs.iter().map(|glob| format!(":(top,glob){glob}")))
     .stdout(Stdio::piped())
     .stderr(Stdio::null())
     .spawn()
@@ -435,7 +475,9 @@ pub fn review_preview(
         .stdout
         .take()
         .ok_or(SNAPSHOT_UNAVAILABLE)
-        .and_then(|stdout| read_preview(BufReader::new(stdout)).map_err(|_| SNAPSHOT_UNAVAILABLE));
+        .and_then(|stdout| {
+            read_preview(BufReader::new(stdout), budget).map_err(|_| SNAPSHOT_UNAVAILABLE)
+        });
     let truncated = preview.as_ref().is_ok_and(|preview| preview.truncated);
     if truncated || preview.is_err() {
         let _ = child.kill();
@@ -444,11 +486,7 @@ pub fn review_preview(
     if !truncated && !status.success() {
         return Err(SNAPSHOT_UNAVAILABLE);
     }
-    let mut preview = preview?;
-    if semantic {
-        semantic::populate(root, &mut preview);
-    }
-    Ok(preview)
+    preview
 }
 
 pub fn review_patch(root: &str, base: &str, head: &str) -> Result<std::fs::File, &'static str> {
@@ -833,7 +871,7 @@ mod tests {
             diff.extend(std::iter::repeat_n(b'y', MAX_FILE_BYTES / 2));
             diff.push(b'\n');
         }
-        let preview = read_preview(diff.as_slice())?;
+        let preview = read_preview(diff.as_slice(), (2 * 1024 * 1024, 8_000))?;
         assert!(!preview.truncated);
         assert_eq!(preview.files.len(), 5);
         assert_eq!(

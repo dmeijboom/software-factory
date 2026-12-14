@@ -382,10 +382,28 @@ fn check_badge(status: Status) -> (&'static str, &'static str) {
 fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) -> maud::Markup {
     let (tone, label) = check_badge(check.status);
     let name = crate::agent_config::builtin_title(&check.name).unwrap_or(&check.name);
-    let result = match check.findings.len() {
-        0 => label.to_owned(),
-        1 => format!("{label} · 1 finding"),
-        n => format!("{label} · {n} findings"),
+    let (needs_action, follow_ups): (Vec<_>, Vec<_>) = check
+        .findings
+        .iter()
+        .partition(|finding| finding.disposition.needs_action());
+    let follow_up_count = match follow_ups.len() {
+        0 => None,
+        1 => Some("1 follow-up".to_owned()),
+        count => Some(format!("{count} follow-ups")),
+    };
+    let result = match needs_action.len() {
+        0 => follow_up_count.map_or_else(|| label.to_owned(), |count| format!("{label} · {count}")),
+        count => {
+            let findings = if count == 1 {
+                "1 finding".to_owned()
+            } else {
+                format!("{count} findings")
+            };
+            match follow_up_count {
+                Some(count) => format!("{findings} / {count}"),
+                None => findings,
+            }
+        }
     };
     html! {
         li {
@@ -409,11 +427,15 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                     @if check.status == Status::Passed && check.findings.is_empty() { p { "The reviewer reported no findings." } }
                     @if !check.findings.is_empty() {
                         ul.agent-findings {
-                            @for finding in &check.findings {
+                            @for finding in needs_action.into_iter().chain(follow_ups) {
                                 li {
                                     div.agent-finding-heading {
                                         strong { (finding.title) }
-                                        (check_tag("advisory", finding.severity.label()))
+                                        @if finding.disposition.needs_action() {
+                                            (check_tag("advisory", finding.severity.label()))
+                                        } @else {
+                                            (check_tag("advisory", &format!("Follow-up · {}", finding.severity.label())))
+                                        }
                                     }
                                     @if let Some(path) = &finding.path {
                                         @let location = finding.line.map_or_else(|| path.clone(), |line| format!("{path}:{line}"));

@@ -10,7 +10,7 @@ use tokio::{
 
 use crate::{
     agent_config::{Config, Event, MAX_TIMEOUT, Output, Profile, Repository, Runner, Tool},
-    checks::{Finding, Severity, Status, decode, encode},
+    checks::{Disposition, Finding, Severity, Status, decode, encode},
     git, revisions,
     store::{self, Error, RunOwner, Store},
 };
@@ -134,10 +134,14 @@ fn finish(
 ) -> Result<(), Error> {
     let (status, details, findings, error) = match result {
         Ok(result) => (
-            if result.findings.is_empty() {
-                Status::Passed
-            } else {
+            if result
+                .findings
+                .iter()
+                .any(|finding| finding.disposition.needs_action())
+            {
                 Status::Failed
+            } else {
+                Status::Passed
             },
             result.summary,
             Some(encode(&result.findings)?),
@@ -274,10 +278,17 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                             &revision.head_sha,
                             &job.profile.path_globs,
                         )?;
+                        let (diff, diff_incomplete) = git::agent_diff(
+                            &revision.root,
+                            &revision.base_sha,
+                            &revision.head_sha,
+                            &job.profile.path_globs,
+                        )?;
                         let mut input = json!({"plan_version": plan.version, "plan": plan.plan,
                             "base": revision.base_sha, "head": revision.head_sha, "target": revision.target_sha,
-                            "changed_paths": paths, "changed_paths_truncated": truncated, "target_adrs": adrs, "verification": verification});
-                        if let Some((id, head, findings)) = previous {
+                            "changed_paths": paths, "changed_paths_truncated": truncated, "diff": diff, "diff_incomplete": diff_incomplete, "target_adrs": adrs, "verification": verification});
+                        if let Some((id, head, mut findings)) = previous {
+                            findings.retain(|finding| finding.disposition.needs_action());
                             let mut review = json!({"revision_id": id, "head": head, "findings": findings});
                             if let Ok((paths, truncated)) = git::changed_paths(
                                 &revision.root, &head, &revision.head_sha, &[],
@@ -472,6 +483,10 @@ async fn pi(
     let mut result = parse_findings(&final_text.ok_or("Pi produced no completed answer.")?)?;
     if commit.is_some() {
         material_code_findings(&mut result);
+    } else {
+        for finding in &mut result.findings {
+            finding.disposition = Disposition::NeedsAction;
+        }
     }
     Ok(result)
 }

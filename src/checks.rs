@@ -26,9 +26,25 @@ impl Severity {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, JsonSchema, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition {
+    #[default]
+    NeedsAction,
+    FollowUp,
+}
+
+impl Disposition {
+    pub fn needs_action(&self) -> bool {
+        *self == Self::NeedsAction
+    }
+}
+
 #[derive(Debug, Deserialize, PartialEq, schemars::JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
+    #[serde(default)]
+    pub disposition: Disposition,
     pub severity: Severity,
     pub title: String,
     pub evidence: String,
