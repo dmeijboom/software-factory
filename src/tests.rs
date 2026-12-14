@@ -1222,7 +1222,12 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
     git(&root, &["config", "user.name", "Code Submitter"])?;
     git(&root, &["config", "user.email", "code@example.test"])?;
     fs::write(root.join("ADR.md"), "approved constraint")?;
-    git(&root, &["add", "ADR.md"])?;
+    fs::create_dir_all(root.join("deploy/example"))?;
+    fs::write(
+        root.join("deploy/example/Chart.yaml"),
+        "apiVersion: v2\nname: example\nversion: 0.1.0\n",
+    )?;
+    git(&root, &["add", "ADR.md", "deploy/example/Chart.yaml"])?;
     git(&root, &["commit", "-m", "Plan base"])?;
     let base = git(&root, &["rev-parse", "HEAD"])?;
     git(&root, &["switch", "-c", "work"])?;
@@ -1285,6 +1290,12 @@ case "$*" in
     case "$prompt" in *'z_language_test.go'*|*'feature.txt'*) exit 1 ;; esac
     [ -f nested/z_language.rs ] || exit 1
     title='Rust finding' ;;
+  *'Helm Chart Best Practices'*)
+    case "$*" in *'storage.className'*) ;; *) exit 1 ;; esac
+    case "$prompt" in *'deploy/example/values-prod.yaml'*) ;; *) exit 1 ;; esac
+    case "$prompt" in *'Chart.yaml'*|*'feature.txt'*|*'z_language'*) exit 1 ;; esac
+    [ -f deploy/example/Chart.yaml ] && [ -f deploy/example/values-prod.yaml ] || exit 1
+    title='Helm finding' ;;
   *'exact approved plan'*)
     case "$prompt" in
       *'\"changed_paths\"'*'feature.txt'*'\"plan\":\"Implement feature\"'*) title='Plan mismatch' ;;
@@ -1703,6 +1714,7 @@ repositories = ["github:example/review-repo"]
     fs::write(root.join("z_language_test.go"), "package example\n")?;
     fs::create_dir(root.join("nested"))?;
     fs::write(root.join("nested/z_language.rs"), "fn example() {}\n")?;
+    fs::write(root.join("deploy/example/values-prod.yaml"), "env: prod\n")?;
     git(&root, &["add", "."])?;
     git(&root, &["commit", "-m", "Address feedback"])?;
     let next_head = git(&root, &["rev-parse", "HEAD"])?;
@@ -1750,12 +1762,13 @@ repositories = ["github:example/review-repo"]
 
     worker.abort();
     let runs = result??;
-    assert_eq!(runs.len(), 4);
+    assert_eq!(runs.len(), 5);
     for (name, finding) in [
         ("adr-review", "ADR conflict"),
         ("builtin:plan-alignment", "Plan mismatch"),
         ("builtin:language-go", "Go finding"),
         ("builtin:language-rust", "Rust finding"),
+        ("builtin:helm", "Helm finding"),
     ] {
         let check = runs
             .iter()

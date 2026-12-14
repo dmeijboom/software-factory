@@ -123,10 +123,16 @@ enum Builtin {
     PlanAlignment,
     LanguageGo,
     LanguageRust,
+    Helm,
 }
 
 impl Builtin {
-    const ALL: [Self; 3] = [Self::PlanAlignment, Self::LanguageGo, Self::LanguageRust];
+    const ALL: [Self; 4] = [
+        Self::PlanAlignment,
+        Self::LanguageGo,
+        Self::LanguageRust,
+        Self::Helm,
+    ];
 
     fn definition(self) -> (&'static str, Event, &'static str, &'static [&'static str]) {
         match self {
@@ -147,6 +153,21 @@ impl Builtin {
                 Event::RevisionSubmitted,
                 include_str!("prompts/language-rust.md"),
                 &["**/*.rs"],
+            ),
+            Self::Helm => (
+                "builtin:helm",
+                Event::RevisionSubmitted,
+                include_str!("prompts/helm.md"),
+                &[
+                    "**/Chart.yaml",
+                    "**/Chart.lock",
+                    "**/values.yaml",
+                    "**/values.schema.json",
+                    "**/values-*.yaml",
+                    "**/values-*.yml",
+                    "**/templates/**",
+                    "**/.helmignore",
+                ],
             ),
         }
     }
@@ -458,6 +479,8 @@ pi = {pi:?}
 pi_agent_dir = {:?}
 review_model = "fixture/shared"
 [builtin_agents.language-go]
+enabled = false
+[builtin_agents.helm]
 enabled = false
 [builtin_agents.language-rust]
 timeout_seconds = 42

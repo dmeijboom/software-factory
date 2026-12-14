@@ -102,8 +102,9 @@ Built-in checks run on new code revisions in every submitted repository unless d
 | `builtin:plan-alignment` | Every revision | The pinned implementation against the exact approved plan. |
 | `builtin:language-go` | Changed paths match `**/*.go` | Material Go issues, using [Effective Go](https://go.dev/doc/effective_go/) as a guide. |
 | `builtin:language-rust` | Changed paths match `**/*.rs` | Material Rust issues, using the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/) as a guide. |
+| `builtin:helm` | Changed paths match chart metadata, templates, or standard values files (including `values-*.yaml` and `values-*.yml`) | [Helm chart best practices](https://helm.sh/docs/chart_best_practices/), especially declarative values such as `storage.className` instead of environment-name branching in templates. |
 
-Language globs are repository-relative Git globs. They include tests and deletions and filter the changed-path list before its size limit is applied. A mixed revision can run both checks. Reviewers can still read related files in the pinned checkout.
+Path globs are repository-relative Git globs. They include tests and deletions and filter the changed-path list before its size limit is applied. A mixed revision can run several checks. Reviewers can still read related files in the pinned checkout. Override `path_globs` under `[builtin_agents.helm]` to cover values files that use a different naming convention.
 
 The built-ins default to `anthropic/claude-sonnet-4-6`, read-only source tools, and a 180-second timeout. Set `review_model` in the top-level config to choose a shared built-in model. Add only the fields you want to override under `[builtin_agents.<name>]`: `model`, `tools`, `timeout_seconds`, `path_globs` (an empty list matches every revision), or `enabled = false`. To restrict a built-in to specific repositories, add explicit `revision.submitted` workflow rules for it; these replace its all-repository default. Remove old built-in workflow rules if you want the new default scope.
 
