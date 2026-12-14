@@ -115,7 +115,7 @@ Built-in checks run on new code revisions in every submitted repository unless d
 | `builtin:framework-react` | Same JS/TS paths; ignores changes unrelated to React | React components and hooks, with live [react.dev](https://react.dev/) Learn and API documentation. |
 | `builtin:helm` | Changed paths match chart metadata, templates, or standard values files (including `values-*.yaml` and `values-*.yml`) | [Helm chart best practices](https://helm.sh/docs/chart_best_practices/), including rendered field types, declarative values, and whether documented lifecycle operations match the chart’s workload strategies. |
 | `builtin:owasp` | Every revision; only reviews applicable web and API controls | [OWASP Top 10:2025](https://owasp.org/Top10/2025/) and [OWASP ASVS](https://owasp.org/www-project-application-security-verification-standard/) control failures, not general security. |
-| `builtin:security-by-design` | Every revision; only reviews relevant design changes | Trust boundaries, least privilege, isolation, secure defaults, and failure behavior. |
+| `builtin:security-by-design` | Every revision; scoped to the submitted work | Trust boundaries, least privilege, isolation, secure defaults, and failure behavior. |
 | `builtin:privacy-by-design` | Every revision; only reviews relevant personal-data changes | Data minimization, purpose, disclosure, retention, and deletion. |
 
 Path globs are repository-relative Git globs. They include tests and deletions and filter the changed-path list before its size limit is applied. A mixed revision can run several checks. Reviewers can still read related files in the pinned checkout. Override `path_globs` under `[builtin_agents.helm]` to cover values files that use a different naming convention.
