@@ -86,6 +86,7 @@ for (const options of [{ wake_on_findings: false }, { continue_workflow: false }
     assert.equal(f.messages.length, 0, "decision waits for the active turn to settle");
     f.settle();
     assert.match(f.messages[0].content, options.continue_workflow === false ? /status-only/ : /authorized/);
+    if (options.continue_workflow === false) assert.doesNotMatch(f.messages[0].content, /zero automatic revisions/);
   });
 }
 
@@ -103,7 +104,18 @@ test("shows the three-revision limit and still wakes for a human decision", asyn
   f.requests[1].resolve(update("decided"));
   await setImmediate();
   assert.match(f.messages[0].content, /browser decision/);
+  assert.match(f.messages[0].content, /If the current decision is changes requested/);
+  assert.match(f.messages[0].content, /zero automatic revisions and omit revision_limit_reached/);
+  assert.match(f.messages[0].content, /approved plan also starts code review with a separate budget/);
   assert.equal(f.status(), undefined);
+
+  await f.watch({ id: 8 });
+  f.settle();
+  assert.match(f.status(), /Revision 8 · Awaiting your decision/);
+  f.requests[2].resolve(checks("failed"));
+  await setImmediate();
+  assert.match(f.messages[1].content, /finished with findings/);
+  f.shutdown();
 });
 
 test("retries transient errors, but stops on supersession", async () => {

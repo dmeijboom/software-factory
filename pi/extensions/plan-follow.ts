@@ -92,7 +92,7 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
     const subject = { kind: review.kind, ticket_id: review.ticket_id,
       ...(review.kind === "plan" ? { version: review.id } : { revision_id: review.id }) };
     const authorization = review.continue_workflow
-      ? "Continue the already authorized factory-submit workflow; recheck the exact review and worktree before acting."
+      ? "Continue the already authorized factory-submit workflow; recheck the exact review and worktree before acting. If the current decision is changes requested, address the human feedback without counting that submission toward the automatic limit. Start its replacement at zero automatic revisions and omit revision_limit_reached; allow findings to wake Pi again when checks can be acted on. An approved plan also starts code review with a separate budget."
       : "This is a status-only watch. Report the decision without editing or publishing.";
     let cursor = review.check_cursor;
     let retryMs = 1000;
