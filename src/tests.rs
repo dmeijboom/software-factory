@@ -1255,7 +1255,7 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
             r#"
 case " $* " in
   *' --no-tools '*) [ -z "$(ls -A)" ] || exit 1 ;;
-  *' --no-builtin-tools --tools read,grep,find,ls --extension '*)
+  *' --no-builtin-tools --tools read,grep,find,ls --extension '*|*' --no-builtin-tools --tools read,grep,find,ls,read_docs --extension '*' --extension '*'/docs-tool.ts '*)
     if [ -e package-lock.json ]; then
       [ "$(cat feature.txt)" = second ] || exit 1
     else
@@ -1297,6 +1297,14 @@ case "$*" in
     case "$prompt" in *'z_language_test.go'*|*'feature.txt'*) exit 1 ;; esac
     [ -f nested/z_language.rs ] || exit 1
     title='Rust finding' ;;
+  *'Effective JavaScript'*|*'directly from react.dev'*)
+    case "$*" in *' --tools read,grep,find,ls,read_docs '*) ;; *) exit 1 ;; esac
+    case "$prompt" in *'z_language.js'*'z_language.tsx'*) ;; *) exit 1 ;; esac
+    case "$prompt" in *'nested/z_language.rs'*|*'feature.txt'*) exit 1 ;; esac
+    case "$*" in
+      *'Effective JavaScript'*) title='JavaScript finding' ;;
+      *) title='React finding' ;;
+    esac ;;
   *'Helm Chart Best Practices'*)
     case "$*" in *'storage.className'*) ;; *) exit 1 ;; esac
     case "$prompt" in *'deploy/example/values-prod.yaml'*) ;; *) exit 1 ;; esac
@@ -1721,6 +1729,14 @@ repositories = ["github:example/review-repo"]
     fs::write(root.join("z_language_test.go"), "package example\n")?;
     fs::create_dir(root.join("nested"))?;
     fs::write(root.join("nested/z_language.rs"), "fn example() {}\n")?;
+    fs::write(
+        root.join("nested/z_language.js"),
+        "export const value = 1;\n",
+    )?;
+    fs::write(
+        root.join("nested/z_language.tsx"),
+        "export const View = () => <div />;\n",
+    )?;
     fs::write(root.join("deploy/example/values-prod.yaml"), "env: prod\n")?;
     git(&root, &["add", "."])?;
     git(&root, &["commit", "-m", "Address feedback"])?;
@@ -1769,12 +1785,14 @@ repositories = ["github:example/review-repo"]
 
     worker.abort();
     let runs = result??;
-    assert_eq!(runs.len(), 5);
+    assert_eq!(runs.len(), 7);
     for (name, finding) in [
         ("adr-review", "ADR conflict"),
         ("builtin:plan-alignment", "Plan mismatch"),
         ("builtin:language-go", "Go finding"),
         ("builtin:language-rust", "Rust finding"),
+        ("builtin:language-javascript", "JavaScript finding"),
+        ("builtin:framework-react", "React finding"),
         ("builtin:helm", "Helm finding"),
     ] {
         let check = runs

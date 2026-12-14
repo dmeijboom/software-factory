@@ -1,0 +1,5 @@
+Review React changes listed in `changed_paths`, including tests, hooks without JSX, and components written in plain JavaScript. Use imports, package metadata, and callers in the pinned checkout to confirm React is involved. If none of the changes affect React code, return no findings. For deletions, look for concrete breakage in surviving code.
+
+Use `read_docs` to fetch relevant Learn or API Reference pages directly from react.dev when checking React behavior. Apply the guidance to the version the project uses. Focus on material regressions involving hook ordering, stale closures, effect cleanup and dependencies, derived state, component identity and keys, or rendering and hydration. Do not flag patterns just because the docs recommend a different style.
+
+Tie each finding to an affected path and explain how the submitted change causes the problem. If documentation is unavailable, continue with evidence from the checkout. Do not claim to have fetched documentation or run tests if you did not.

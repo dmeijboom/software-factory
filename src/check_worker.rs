@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::{
-    agent_config::{Config, Event, MAX_TIMEOUT, Output, Profile, Repository, Runner},
+    agent_config::{Config, Event, MAX_TIMEOUT, Output, Profile, Repository, Runner, Tool},
     checks::{Finding, Severity, Status, decode, encode},
     git, revisions,
     store::{self, Error, RunOwner, Store},
@@ -330,6 +330,15 @@ async fn pi(
         command
             .args(["--no-builtin-tools", "--tools", &tools, "--extension"])
             .arg(extension);
+        if profile
+            .tools
+            .iter()
+            .any(|tool| matches!(tool, Tool::ReadDocs))
+        {
+            let extension = scratch.path().join("docs-tool.ts");
+            std::fs::write(&extension, include_str!("docs-tool.ts")).map_err(|_| unavailable)?;
+            command.arg("--extension").arg(extension);
+        }
     }
     for key in &config.credential_env {
         if let Some(value) = std::env::var_os(key) {

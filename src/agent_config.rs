@@ -45,6 +45,7 @@ pub enum Tool {
     Find,
     #[serde(alias = "list_source")]
     Ls,
+    ReadDocs,
 }
 
 impl Tool {
@@ -54,6 +55,7 @@ impl Tool {
             Self::Grep => "grep",
             Self::Find => "find",
             Self::Ls => "ls",
+            Self::ReadDocs => "read_docs",
         }
     }
 }
@@ -123,14 +125,23 @@ enum Builtin {
     PlanAlignment,
     LanguageGo,
     LanguageRust,
+    LanguageJavascript,
+    FrameworkReact,
     Helm,
 }
 
 impl Builtin {
-    const ALL: [Self; 4] = [
+    const JAVASCRIPT_PATHS: &[&str] = &[
+        "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs", "**/*.ts", "**/*.tsx", "**/*.mts",
+        "**/*.cts",
+    ];
+
+    const ALL: [Self; 6] = [
         Self::PlanAlignment,
         Self::LanguageGo,
         Self::LanguageRust,
+        Self::LanguageJavascript,
+        Self::FrameworkReact,
         Self::Helm,
     ];
 
@@ -153,6 +164,18 @@ impl Builtin {
                 Event::RevisionSubmitted,
                 include_str!("prompts/language-rust.md"),
                 &["**/*.rs"],
+            ),
+            Self::LanguageJavascript => (
+                "builtin:language-javascript",
+                Event::RevisionSubmitted,
+                include_str!("prompts/language-javascript.md"),
+                Self::JAVASCRIPT_PATHS,
+            ),
+            Self::FrameworkReact => (
+                "builtin:framework-react",
+                Event::RevisionSubmitted,
+                include_str!("prompts/framework-react.md"),
+                Self::JAVASCRIPT_PATHS,
             ),
             Self::Helm => (
                 "builtin:helm",
@@ -347,9 +370,16 @@ impl Config {
                 Profile {
                     runner: Runner::Pi,
                     model,
-                    tools: settings
-                        .tools
-                        .unwrap_or_else(|| vec![Tool::Read, Tool::Grep, Tool::Find, Tool::Ls]),
+                    tools: settings.tools.unwrap_or_else(|| {
+                        let mut tools = vec![Tool::Read, Tool::Grep, Tool::Find, Tool::Ls];
+                        if matches!(
+                            builtin,
+                            Builtin::LanguageJavascript | Builtin::FrameworkReact
+                        ) {
+                            tools.push(Tool::ReadDocs);
+                        }
+                        tools
+                    }),
                     output: Output::ReviewFindings,
                     timeout_seconds,
                     prompt: prompt.to_owned(),
@@ -494,7 +524,7 @@ repositories = ["github:example/repo"]
             ),
         )?;
         let config = Config::discover(Some(&path), None)?.context("missing config")?;
-        assert_eq!(config.workflows.len(), 2);
+        assert_eq!(config.workflows.len(), 4);
         let rust = &config.workflows[0];
         assert_eq!(rust.agent, "builtin:language-rust");
         assert_eq!(rust.profile.timeout_seconds, 42);
@@ -505,8 +535,30 @@ repositories = ["github:example/repo"]
             rust.repositories,
             [Repository::Github("example/repo".into())]
         );
-        assert_eq!(config.workflows[1].agent, "builtin:plan-alignment");
-        assert!(config.workflows[1].repositories.is_empty());
+        assert!(
+            config
+                .workflows
+                .iter()
+                .any(|workflow| workflow.agent == "builtin:plan-alignment"
+                    && workflow.repositories.is_empty())
+        );
+        for name in ["builtin:language-javascript", "builtin:framework-react"] {
+            let workflow = config
+                .workflows
+                .iter()
+                .find(|workflow| workflow.agent == name)
+                .context("missing built-in workflow")?;
+            assert_eq!(workflow.event, Event::RevisionSubmitted);
+            assert!(workflow.repositories.is_empty());
+            assert_eq!(workflow.profile.path_globs, Builtin::JAVASCRIPT_PATHS);
+            assert!(
+                workflow
+                    .profile
+                    .tools
+                    .iter()
+                    .any(|tool| matches!(tool, Tool::ReadDocs))
+            );
+        }
         Ok(())
     }
 
