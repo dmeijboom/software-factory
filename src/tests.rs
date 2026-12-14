@@ -668,7 +668,9 @@ async fn plan_changes_compares_each_version_to_its_predecessor() -> anyhow::Resu
         assert!(body.contains(expected), "{path}: {expected}");
         assert!(!body.contains("<script>added</script>"));
         assert!(!body.contains("plan-markdown"));
+        assert!(!body.contains("Plan changes"));
         if id == ids[1] {
+            assert!(body.contains("</nav><div class=\"diff-body\"><pre class=\"diff-lines\""));
             assert!(body.contains("-Remove this"));
             assert!(body.contains("data-tone=\"addition\""));
             assert!(body.contains("data-tone=\"deletion\""));

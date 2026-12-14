@@ -279,16 +279,11 @@ fn render_review(
         }
         PlanTab::Changes => (
             html! {
-                article.card aria-labelledby="plan-changes" {
-                    header { h2 id="plan-changes" { "Plan changes" } }
-                    div {
-                        @match plan_diff {
-                            None => { p { "This is the first version. There is no previous plan to compare." } }
-                            Some(Err(_)) => { p { "Could not compare the plan versions." } }
-                            Some(Ok(patch)) if patch.is_empty() => { p { "No changes to the plan text." } }
-                            Some(Ok(patch)) => { (diff::Patch::parse(&patch).render_plan()) }
-                        }
-                    }
+                @match plan_diff {
+                    None => { p.review-meta { "This is the first version. There is no previous plan to compare." } }
+                    Some(Err(_)) => { p.review-meta role="status" { "Could not compare the plan versions." } }
+                    Some(Ok(patch)) if patch.is_empty() => { p.review-meta { "No changes to the plan text." } }
+                    Some(Ok(patch)) => { div.diff-body { (diff::Patch::parse(&patch).render_plan()) } }
                 }
             },
             false,
