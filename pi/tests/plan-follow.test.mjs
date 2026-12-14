@@ -90,11 +90,11 @@ for (const options of [{ wake_on_findings: false }, { continue_workflow: false }
   });
 }
 
-test("shows the three-revision limit and still wakes for a human decision", async () => {
+test("shows the 10-revision limit and still wakes for a human decision", async () => {
   const f = fixture();
   const result = await f.watch({ revision_limit_reached: true });
-  const reason = "Three-revision limit reached. Please review manually.";
-  assert.match(result.content[0].text, /Three-revision limit reached/);
+  const reason = "10-revision limit reached. Please review manually.";
+  assert.match(result.content[0].text, /10-revision limit reached/);
   assert.equal(f.status(), `Revision 7 · ${reason}`);
   f.settle();
   f.requests[0].resolve(checks("failed", "failed"));

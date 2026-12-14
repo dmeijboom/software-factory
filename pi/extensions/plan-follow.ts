@@ -170,7 +170,7 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
         check_cursor: { type: "string" },
         continue_workflow: { type: "boolean", description: "True only for a user-authorized full workflow, not a status-only wait." },
         wake_on_findings: { type: "boolean", description: "False when only a human decision can unblock this review." },
-        revision_limit_reached: { type: "boolean", description: "True only when the three automatic revision limit was reached. Shows why a manual review is needed and waits for a human decision." },
+        revision_limit_reached: { type: "boolean", description: "True only when the 10 automatic revision limit was reached. Shows why a manual review is needed and waits for a human decision." },
       },
     } as const,
     async execute(_id, args, signal, _onUpdate, ctx) {
@@ -180,7 +180,7 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
       const url = factoryUrl("review-wait");
       stop(ctx);
       const label = `${review.kind === "plan" ? "Plan" : "Revision"} ${review.id}`;
-      const reason = review.revision_limit_reached ? "Three-revision limit reached. Please review manually." : undefined;
+      const reason = review.revision_limit_reached ? "10-revision limit reached. Please review manually." : undefined;
       const current = { controller: new AbortController(), label, waiting: `${label} · ${reason ?? "Awaiting your decision"}` };
       watch = current;
       ctx.ui.setStatus(statusKey, current.waiting);
