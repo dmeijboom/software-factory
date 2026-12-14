@@ -208,8 +208,12 @@ fn render_semantic(diff: &semantic::Diff, path: &str) -> Markup {
                     @for chunk in chunks {
                         span.diff-chunk {
                             @for [old, new] in chunk {
-                                @if let Some(line) = old { (render_semantic_line(line, false)) }
-                                @if let Some(line) = new { (render_semantic_line(line, true)) }
+                                @if let Some(merged) = old.as_ref().zip(new.as_ref()).and_then(|(old, new)| inline_edit(old, new)) {
+                                    (merged)
+                                } @else {
+                                    @if let Some(line) = old { (render_semantic_line(line, false)) }
+                                    @if let Some(line) = new { (render_semantic_line(line, true)) }
+                                }
                             }
                         }
                     }
@@ -217,6 +221,89 @@ fn render_semantic(diff: &semantic::Diff, path: &str) -> Markup {
             }
         }
     }
+}
+
+// Split snake_case at underscores so unchanged name segments remain context.
+fn tokens(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut previous = 0;
+    for (i, c) in text.char_indices() {
+        let kind = if c.is_alphanumeric() {
+            1
+        } else if c.is_whitespace() {
+            2
+        } else {
+            0
+        };
+        if i > 0 && (kind == 0 || kind != previous) {
+            parts.push(&text[start..i]);
+            start = i;
+        }
+        previous = kind;
+    }
+    if start < text.len() {
+        parts.push(&text[start..]);
+    }
+    parts
+}
+
+fn inline_edit(old: &semantic::Line, new: &semantic::Line) -> Option<Markup> {
+    let a = tokens(&old.text);
+    let b = tokens(&new.text);
+    let prefix = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+    let suffix = a[prefix..]
+        .iter()
+        .rev()
+        .zip(b[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let start = a[..prefix].iter().map(|s| s.len()).sum::<usize>();
+    let end = old.text.len() - a[a.len() - suffix..].iter().map(|s| s.len()).sum::<usize>();
+    let (a, b) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
+    // Bound the token alignment work for generated/minified lines; retain the two-row fallback.
+    let width = b.len() + 1;
+    let cells = (a.len() + 1).checked_mul(width)?;
+    if cells > 16_384 {
+        return None;
+    }
+    let mut lcs = vec![0u16; cells];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i * width + j] = if a[i] == b[j] {
+                1 + lcs[(i + 1) * width + j + 1]
+            } else {
+                lcs[(i + 1) * width + j].max(lcs[i * width + j + 1])
+            };
+        }
+    }
+    let mut pieces = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            pieces.push(html! { (a[i]) });
+            i += 1;
+            j += 1;
+        } else {
+            let (left, right) = (i, j);
+            while (i < a.len() || j < b.len()) && !(i < a.len() && j < b.len() && a[i] == b[j]) {
+                if j == b.len()
+                    || (i < a.len() && lcs[(i + 1) * width + j] >= lcs[i * width + j + 1])
+                {
+                    i += 1;
+                } else {
+                    j += 1;
+                }
+            }
+            pieces.push(html! { @if left<i { del { (a[left..i].concat()) } } @if right<j { ins { (b[right..j].concat()) } } });
+        }
+    }
+    Some(html! {
+        span.diff-line {
+            span.diff-number aria-hidden="true" { (old.number) } span.diff-number aria-hidden="true" { (new.number) }
+            span.diff-text { (&old.text[..start]) @for piece in pieces { (piece) } (&old.text[end..]) }
+        }
+    })
 }
 
 fn render_semantic_line(line: &semantic::Line, added: bool) -> Markup {
@@ -268,6 +355,49 @@ fn hunk_start(header: &str) -> Option<(u64, u64)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn paired_edits_share_context_once() {
+        let line = |text: &str| semantic::Line {
+            number: 7,
+            text: text.into(),
+            changes: vec![],
+        };
+        let html = inline_edit(
+            &line("set(old, café, low);"),
+            &line("set(new, café, high);"),
+        )
+        .unwrap()
+        .into_string();
+        assert!(
+            html.contains(
+                "set(<del>old</del><ins>new</ins>, café, <del>low</del><ins>high</ins>);"
+            )
+        );
+        assert_eq!(html.matches("class=\"diff-line\"").count(), 1);
+    }
+    #[test]
+    fn snake_case_edits_preserve_unchanged_segments() {
+        let line = |text: &str| semantic::Line {
+            number: 1,
+            text: text.into(),
+            changes: vec![],
+        };
+        for (old, new, expected) in [
+            (
+                "load(cert, key)",
+                "load(origin_cert, origin_key)",
+                "load(<ins>origin_</ins>cert, <ins>origin_</ins>key)",
+            ),
+            ("origin_cert", "cert", "<del>origin_</del>cert"),
+            ("cert", "cert_path", "cert<ins>_path</ins>"),
+        ] {
+            let html = inline_edit(&line(old), &line(new)).unwrap().into_string();
+            assert!(
+                html.contains(&format!("<span class=\"diff-text\">{expected}</span>")),
+                "{html}"
+            );
+        }
+    }
     #[test]
     fn patch_groups_files_and_counts_only_hunk_lines() {
         let patch = Patch::parse(concat!(

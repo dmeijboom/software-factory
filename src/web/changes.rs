@@ -580,11 +580,11 @@ fn render(
                         @let target = revision.target_branch.trim_start_matches("refs/heads/").trim_start_matches("refs/remotes/");
                         div.changes-toolbar {
                             @if let Some(patch) = &patch { (patch.summary()) }
-                            @if let Some(previous) = previous {
+                            @if previous.is_some() {
                                 form.compare-range method="get" action=(&path) {
                                     input type="hidden" name="tab" value="changes";
                                     select.select aria-label="Comparison range" name="comparison" {
-                                        option value="previous" selected[incremental] { "Since r" (previous.number) }
+                                        option value="previous" selected[incremental] { "Since last revision" }
                                         option value="all" selected[!incremental] { "All changes against " (target) }
                                     }
                                     noscript { button.btn type="submit" { "Apply" } }

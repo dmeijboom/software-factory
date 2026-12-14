@@ -631,3 +631,7 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 
 .commit-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .625rem; }
 .commit-id { display: inline-flex; align-items: center; gap: .25rem; padding: 0 .375rem; border: 1px solid var(--border); border-radius: .375rem; font-size: .75rem; }
+
+.diff-semantic del { background: light-dark(#ffcece, #653338); text-decoration: line-through; }
+.diff-semantic ins { background: light-dark(#c2edcc, #28583b); text-decoration: none; }
+.diff-semantic del + ins { margin-inline-start: .2em; }

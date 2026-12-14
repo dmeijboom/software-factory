@@ -1891,7 +1891,7 @@ repositories = ["github:example/review-repo"]
     assert!(checks.contains("?tab=changes&amp;comparison=all#file-3"));
 
     let large_revision = review_page(format!("/revisions/{second}?tab=changes")).await?;
-    assert!(large_revision.contains("value=\"previous\" selected>Since r1"));
+    assert!(large_revision.contains("value=\"previous\" selected>Since last revision"));
     assert!(large_revision.contains("-first"));
     assert!(large_revision.contains("+second"));
     assert!(!large_revision.contains("+proposed constraint"));
