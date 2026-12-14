@@ -504,7 +504,7 @@ fn render(
                             a.btn.patch-download data-variant="outline" data-size="sm" href=(download) { "Download patch" }
                         }
                         @if let Some(patch) = &patch {
-                            div.diff-body { (patch.render(&download)) }
+                            div.diff-body { (patch.render(Some(&download))) }
                         } @else if let Some(Err(message)) = diff {
                             p.review-meta role="status" { (message) }
                         } @else if incremental {

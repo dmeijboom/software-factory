@@ -136,13 +136,14 @@ impl<'a> Patch<'a> {
             .map(|i| format!("file-{}", i + 1))
     }
 
-    pub fn render_plan(&self) -> Markup {
-        self.files.first().map_or_else(Markup::default, |file| {
-            render_lines(&file.lines, "Plan diff")
-        })
+    pub fn render_plan(mut self) -> Markup {
+        if let Some(file) = self.files.first_mut() {
+            file.name = "plan.md";
+        }
+        self.render(None)
     }
 
-    pub fn render(&self, download: &str) -> Markup {
+    pub fn render(&self, download: Option<&str>) -> Markup {
         let expand_by_default = self.files.len() <= 5;
         html! {
             @for (i, file) in self.files.iter().enumerate() {
@@ -153,14 +154,17 @@ impl<'a> Patch<'a> {
                     }
                     div id=(format!("file-{}", i + 1)) {
                         @if let Some(notice) = file.notice {
-                            p.diff-notice { (notice) " " a href=(download) { "Download the full patch." } }
+                            p.diff-notice {
+                                (notice)
+                                @if let Some(download) = download { " " a href=(download) { "Download the full patch." } }
+                            }
                         } @else {
                             (render_lines(&file.lines, &format!("Diff for {}", file.name)))
                         }
                     }
                 }
             }
-            @if self.truncated {
+            @if let Some(download) = download.filter(|_| self.truncated) {
                 p.review-meta { "More files are available in the " a href=(download) { "full patch" } "." }
             }
         }
@@ -210,7 +214,7 @@ mod tests {
         assert_eq!(patch.files[0].lines[4].old, Some(4));
         assert_eq!(patch.files[0].lines[5].new, Some(6));
         assert_eq!(patch.files[2].name, "after name");
-        let html = patch.render("/patch").into_string();
+        let html = patch.render(Some("/patch")).into_string();
         assert!(html.contains("&lt;new&gt;"));
         assert!(html.contains("Binary files a/b and b/b differ"));
         assert_eq!(patch.file_anchor("after name").as_deref(), Some("file-3"));
@@ -225,7 +229,7 @@ mod tests {
             let text = (0..files)
                 .map(|i| format!("diff --git a/{i} b/{i}\n@@ -0,0 +1 @@\n+file {i}\n"))
                 .collect::<String>();
-            let html = Patch::parse(&text).render("/patch").into_string();
+            let html = Patch::parse(&text).render(Some("/patch")).into_string();
             assert_eq!(html.matches("<details class=\"diff-file\"").count(), files);
             assert_eq!(html.matches(" open><summary>").count(), expanded);
         }

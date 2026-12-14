@@ -670,7 +670,12 @@ async fn plan_changes_compares_each_version_to_its_predecessor() -> anyhow::Resu
         assert!(!body.contains("plan-markdown"));
         assert!(!body.contains("Plan changes"));
         if id == ids[1] {
-            assert!(body.contains("</nav><div class=\"diff-body\"><pre class=\"diff-lines\""));
+            assert!(
+                body.contains("</nav><div class=\"diff-body\"><details class=\"diff-file\" open>")
+            );
+            assert!(body.contains("class=\"diff-file-name\">plan.md</span>"));
+            assert!(body.contains("aria-label=\"Diff for plan.md\""));
+            assert!(!body.contains("Download patch"));
             assert!(body.contains("-Remove this"));
             assert!(body.contains("data-tone=\"addition\""));
             assert!(body.contains("data-tone=\"deletion\""));
