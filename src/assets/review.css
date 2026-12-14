@@ -168,28 +168,100 @@ main.shell {
   line-height: 1.65;
 }
 
-.plan-markdown > * + * {
-  margin-top: .9rem;
-}
-
+.plan-markdown > * + * { margin-block-start: 1rem; }
 .plan-markdown :is(h1, h2, h3, h4, h5, h6) {
   font-weight: 650;
+  line-height: 1.3;
+  text-wrap: pretty;
 }
+.plan-markdown h1 { font-size: clamp(1.375rem, 3vw, 1.75rem); letter-spacing: -.025em; }
+.plan-markdown h2 { font-size: 1.375rem; letter-spacing: -.015em; }
+.plan-markdown h3 { font-size: 1.125rem; }
+.plan-markdown :is(h4, h5, h6) { font-size: 1rem; }
+.plan-markdown > * + :is(h1, h2) { margin-block-start: 1.75rem; }
+.plan-markdown > * + :is(h3, h4, h5, h6) { margin-block-start: 1.375rem; }
+.plan-markdown > :is(h1, h2, h3, h4, h5, h6) + * { margin-block-start: .625rem; }
 
-.plan-markdown :is(h1, h2) { font-size: 1.25rem; }
-.plan-markdown :is(h3, h4) { font-size: 1.0625rem; }
 .plan-markdown :is(ul, ol) { padding-inline-start: 1.5rem; }
 .plan-markdown ul { list-style: disc; }
+.plan-markdown ul ul { list-style: circle; }
 .plan-markdown ol { list-style: decimal; }
+.plan-markdown li::marker { color: var(--muted-foreground); }
+.plan-markdown li + li,
+.plan-markdown li > * + p,
+.plan-markdown li > :is(ul, ol) { margin-block-start: .45rem; }
+.plan-markdown li:has(> input[type="checkbox"]:first-child, > p:first-child > input[type="checkbox"]:first-child) { list-style: none; }
+.plan-markdown li input[type="checkbox"] {
+  margin-inline-start: -1.2rem;
+  margin-inline-end: .3rem;
+  accent-color: var(--interactive);
+}
 .plan-markdown a, .review-meta a { text-decoration: underline; }
-.plan-markdown code { font-size: .875em; }
-.plan-markdown :not(pre) > code, .plan-markdown pre {
-  border-radius: var(--radius);
+.plan-markdown a { color: var(--interactive); text-underline-offset: .15em; }
+.plan-markdown a:hover { text-decoration-thickness: 2px; }
+
+.plan-markdown code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: .875em;
+}
+.plan-markdown :not(pre) > code {
+  padding: .12em .3em;
+  border-radius: .25rem;
   background: var(--muted);
 }
-.plan-markdown :not(pre) > code { padding: .15em .3em; }
-.plan-markdown pre { padding: .75rem 1rem; overflow-x: auto; }
-.plan-markdown blockquote { border-inline-start: .2rem solid var(--border); padding-inline-start: 1rem; }
+.plan-markdown pre,
+.markdown-code {
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+  background: var(--muted);
+}
+.plan-markdown pre {
+  padding: .75rem 1rem;
+  overflow-x: auto;
+  line-height: 1.55;
+  tab-size: 4;
+}
+.markdown-code { overflow: clip; }
+.markdown-code figcaption {
+  padding: .35rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: .8125rem;
+  font-weight: 600;
+}
+.markdown-code pre { border: 0; border-radius: 0; }
+
+.plan-markdown blockquote {
+  --quote-border: var(--border);
+  --quote-background: var(--muted);
+  --quote-ink: var(--muted-foreground);
+  padding: .65rem .875rem;
+  border-inline-start: .2rem solid var(--quote-border);
+  background: var(--quote-background);
+}
+.plan-markdown blockquote > * + * { margin-block-start: .5rem; }
+.plan-markdown .markdown-callout-label { color: var(--quote-ink); font-weight: 650; }
+.plan-markdown :is(.markdown-alert-note, .markdown-alert-important) {
+  --quote-border: var(--interactive);
+  --quote-background: var(--accent);
+  --quote-ink: var(--interactive);
+}
+.plan-markdown .markdown-alert-tip {
+  --quote-border: var(--success-ink);
+  --quote-background: var(--success-tint);
+  --quote-ink: var(--success-ink);
+}
+.plan-markdown .markdown-alert-warning {
+  --quote-border: var(--warning-ink);
+  --quote-background: var(--warning-tint);
+  --quote-ink: var(--warning-ink);
+}
+.plan-markdown .markdown-alert-caution {
+  --quote-border: var(--danger-ink);
+  --quote-background: var(--danger-tint);
+  --quote-ink: var(--danger-ink);
+}
 .markdown-table {
   overflow-x: auto;
   border: 1px solid var(--border);
@@ -207,9 +279,10 @@ main.shell {
 .markdown-table th { background: var(--muted); font-weight: 650; }
 .markdown-table td { border-top: 1px solid var(--border); }
 .markdown-table code { overflow-wrap: anywhere; }
-.plan-markdown hr { border-color: var(--border); }
-.plan-diagram { overflow-x: auto; }
+.plan-markdown hr { margin-block: 1.5rem; border-color: var(--border); }
 .plan-diagram img { max-width: 100%; margin-inline: auto; }
+.plan-diagram details { margin-block-start: .5rem; }
+.plan-diagram summary { color: var(--interactive); cursor: pointer; font-size: .875rem; }
 
 .decision-actions, .review-buttons, .directory-filters {
   display: grid;

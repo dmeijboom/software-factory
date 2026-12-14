@@ -543,6 +543,23 @@ fn renders_markdown_and_detects_diagrams_without_enabling_raw_html() {
 }
 
 #[test]
+fn renders_plan_callouts_and_escapes_code_captions() {
+    let source =
+        "> [!WARNING]\n> Read **first**.\n\n```<img>\n<em>literal</em>\n```\n\n```\nplain\n```";
+    let (page, diagrams) = crate::markdown::render(source);
+    let page = page.into_string();
+    assert!(!diagrams);
+    assert!(page.contains("<blockquote class=\"markdown-alert-warning\">"));
+    assert!(page.contains("<p class=\"markdown-callout-label\">Warning</p>"));
+    assert!(page.contains("<p>Read <strong>first</strong>.</p>"));
+    assert!(page.contains("<figcaption>&lt;img&gt;</figcaption>"));
+    assert!(page.contains("&lt;em&gt;literal&lt;/em&gt;"));
+    assert!(page.contains("<pre><code>plain\n</code></pre>"));
+    assert_eq!(page.matches("<figure").count(), 1);
+    assert!(!page.contains("<img>"));
+}
+
+#[test]
 fn repository_labels_and_github_links() {
     for (input, name, github) in [
         (
