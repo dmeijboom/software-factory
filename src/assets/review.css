@@ -633,8 +633,8 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .review-details section > h2 { font-weight: 600; margin-bottom: .5rem; }
 
 main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
-.revision-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; margin-block: -.5rem 1rem; padding: .5rem .75rem; border-inline-start: 2px solid var(--border); background: var(--muted); font-size: .875rem; }
-.revision-notice a { text-decoration: underline; text-underline-offset: .15em; }
+.review-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; margin-block: -.5rem 1rem; padding: .5rem .75rem; border-inline-start: 2px solid var(--border); background: var(--muted); font-size: .875rem; }
+.review-notice a { text-decoration: underline; text-underline-offset: .15em; }
 .check-card header .check-eyebrow { font-size: .75rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 .check-card header h2 { font-size: 1.25rem; font-weight: 650; }
 .check-description strong { display: block; }
@@ -682,7 +682,37 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .diff-semantic ins { background: light-dark(#c2edcc, #28583b); text-decoration: none; }
 .diff-semantic del + ins { margin-inline-start: .2em; }
 
-.review-content > :is(.check-card, .evidence-comment) + .plan-document { margin-top: 1rem; }
+.plan-document {
+  overflow: clip;
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+  background: var(--card);
+}
+.plan-document > .plan-preview { padding: .875rem; }
+.plan-preview[data-truncated] > .plan-markdown {
+  max-block-size: 7lh;
+  overflow: clip;
+  mask-image: linear-gradient(black 6.3lh, transparent 7lh);
+}
+.plan-toggle:not([hidden]) {
+  display: block;
+  width: 100%;
+  padding: .65rem .875rem;
+  border-top: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--interactive);
+  text-align: start;
+  font-size: .875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+@media (scripting: none) {
+  .plan-preview[data-truncated] > .plan-markdown { max-block-size: none; overflow: visible; mask-image: none; }
+  .plan-toggle:not([hidden]) { display: none; }
+}
+.plan-toggle:hover { background: var(--accent); }
+.plan-toggle:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.check-card + .plan-document { margin-top: 1rem; }
 
 .completed-count { margin-top: 1rem; }
 .directory-completed { margin-top: 0; background: var(--card); }

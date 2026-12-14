@@ -33,6 +33,10 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             get(async || js(include_str!("assets/history.js"))),
         )
         .route(
+            "/assets/plan-preview.js",
+            get(async || js(include_str!("assets/plan-preview.js"))),
+        )
+        .route(
             "/assets/basecoat.css",
             get(async || css(include_str!("assets/basecoat-vega.min.css"))),
         )
@@ -370,11 +374,15 @@ fn render_review(
             (
                 html! {
                     @if !version.checks.is_empty() { (changes::check_results(&version.checks, &path, None)) }
+                    script src="/assets/plan-preview.js" defer {}
+                    article.plan-document aria-label="Implementation plan" {
+                        div.plan-preview data-truncated {
+                            div.plan-markdown id="plan-content" { (plan) }
+                        }
+                        button.plan-toggle type="button" aria-controls="plan-content" aria-expanded="false" { "Show full plan" }
+                    }
                     @if let Decision::ChangesRequested { feedback } = review {
                         (changes::reviewer_comment(version.reviewed_by.as_deref().unwrap_or("Reviewer"), version.decided_at.as_deref(), feedback))
-                    }
-                    article.card.plan-document aria-label="Implementation plan" {
-                        div.plan-markdown { (plan) }
                     }
                 },
                 diagrams,
@@ -402,14 +410,7 @@ fn render_review(
                 }
             }))
             @if !current {
-                section.card.notice aria-label="Older version" {
-                    header {
-                        h2 { "This version is read-only" }
-                        a.card-action.btn href=(format!("/reviews/{}", version.current_version)) data-variant="outline" data-size="sm" {
-                            "Open current version"
-                        }
-                    }
-                }
+                (read_only_notice("This version is read-only", Some((&format!("/reviews/{}", version.current_version), "Open current version"))))
             }
             div.review-grid {
                 div.review-content {
@@ -436,16 +437,15 @@ fn render_review(
                                 }
                             }
                         }
-                        @let outcome = html! {
-                            @if !matches!(review, Decision::Pending) {
-                                p.review-meta {
-                                    @if matches!(review, Decision::Approved) { "Approved" } @else { "Changes requested" }
-                                    @if let Some(by) = &version.reviewed_by { " by " (by) }
-                                    @if let Some(at) = &version.decided_at { " · " (timestamp(at)) }
-                                }
-                            }
+                        @let outcome = match review {
+                            Decision::Approved => Some("Approved"),
+                            Decision::ChangesRequested { .. } => Some("Changes requested"),
+                            _ => None,
                         };
-                        @if cancellable { (decision_card(&path, version.number, pending, git_commit.is_some(), has_reviewer, outcome)) } @else { (outcome) }
+                        @if let Some(label) = outcome {
+                            (review_decision(label, version.reviewed_by.as_deref(), version.decided_at.as_deref(), None))
+                        }
+                        @if cancellable { (decision_card(&path, version.number, pending, git_commit.is_some(), has_reviewer)) }
                         details.review-details.revision-details {
                             summary { "Agent details" }
                             div { (run_trace(version))
@@ -557,24 +557,48 @@ fn reviewer_identity(reviewer: Option<String>) -> Result<String, Error> {
     reviewer.ok_or(Error::Invalid(MISSING_REVIEWER))
 }
 
+fn read_only_notice(message: &str, action: Option<(&str, &str)>) -> Markup {
+    html! {
+        aside.review-notice {
+            span { (message) }
+            @if let Some((href, label)) = action { a href=(href) { (label) " →" } }
+        }
+    }
+}
+
+fn review_decision(
+    label: &str,
+    by: Option<&str>,
+    at: Option<&str>,
+    feedback_url: Option<&str>,
+) -> Markup {
+    html! {
+        section.card {
+            header {
+                h2 { "Review decision" }
+                p { (label) @if let Some(by) = by { " by " (by) } @if let Some(at) = at { " · " (timestamp(at)) } }
+            }
+            @if let Some(href) = feedback_url { div { a href=(href) { "View feedback →" } } }
+        }
+    }
+}
+
 fn decision_card(
     path: &str,
     number: i64,
     pending: bool,
     git_bound: bool,
     has_reviewer: bool,
-    outcome: Markup,
 ) -> Markup {
     html! {
         details.review-details open {
-            summary id="decision" { @if pending { "Record a decision" } @else { "Review decision" } }
-            div {
-                (outcome)
+            summary id="decision" { @if pending { "Record a decision" } @else { "Plan actions" } }
+            @if pending { div {
                 @if !has_reviewer { p { (MISSING_REVIEWER) } }
-                @if pending && !git_bound {
+                @if !git_bound {
                     p { "Submit a Git-based revision to enable approval." }
                 }
-            }
+            } }
             div {
                 form.decision-actions method="post" action=(format!("{path}/changes")) {
                     @if pending {

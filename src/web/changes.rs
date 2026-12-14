@@ -529,12 +529,8 @@ fn render(
                     }
                 }
             } @else if !latest || (entry.state == "pending" && !revision.can_decide(id)) {
-                aside.revision-notice {
-                    span { "This revision is read-only" }
-                    @if !latest { @if let Some(current) = revision.history.first() {
-                        a href=(format!("/revisions/{}", current.id)) { "Open latest revision →" }
-                    } }
-                }
+                @let latest_url = revision.history.first().filter(|_| !latest).map(|current| format!("/revisions/{}", current.id));
+                (super::read_only_notice("This revision is read-only", latest_url.as_deref().map(|url| (url, "Open latest revision"))))
             }
             div.review-grid {
                 div.review-content {
@@ -582,15 +578,8 @@ fn render(
                 }
                 div.review-aside.review-sidebar {
                     @if let Some(by) = &revision.reviewed_by {
-                        section.card {
-                            header {
-                                h2 { "Review decision" }
-                                p { (label) " by " (by) @if let Some(at) = &revision.decided_at { " · " (super::timestamp(at)) } }
-                            }
-                            @if revision.feedback.is_some() && query.tab != Tab::Overview {
-                                div { a href=(format!("{path}#reviewer-feedback")) { "View feedback →" } }
-                            }
-                        }
+                        @let feedback_url = (revision.feedback.is_some() && query.tab != Tab::Overview).then(|| format!("{path}#reviewer-feedback"));
+                        (super::review_decision(label, Some(by), revision.decided_at.as_deref(), feedback_url.as_deref()))
                     }
                     @if revision.can_decide(id) {
                         details.review-details open {

@@ -209,6 +209,9 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     let body = to_bytes(response.into_body(), 262_144).await?;
     let body = std::str::from_utf8(&body)?;
     assert!(body.contains("· Software Factory</title>"));
+    assert!(body.contains("/assets/plan-preview.js"));
+    assert!(body.contains("<div class=\"plan-preview\" data-truncated>"));
+    assert!(body.contains("aria-controls=\"plan-content\" aria-expanded=\"false\">Show full plan"));
     assert!(body.contains(">Plan review</span>"));
     assert!(body.contains("&lt;script&gt;test&lt;/script&gt;"));
     assert!(body.contains("/assets/mermaid.js"));
@@ -328,8 +331,13 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     let body = to_bytes(old_page.into_body(), 262_144).await?;
     let body = std::str::from_utf8(&body)?;
     assert!(!body.contains("Approve version 1"));
-    assert!(body.contains("Open current version"));
-    assert!(body.find("Add tests").unwrap() < body.find("plan-markdown").unwrap());
+    assert!(body.contains("<aside class=\"review-notice\"><span>This version is read-only</span>"));
+    assert!(body.contains("Open current version →"));
+    assert!(body.contains("<h2>Review decision</h2><p>Changes requested by Configured Git Name"));
+    assert!(matches!(
+        (body.find("plan-markdown"), body.find("Add tests")),
+        (Some(plan), Some(feedback)) if plan < feedback
+    ));
     let current_page = app
         .clone()
         .oneshot(req(
