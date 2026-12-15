@@ -1358,7 +1358,21 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
     fs::write(root.join("feature.txt"), "first\n")?;
     fs::write(root.join("ADR.md"), "proposed constraint")?;
     std::os::unix::fs::symlink("/etc/passwd", root.join("link.txt"))?;
-    git(&root, &["add", "feature.txt", "ADR.md", "link.txt"])?;
+    fs::create_dir_all(root.join("nested/.github/workflows"))?;
+    fs::write(
+        root.join("nested/.github/workflows/example.yml"),
+        "name: Example\n",
+    )?;
+    git(
+        &root,
+        &[
+            "add",
+            "feature.txt",
+            "ADR.md",
+            "link.txt",
+            "nested/.github/workflows/example.yml",
+        ],
+    )?;
     git(&root, &["commit", "-m", "Implement plan"])?;
     let head = git(&root, &["rev-parse", "HEAD"])?;
     let pi = dir.path().join("fake-pi");
@@ -1446,6 +1460,11 @@ case "$*" in
       *'Effective JavaScript'*) title='JavaScript finding' ;;
       *) title='React finding' ;;
     esac ;;
+  *'Review GitHub Actions workflow changes'*)
+    case "$prompt" in *'\"changed_paths\"'*'.github/workflows/ci.yml'*'diff --git a/.github/workflows/ci.yml'*) ;; *) exit 1 ;; esac
+    case "$prompt" in *'feature.txt'*|*'nested/.github/workflows'*) exit 1 ;; esac
+    [ -f .github/workflows/ci.yml ] || exit 1
+    title='Workflow finding' ;;
   *'Helm Chart Best Practices'*)
     case "$*" in *'storage.className'*'Rendered manifests and inputs'*'Lifecycle and operator instructions'*) ;; *) exit 1 ;; esac
     case "$prompt" in *'deploy/example/values-prod.yaml'*) ;; *) exit 1 ;; esac
@@ -1676,6 +1695,11 @@ repositories = ["github:example/review-repo"]
                 assert_eq!(first.revision_id, retry.revision_id);
                 let runs = checks::list(conn, store::RunOwner::Revision(first.revision_id))?;
                 assert_eq!(runs.len(), 5);
+                assert!(
+                    !runs
+                        .iter()
+                        .any(|check| check.name == "builtin:github-workflows")
+                );
                 assert_eq!(first.checks.len(), 5);
                 for name in [
                     "builtin:plan-alignment",
@@ -1936,7 +1960,12 @@ repositories = ["github:example/review-repo"]
         "Visible after the oversized diff\n",
     )?;
     fs::write(root.join("z_language_test.go"), "package example\n")?;
-    fs::create_dir(root.join("nested"))?;
+    fs::create_dir_all(root.join(".github/workflows"))?;
+    fs::write(root.join(".github/workflows/ci.yml"), "name: CI\n")?;
+    fs::write(
+        root.join("nested/.github/workflows/example.yml"),
+        "name: Updated example\n",
+    )?;
     fs::write(root.join("nested/z_language.rs"), "fn example() {}\n")?;
     fs::write(root.join("nested/z_language.py"), "value = 1\n")?;
     fs::write(root.join("nested/z_language.pyi"), "value: int\n")?;
@@ -2027,7 +2056,7 @@ repositories = ["github:example/review-repo"]
             .iter()
             .filter(|check| check.status == Status::Queued)
             .count(),
-        6
+        7
     );
     fs::write(dir.path().join("release-checks"), "")?;
     let result = completed_checks(second).await;
@@ -2035,7 +2064,7 @@ repositories = ["github:example/review-repo"]
     worker.abort();
     other_worker.abort();
     let runs = result??;
-    assert_eq!(runs.len(), 11);
+    assert_eq!(runs.len(), 12);
     for (name, finding) in [
         ("adr-review", "ADR conflict"),
         ("builtin:plan-alignment", "Plan mismatch"),
@@ -2044,6 +2073,7 @@ repositories = ["github:example/review-repo"]
         ("builtin:language-javascript", "JavaScript finding"),
         ("builtin:framework-react", "React finding"),
         ("builtin:helm", "Helm finding"),
+        ("builtin:github-workflows", "Workflow finding"),
         ("builtin:language-python", "Python finding"),
         ("builtin:owasp", "OWASP finding"),
         ("builtin:security-by-design", "Security design finding"),
@@ -2100,6 +2130,7 @@ repositories = ["github:example/review-repo"]
         ("builtin:language-python", "Python review"),
         ("builtin:framework-react", "React review"),
         ("builtin:helm", "Helm review"),
+        ("builtin:github-workflows", "GitHub Actions workflow review"),
         ("builtin:owasp", "OWASP review"),
         ("builtin:security-by-design", "Security by design"),
         ("builtin:privacy-by-design", "Privacy by design"),
@@ -2110,7 +2141,7 @@ repositories = ["github:example/review-repo"]
         assert!(checks.contains(&format!("<dt>Profile</dt><dd><code>{profile}</code>")));
     }
     assert!(!checks.contains("<h1>Fix the forwarding regression</h1>"));
-    assert!(checks.contains("?tab=changes&amp;comparison=all#file-3"));
+    assert!(checks.contains("?tab=changes&amp;comparison=all#file-4"));
     assert!(checks.contains("Passed · 1 follow-up"));
     assert!(checks.contains("data-check-state=\"failed\">1 finding / 1 follow-up</span>"));
     assert!(checks.contains("Follow-up · Medium"));

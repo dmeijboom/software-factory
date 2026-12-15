@@ -133,6 +133,7 @@ enum Builtin {
     PrivacyByDesign,
     FrameworkReact,
     Helm,
+    GithubWorkflows,
 }
 
 struct BuiltinDefinition {
@@ -149,7 +150,7 @@ impl Builtin {
         "**/*.cts",
     ];
 
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::PlanAlignment,
         Self::LanguageGo,
         Self::LanguageRust,
@@ -160,6 +161,7 @@ impl Builtin {
         Self::PrivacyByDesign,
         Self::FrameworkReact,
         Self::Helm,
+        Self::GithubWorkflows,
     ];
 
     fn definition(self) -> BuiltinDefinition {
@@ -226,6 +228,13 @@ impl Builtin {
                 event: Event::RevisionSubmitted,
                 prompt: include_str!("prompts/framework-react.md"),
                 path_globs: Self::JAVASCRIPT_PATHS,
+            },
+            Self::GithubWorkflows => BuiltinDefinition {
+                name: "builtin:github-workflows",
+                title: "GitHub Actions workflow review",
+                event: Event::RevisionSubmitted,
+                prompt: include_str!("prompts/github-workflows.md"),
+                path_globs: &[".github/workflows/**"],
             },
             Self::Helm => BuiltinDefinition {
                 name: "builtin:helm",
@@ -640,7 +649,7 @@ repositories = ["github:example/repo"]
             .agents
             .context("missing config")?;
         assert_eq!(config.max_concurrent_checks, 2);
-        assert_eq!(config.workflows.len(), 8);
+        assert_eq!(config.workflows.len(), 9);
         let rust = &config.workflows[0];
         assert_eq!(rust.agent, "builtin:language-rust");
         assert_eq!(rust.profile.timeout_seconds, 42);
