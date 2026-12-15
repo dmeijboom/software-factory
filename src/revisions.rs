@@ -50,6 +50,7 @@ pub fn comments(conn: &Connection, revision: i64) -> Result<Vec<Comment>, Error>
 }
 
 pub struct Entry {
+    pub published_pr_url: Option<String>,
     pub title: Option<String>,
     pub submitted_at: String,
     pub id: i64,
@@ -150,7 +151,7 @@ pub fn histories(
     ticket: Option<&str>,
 ) -> Result<std::collections::BTreeMap<String, Vec<Entry>>, Error> {
     let mut statement = conn.prepare(
-        "SELECT c.ticket_id, r.id, r.number, r.state, r.plan_version_id, r.head_sha, r.submitted_at, r.title FROM changes c
+        "SELECT c.ticket_id, r.id, r.number, r.state, r.plan_version_id, r.head_sha, r.submitted_at, r.title, r.published_pr_url FROM changes c
          JOIN revisions r ON r.change_id = c.id
          WHERE ?1 IS NULL OR c.ticket_id = ?1
          ORDER BY c.ticket_id, r.number DESC",
@@ -166,6 +167,7 @@ pub fn histories(
                 head_sha: row.get(5)?,
                 submitted_at: row.get(6)?,
                 title: row.get(7)?,
+                published_pr_url: row.get(8)?,
             },
         ))
     })?;
@@ -246,7 +248,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         .optional()?
         .ok_or(Error::NotFound)?;
     let mut statement = conn.prepare(
-        "SELECT id, number, state, plan_version_id, head_sha, submitted_at, title FROM revisions WHERE change_id = ?1 ORDER BY number DESC",
+        "SELECT id, number, state, plan_version_id, head_sha, submitted_at, title, published_pr_url FROM revisions WHERE change_id = ?1 ORDER BY number DESC",
     )?;
     let history = statement
         .query_map([change], |r| {
@@ -258,6 +260,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                 head_sha: r.get(4)?,
                 submitted_at: r.get(5)?,
                 title: r.get(6)?,
+                published_pr_url: r.get(7)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;

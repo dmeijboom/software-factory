@@ -104,7 +104,8 @@ main.shell {
 }
 .review-crumbs { color: var(--muted-foreground); overflow-wrap: anywhere; }
 .review-crumbs a, .repository-link { text-decoration: none; }
-.review-crumbs a:hover, .repository-link:hover { color: var(--interactive); background: var(--accent); }
+.review-crumbs a:hover { color: var(--interactive); background: var(--accent); }
+.repository-link:hover, .pull-request-link:hover { color: var(--interactive); text-decoration: underline; text-underline-offset: .15em; }
 .review-crumbs [aria-current] { color: var(--foreground); font-weight: 500; }
 
 .review-details {
@@ -462,6 +463,8 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   gap: .35rem;
   color: var(--foreground);
 }
+
+.pull-request-link { color: var(--interactive); font-size: .875rem; }
 
 .repository-icon { flex: none; }
 .repository-icon svg { fill: currentColor; }

@@ -54,6 +54,14 @@ pub(crate) fn button_link(label: impl Render, href: &str, class: Option<&str>) -
     }
 }
 
+pub(crate) fn pull_request_link(url: Option<&str>) -> Markup {
+    html! {
+        @if let Some(url) = url.filter(|url| crate::adoption::pull(url).is_some()) {
+            a.pull-request-link href=(url) { "PR on GitHub" }
+        }
+    }
+}
+
 pub(super) fn badge(label: impl Render, variant: &str, state: Option<&str>) -> Markup {
     html! { span.badge data-state=[state] data-variant=(variant) { (label) } }
 }

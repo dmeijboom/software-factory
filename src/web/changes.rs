@@ -663,6 +663,7 @@ fn render(
     let adoption = revision.adoption.as_ref();
     let repository = html! {
         (super::repository_link(&crate::git::repository(&revision.repo)))
+        (super::components::pull_request_link(entry.published_pr_url.as_deref().or_else(|| adoption.map(|source| source.pr_url.as_str()))))
         @if let Some(login) = adoption.and_then(|source| source.author_login.as_deref()) {
             span.review-meta { "(by " (login) ")" }
         }
@@ -723,9 +724,8 @@ fn render(
                                 (button_link("View traceability image", &format!("{path}/traceability.png"), None))
                                 (button_link("Download PNG", &format!("{path}/traceability-download"), None))
                             }
-                            div.related-review-actions {
-                                (button_link("Open original PR →", &source.pr_url, None))
-                                @if latest {
+                            @if latest {
+                                div.related-review-actions {
                                     form method="post" action="/adopt" {
                                         input type="hidden" name="pr_url" value=(&source.pr_url);
                                         (submit_button("Sync PR", ButtonStyle::CompactOutline, None, false))

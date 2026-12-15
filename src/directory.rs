@@ -13,7 +13,9 @@ use crate::{
     web::{
         WebError,
         changes::review_status,
-        components::{ButtonStyle, button_link, card, status_pill, submit_button},
+        components::{
+            ButtonStyle, button_link, card, pull_request_link, status_pill, submit_button,
+        },
         repository_link, review_layout, review_tab,
     },
 };
@@ -40,14 +42,6 @@ impl CodeReview {
     fn badge(&self) -> Markup {
         status_pill(self.state, self.label)
     }
-
-    fn publication_link(&self) -> Markup {
-        html! {
-            @if let Some(url) = &self.published_pr_url {
-                a href=(url) { "PR on GitHub" }
-            }
-        }
-    }
 }
 
 pub async fn home(
@@ -58,16 +52,16 @@ pub async fn home(
         .run(|conn| {
             let tx = conn.transaction()?;
             let mut statement = tx.prepare("SELECT t.id, r.id,
-                CASE WHEN r.workflow_ticket_id = t.id THEN t.repo END, r.published_pr_url
+                CASE WHEN r.workflow_ticket_id = t.id THEN t.repo END
                 FROM tickets t JOIN changes c ON c.ticket_id = t.id
                 JOIN revisions r ON r.id = (SELECT id FROM revisions WHERE change_id = c.id ORDER BY number DESC LIMIT 1)
                 ORDER BY c.id DESC")?;
             let mut revisions = BTreeMap::new();
             let mut planless = Vec::new();
             for row in statement.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?))
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?))
             })? {
-                let (ticket, id, planless_repo, published_pr_url) = row?;
+                let (ticket, id, planless_repo) = row?;
                 let revision = revisions::get(&tx, id)?;
                 let entry = revision.history.first().ok_or(store::Error::NotFound)?;
                 let (state, label, _) = review_status(&revision, entry);
@@ -77,7 +71,7 @@ pub async fn home(
                     decision: entry.state.clone(),
                     state,
                     label,
-                    published_pr_url,
+                    published_pr_url: entry.published_pr_url.clone(),
                 };
                 if let Some(repo) = planless_repo {
                     planless.push((ticket.clone(), repo));
@@ -265,7 +259,7 @@ pub async fn home(
                                     div.review-meta.directory-ticket-context {
                                         span.directory-ticket-key { (source.kaneo.ticket_key.as_deref().unwrap_or(&ticket)) }
                                         (repository_link(&repo))
-                                        a href=(source.pr_url) { "PR on GitHub" }
+                                        (pull_request_link(Some(&source.pr_url)))
                                     }
                                 }
                                 section.directory-stage aria-label="Code review" {
@@ -317,7 +311,10 @@ fn planless_row(ticket: &str, repo: &crate::git::Repository, revision: &CodeRevi
         li.directory-ticket {
             header.directory-ticket-header {
                 h2 { a href=(&href) { (ticket) } }
-                div.review-meta.directory-ticket-context { (repository_link(repo)) }
+                div.review-meta.directory-ticket-context {
+                    (repository_link(repo))
+                    (pull_request_link(revision.published_pr_url.as_deref()))
+                }
             }
             section.directory-stage aria-label="Plan" {
                 h3 { "Plan" }
@@ -328,7 +325,6 @@ fn planless_row(ticket: &str, repo: &crate::git::Repository, revision: &CodeRevi
                 div.directory-stage-line {
                     a href=(&href) { "Revision " (revision.number) }
                     (revision.badge())
-                    (revision.publication_link())
                 }
             }
         }
@@ -349,6 +345,7 @@ fn plan_row(
                 div.review-meta.directory-ticket-context {
                     @if key != title { span.directory-ticket-key { (key) } }
                     (repository_link(repo))
+                    (pull_request_link(revision.and_then(|review| review.published_pr_url.as_deref())))
                     @if let Some(board) = plan.board_name.as_ref().or(plan.board_id.as_ref()) { span { (board) } }
                 }
             }
@@ -365,7 +362,6 @@ fn plan_row(
                     div.directory-stage-line {
                         a href=(format!("/revisions/{}", revision.id)) aria-label=(format!("Review code: revision {} for {key}", revision.number)) { "Revision " (revision.number) }
                         (revision.badge())
-                        (revision.publication_link())
                     }
                 } @else {
                     p.review-meta { "No revision yet" }

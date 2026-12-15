@@ -460,10 +460,16 @@ fn render_review(
         ),
         PlanTab::Versions => (version_history(version, history), false),
     };
+    let repository = html! {
+        (repository_link(&repo))
+        (components::pull_request_link(revisions.iter()
+            .filter(|revision| revision.plan_version_id == Some(version.version))
+            .find_map(|revision| revision.published_pr_url.as_deref())))
+    };
     let page = layout(
         title,
         html! {
-            (review_header(title, (key, version.kaneo.url.as_deref()), repository_link(&repo), None, format!("Plan v{}", version.number), status, html! {
+            (review_header(title, (key, version.kaneo.url.as_deref()), repository, None, format!("Plan v{}", version.number), status, html! {
                 @if let Some(revision) = revisions.iter().find(|r| r.plan_version_id == Some(version.version)) {
                     (button_link(html! { "Review code" span aria-hidden="true" { "→" } }, &format!("/revisions/{}", revision.id), Some("review-code-action")))
                 }

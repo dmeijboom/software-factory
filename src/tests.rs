@@ -2522,6 +2522,10 @@ IFS= read -r end || exit 0
         assert_eq!(response.status(), StatusCode::OK);
         let body = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
         assert!(body.contains(expected), "{path}");
+        assert!(
+            body.contains(r#"</a><a class="pull-request-link" href="https://github.com/"#),
+            "{path}"
+        );
         assert!(!body.contains("/reviews/"));
         assert!(!body.contains(">Plan</a>"));
         assert_eq!(
@@ -2533,7 +2537,6 @@ IFS= read -r end || exit 0
                 body.contains("class=\"review-details directory-group directory-adopted\" open>")
             );
             assert!(body.contains(">1 adopted PR</p>"));
-            assert!(body.contains(">PR on GitHub</a>"));
             assert!(!body.contains("Adopted from GitHub"));
             assert!(!body.contains("aria-label=\"Plan review\""));
             assert!(!body.contains("active tickets"));
@@ -2542,9 +2545,7 @@ IFS= read -r end || exit 0
             assert!(body.contains(&expected_head));
             assert!(body.contains("Sync PR"));
             assert!(
-                body.contains(
-                    "on GitHub</span></a><span class=\"review-meta\">(by octocat)</span>"
-                )
+                body.contains("PR on GitHub</a><span class=\"review-meta\">(by octocat)</span>")
             );
             assert!(body.contains("<code>feature/publish</code>"));
             assert!(
@@ -2814,16 +2815,32 @@ IFS= read -r end || exit 0
         report.report.as_deref(),
         Some("Track approval wait across runs.")
     );
-    let response = web::router(db.clone(), vec!["localhost".into()], None)
-        .oneshot(
-            Request::get("/")
-                .header("host", "localhost")
-                .body(Body::empty())?,
-        )
-        .await?;
-    let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
-    assert!(body.contains("1 completed ticket"));
-    assert!(body.contains(&format!("href=\"{PR}\">PR on GitHub</a>")));
+    let app = web::router(db.clone(), vec!["localhost".into()], None);
+    for path in [
+        "/".into(),
+        format!("/reviews/{plan_version}"),
+        "/revisions/1".into(),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(&path)
+                    .header("host", "localhost")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+        if path == "/" {
+            assert!(body.contains("1 completed ticket"));
+        }
+        assert!(
+            body.contains(&format!(
+                r#"</a><a class="pull-request-link" href="{PR}">PR on GitHub</a>"#
+            )),
+            "{path}"
+        );
+    }
     db.run(move |conn| {
         conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1,2,?1,'two','main','t','b','h2')", [plan_version])?;
         assert!(!store::directory(conn)?[0].completed);
@@ -3451,6 +3468,7 @@ async fn follow_ups_persist_across_reviews_without_changing_decisions() -> anyho
         assert_eq!(response.status(), StatusCode::OK);
         let page = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
         assert!(page.contains("Follow-ups (5)"));
+        assert!(!page.contains("PR on GitHub"));
         assert!(page.contains("Deferred during Planning"));
         assert!(page.contains("https://kaneo.example/eng/100"));
         assert!(page.contains("Defer &lt;cleanup&gt; to a separate change."));
