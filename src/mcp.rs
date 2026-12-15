@@ -31,6 +31,7 @@ struct Server {
     tool_router: ToolRouter<Self>,
     requester_worktree: RequesterWorktree,
     config: Option<Arc<Config>>,
+    workflow: Arc<crate::workflow::Config>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -75,6 +76,9 @@ struct ReviewWaitResult {
 struct PlanStatus {
     #[serde(flatten)]
     plan: Version,
+    stage: &'static str,
+    implementation_ready: bool,
+    can_auto_revise: bool,
     review_url: String,
     check_cursor: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,7 +87,29 @@ struct PlanStatus {
 
 impl PlanStatus {
     fn new(base_url: &str, plan: Version) -> Self {
+        let implementation_ready = plan.workflow.plan_ready(&plan);
+        let current = plan.current_version == plan.version;
+        let stage = if !current {
+            "superseded"
+        } else if matches!(plan.decision, store::Decision::Cancelled { .. }) {
+            "cancelled"
+        } else if implementation_ready {
+            "implement"
+        } else if crate::workflow::checking(&plan.checks) {
+            "agent_review"
+        } else if plan.decision == store::Decision::Pending {
+            "approve_plan"
+        } else {
+            "plan"
+        };
         Self {
+            stage,
+            implementation_ready,
+            can_auto_revise: current
+                && plan.decision == store::Decision::Pending
+                && plan
+                    .workflow
+                    .can_auto_revise(plan.automatic_revisions_used, &plan.checks),
             review_url: format!("{base_url}/reviews/{}", plan.version),
             check_cursor: crate::checks::cursor(&plan.checks),
             plan,
@@ -143,12 +169,28 @@ struct Comments {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Submit plans and Git revisions for human review. Check the current approved plan and its Git worktree before implementing. Submit the committed implementation for local review before pushing or opening a PR. For an existing GitHub PR, use adopt_pull_request to review a pinned snapshot without a plan.")
+            .with_instructions("Start the saved Factory workflow for authorized work. Follow its configured stages and recorded Git worktree. Submit an exact committed revision before publication. A workflow without human approval does not grant permission to publish. For an existing GitHub PR, use adopt_pull_request.")
     }
 }
 
 #[tool_router]
 impl Server {
+    #[tool(
+        description = "Start or read the saved local workflow for a ticket and exact Git worktree. Only call to start authorized work, not for read-only ticket status. Returns the frozen stage list and starting Git base. Does not publish changes or record approval."
+    )]
+    async fn start_workflow(
+        &self,
+        Parameters(input): Parameters<crate::workflow::Start>,
+    ) -> Result<Json<crate::workflow::Run>, ErrorData> {
+        let workflow = self.workflow.clone();
+        let worktree = self.requester_worktree;
+        self.store
+            .run(move |conn| crate::workflow::start(conn, input, worktree, &workflow))
+            .await
+            .map(Json)
+            .map_err(tool_error)
+    }
+
     #[tool(
         description = "Save an immutable plan version for a Kaneo ticket. A pending plan can be revised before a human decision by supplying its exact version as expected_version. After submitting, post the review URL and watch the returned version and check_cursor with factory_watch_review in Pi, or wait_for_review in other clients."
     )]
@@ -159,6 +201,7 @@ impl Server {
     ) -> Result<Json<PlanStatus>, ErrorData> {
         let (harness, mcp_client) = submission_identities(input.harness.as_ref(), &context)?;
         let requester_worktree = self.requester_worktree;
+        let workflow = self.workflow.clone();
         let config = self.config.clone();
         let base_url = self.base_url.clone();
         let status = self
@@ -175,6 +218,7 @@ impl Server {
                         mcp_client,
                     },
                     config.as_deref(),
+                    &workflow,
                 )?;
                 Ok(PlanStatus::new(&base_url, plan))
             })
@@ -204,11 +248,17 @@ impl Server {
                     (None, Some(root)) => store::pending_in_worktree(&tx, &root)?,
                     _ => return Err(Error::Invalid("Supply either ticket_id or worktree_root.")),
                 };
-                let approved = plan.decision == store::Decision::Approved && plan.version == plan.current_version;
+                let approved = plan.workflow.plan_ready(&plan);
                 let mut status = PlanStatus::new(&base_url, plan);
+                if approved && let Some(id) = revisions::latest_id(&tx, &status.plan.ticket_id)? {
+                    let revision = revisions::status(&tx, id)?;
+                    if revision.review_current && revision.plan_version_id == Some(status.plan.version) {
+                        status.stage = revision.stage;
+                    }
+                }
                 if input.resume_implementation && approved {
                     implementation::start(&tx, &status.plan)?;
-                    status.next = Some("Resume the full approved plan. Preserve existing work, complete the remaining acceptance criteria, verify, then commit and submit the revision for Software Factory review. If the current plan already has a code revision, resume its review instead. A partial checkpoint is not a completion condition.");
+                    status.next = Some("Resume the full implementation plan. Preserve existing work, complete the remaining acceptance criteria, verify, then commit and submit the revision for Software Factory review. If the current plan already has a code revision, resume its review instead. A partial checkpoint is not a completion condition.");
                 }
                 tx.commit()?;
                 Ok(status)
@@ -252,7 +302,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Record a committed Git snapshot of the current approved plan for local human review. When submitting as an agent, always pass a title describing the changes in this round rather than reusing the plan title or an unchanged commit subject. Retains the snapshot locally and returns a review URL and check_cursor. After submission, watch with factory_watch_review in Pi, or wait_for_revision_review in other clients. Does not push or open a PR."
+        description = "Record a committed Git snapshot for the saved workflow. Supply the current plan version if the workflow includes a plan; otherwise omit it. The saved stages control checks and human approval. When submitting as an agent, always pass a title describing the changes in this round rather than reusing the plan title or an unchanged commit subject. Retains the snapshot locally and returns a review URL and check_cursor. After submission, watch with factory_watch_review in Pi, or wait_for_revision_review in other clients. Does not push or open a PR."
     )]
     async fn submit_revision(
         &self,
@@ -339,7 +389,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Wait up to 20 seconds for a browser decision or check change on the exact current code revision. Pass the last check_cursor to wake on check changes. Report meaningful updates and keep waiting if the revision is pending. Errors if its revision or approved plan is superseded or cancelled."
+        description = "Wait up to 20 seconds for a browser decision, check change, or completion without human approval on the exact current revision. Pass the last check_cursor to wake on check changes. Errors if the revision or its plan is superseded or cancelled."
     )]
     async fn wait_for_revision_review(
         &self,
@@ -405,6 +455,7 @@ pub async fn serve_stdio(
     store: Store,
     base_url: String,
     config: Option<Config>,
+    workflow: crate::workflow::Config,
 ) -> anyhow::Result<()> {
     let server = Server {
         store,
@@ -412,6 +463,7 @@ pub async fn serve_stdio(
         tool_router: Server::tool_router(),
         requester_worktree: RequesterWorktree::LaunchDirectory,
         config: config.map(Arc::new),
+        workflow: Arc::new(workflow),
     };
     let (read, write) = rmcp::transport::stdio();
     let transport = rmcp::transport::async_rw::AsyncRwTransport::new_server(read, write)
@@ -422,15 +474,17 @@ pub async fn serve_stdio(
 
 #[cfg(test)]
 pub fn http_router(store: Store, base_url: String) -> axum::Router {
-    http_router_with_config(store, base_url, None)
+    http_router_with_config(store, base_url, None, Default::default())
 }
 
 pub fn http_router_with_config(
     store: Store,
     base_url: String,
     config: Option<Config>,
+    workflow: crate::workflow::Config,
 ) -> axum::Router {
     let config = config.map(Arc::new);
+    let workflow = Arc::new(workflow);
     let lifecycle_store = store.clone();
     let service = StreamableHttpService::new(
         move || {
@@ -440,6 +494,7 @@ pub fn http_router_with_config(
                 tool_router: Server::tool_router(),
                 requester_worktree: RequesterWorktree::SubmittedRoot,
                 config: config.clone(),
+                workflow: workflow.clone(),
             })
         },
         LocalSessionManager::default().into(),
@@ -466,6 +521,8 @@ enum WatchWait {
         #[serde(flatten)]
         input: RevisionWait,
         activity: Option<revisions::Activity>,
+        #[serde(default)]
+        wake_on_findings: bool,
     },
 }
 
@@ -489,7 +546,11 @@ async fn wait_http(
                 .wait_for_review(input.ticket_id, input.version, input.check_cursor, wait)
                 .await
         }
-        WatchWait::Revision { input, activity } => {
+        WatchWait::Revision {
+            input,
+            activity,
+            wake_on_findings,
+        } => {
             async {
                 if let Some(activity) = activity {
                     let ticket = input.ticket_id.clone();
@@ -508,6 +569,14 @@ async fn wait_http(
                 )
                 .await
                 .map(|revision| {
+                    if revision.stage == "complete"
+                        || (revision.stage == "attention"
+                            && !(wake_on_findings && revision.can_auto_revise))
+                    {
+                        return ReviewUpdate::WorkflowFinished {
+                            stage: revision.stage,
+                        };
+                    }
                     if revision.decision != store::Decision::Pending {
                         return ReviewUpdate::Decided;
                     }

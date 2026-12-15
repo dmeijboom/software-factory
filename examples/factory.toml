@@ -4,6 +4,14 @@ pi_agent_dir = "/absolute/path/to/dedicated/pi-agent-config"
 credential_env = ["ANTHROPIC_API_KEY"]
 max_concurrent_checks = 5
 
+[workflow]
+stages = ["plan", "approve_plan", "implement", "agent_review", "approve_revision"]
+max_automatic_revisions = 10
+
+# [workflow.repositories."github:example/repo"]
+# stages = ["implement", "agent_review", "approve_revision"]
+# max_automatic_revisions = 3
+
 [web]
 private_repos = [] # Exact GitHub owner/repo names; only list repositories all web reviewers may read.
 

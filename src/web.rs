@@ -379,7 +379,8 @@ fn render_review(
     has_reviewer: bool,
 ) -> Response {
     let current = version.version == version.current_version;
-    let pending = current && version.decision == Decision::Pending;
+    let approval_required = version.workflow.has(crate::workflow::Stage::ApprovePlan);
+    let pending = current && version.decision == Decision::Pending && approval_required;
     let cancellable = current && !matches!(version.decision, Decision::Cancelled { .. });
     let review = version
         .previous_decision
@@ -387,6 +388,9 @@ fn render_review(
         .unwrap_or(&version.decision);
     let status = match version.decision {
         Decision::Pending if !current => ("superseded", "Superseded", "outline"),
+        Decision::Pending if !approval_required => {
+            ("pending", "Plan approval not required", "outline")
+        }
         Decision::Pending => REVIEW_STATES[0],
         Decision::Approved => REVIEW_STATES[1],
         Decision::ChangesRequested { .. } => REVIEW_STATES[2],

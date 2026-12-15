@@ -208,6 +208,9 @@ impl RunProvenance {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Submission {
+    /// True for a resubmission driven by automated findings.
+    #[serde(default)]
+    pub automatic_rework: bool,
     /// Stable Kaneo ticket ID.
     pub ticket_id: String,
     pub workspace: Workspace,
@@ -247,6 +250,15 @@ pub enum Decision {
 }
 
 impl Decision {
+    pub fn status(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::ChangesRequested { .. } => "changes_requested",
+            Self::Cancelled { .. } => "cancelled",
+        }
+    }
+
     pub fn request_changes(feedback: &str) -> Result<Self> {
         let feedback = feedback.trim();
         if feedback.is_empty() || feedback.len() > 16_384 {
@@ -262,6 +274,10 @@ impl Decision {
 
 #[derive(Debug, JsonSchema, Serialize)]
 pub struct Version {
+    pub workflow: crate::workflow::Policy,
+    pub automatic_revisions_used: u32,
+    #[serde(skip)]
+    pub automatic_rework: bool,
     pub version: i64,
     pub number: i64,
     pub current_version: i64,
@@ -286,6 +302,9 @@ pub struct Version {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ReviewUpdate {
     Pending,
+    WorkflowFinished {
+        stage: &'static str,
+    },
     Decided,
     ChecksChanged {
         check_cursor: String,
@@ -331,6 +350,7 @@ impl Store {
             include_str!("migrations/revision_title.sql"),
             include_str!("migrations/plan_attachments.sql"),
             include_str!("migrations/revision_activity.sql"),
+            include_str!("migrations/workflow.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -422,6 +442,7 @@ pub fn submit(
     input: Submission,
     attribution: Attribution,
     config: Option<&crate::agent_config::Config>,
+    policies: &crate::workflow::Config,
 ) -> Result<Version> {
     for value in [
         &input.ticket_id,
@@ -520,6 +541,7 @@ pub fn submit(
                 && version.workspace == input.workspace
                 && version.kaneo == input.kaneo
                 && version.agent == run.agent
+                && version.automatic_rework == input.automatic_rework
                 && attachments::list(&tx, id)?
                     == match supplied_attachments {
                         Some(attachments) => attachments,
@@ -550,17 +572,49 @@ pub fn submit(
             "Plan version changed. Fetch the latest plan before submitting.",
         ));
     }
-    if current.is_none() {
+    let started = crate::workflow::load(&tx, &input.ticket_id)?;
+    if let Some(run) = &started {
+        let repo: String = tx.query_row(
+            "SELECT repo FROM tickets WHERE id = ?1",
+            [&input.ticket_id],
+            |row| row.get(0),
+        )?;
+        if run.worktree_root != input.workspace.root || repo != input.workspace.repo {
+            return Err(Error::Conflict(
+                "Ticket is bound to another repository or Git worktree.",
+            ));
+        }
+    }
+    let policy = started
+        .as_ref()
+        .map(|run| &run.workflow)
+        .or_else(|| current.as_ref().map(|plan| &plan.workflow))
+        .unwrap_or_else(|| policies.policy(&input.workspace.root));
+    if !policy.has(crate::workflow::Stage::Plan) {
+        return Err(Error::Conflict("This workflow does not include a plan."));
+    }
+    let used = policy.next_count(
+        input.automatic_rework,
+        current.as_ref().map(|plan| {
+            (
+                &plan.decision,
+                plan.automatic_revisions_used,
+                plan.checks.as_slice(),
+            )
+        }),
+    )?;
+    if current.is_none() && started.is_none() {
         tx.execute(
             "INSERT INTO tickets (id, repo, root) VALUES (?1, ?2, ?3)",
             params![input.ticket_id, input.workspace.repo, input.workspace.root],
         )?;
+        crate::workflow::record(&tx, &input.ticket_id, commit, policy)?;
     }
-    let number = current.map_or(1, |plan| plan.number + 1);
+    let number = current.as_ref().map_or(1, |plan| plan.number + 1);
     let id = tx.query_row(
         "INSERT INTO versions (ticket_id, number, plan, idempotency_key, previous_version,
-           ticket_key, ticket_title, ticket_url, board_id, board_name, git_commit, git_branch)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) RETURNING id",
+           ticket_key, ticket_title, ticket_url, board_id, board_name, git_commit, git_branch, automatic_revisions, automatic_rework)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) RETURNING id",
         params![
             input.ticket_id,
             number,
@@ -574,6 +628,8 @@ pub fn submit(
             input.kaneo.board_name,
             commit,
             input.workspace.branch,
+            used,
+            input.automatic_rework,
         ],
         |row| row.get(0),
     )?;
@@ -587,7 +643,7 @@ pub fn submit(
     };
     attachments::save(&tx, id, &attachments)?;
     run.save(&tx, RunOwner::Plan(id))?;
-    if let Some(config) = config {
+    if let Some(config) = config.filter(|_| policy.has(crate::workflow::Stage::ApprovePlan)) {
         crate::check_worker::enqueue(&tx, config, RunOwner::Plan(id), &input.workspace.root)?;
     }
     let version = get(&tx, id)?;
@@ -606,6 +662,11 @@ pub fn decide(conn: &mut Connection, id: i64, decision: Decision, reviewer: &str
     };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version = get(&tx, id)?;
+    if !version.workflow.has(crate::workflow::Stage::ApprovePlan) {
+        return Err(Error::Conflict(
+            "This workflow does not require plan approval.",
+        ));
+    }
     if version.current_version != id || version.decision != Decision::Pending {
         return Err(Error::Conflict(
             "This version is no longer current and pending.",
@@ -745,9 +806,11 @@ const SELECT: &str = "SELECT v.id, v.number,
     v.ticket_key, v.ticket_title, v.ticket_url, v.board_id, v.board_name, v.submitted_by, v.reviewed_by, v.git_branch,
     v.cancelled_at, v.cancelled_by, v.cancellation_reason,
     p.requester_name, p.requester_email, p.agent_name, p.agent_version, p.agent_model,
-    p.agent_session_id, p.agent_reasoning, p.mcp_client_name, p.mcp_client_version
+    p.agent_session_id, p.agent_reasoning, p.mcp_client_name, p.mcp_client_version,
+    w.policy, v.automatic_revisions, v.automatic_rework
     FROM versions v JOIN tickets t ON v.ticket_id = t.id
-    LEFT JOIN run_provenance p ON p.plan_version_id = v.id";
+    LEFT JOIN run_provenance p ON p.plan_version_id = v.id
+    LEFT JOIN workflow_runs w ON w.ticket_id = t.id";
 
 fn version_from_row(conn: &Connection, row: &Row<'_>) -> rusqlite::Result<Version> {
     let state: String = row.get(8)?;
@@ -772,6 +835,13 @@ fn version_from_row(conn: &Connection, row: &Row<'_>) -> rusqlite::Result<Versio
     };
     let provenance = RunProvenance::from_row(row, 23)?;
     Ok(Version {
+        workflow: if matches!(row.get_ref(32)?, rusqlite::types::ValueRef::Null) {
+            Default::default()
+        } else {
+            crate::checks::decode(row, 32)?
+        },
+        automatic_revisions_used: row.get(33)?,
+        automatic_rework: row.get(34)?,
         checks: crate::checks::list(conn, RunOwner::Plan(row.get(0)?))?,
         version: row.get(0)?,
         number: row.get(1)?,
@@ -842,17 +912,22 @@ pub fn directory(conn: &Connection) -> Result<Vec<PlanSummary>> {
         "SELECT v.id, v.number, t.id, v.ticket_key, v.ticket_title, t.repo,
            v.board_id, v.board_name, CASE WHEN v.cancelled_at IS NOT NULL THEN 'cancelled' ELSE v.state END,
            p.requester_name, v.submitted_by, p.agent_name, v.reviewed_by,
-           v.state = 'approved' AND v.cancelled_at IS NULL AND EXISTS (
+           (v.state = 'approved' OR (v.state = 'pending' AND w.policy IS NOT NULL AND NOT EXISTS (
+               SELECT 1 FROM json_each(w.policy, '$.stages') WHERE value = 'approve_plan'
+           ))) AND v.cancelled_at IS NULL AND EXISTS (
                SELECT 1 FROM revisions r WHERE r.id = (
                    SELECT latest.id FROM changes c JOIN revisions latest ON latest.change_id = c.id
                    WHERE c.ticket_id = t.id ORDER BY latest.number DESC LIMIT 1
-               ) AND r.plan_version_id = v.id AND r.state = 'approved'
+               ) AND r.plan_version_id = v.id AND (r.state = 'approved' OR (r.state = 'pending' AND w.policy IS NOT NULL AND NOT EXISTS (
+                   SELECT 1 FROM json_each(w.policy, '$.stages') WHERE value = 'approve_revision'
+               )))
                AND NOT EXISTS (SELECT 1 FROM checks k WHERE (k.plan_version_id = v.id OR k.revision_id = r.id)
                    AND (k.status NOT IN ('passed', 'skipped') OR json_array_length(k.findings_json) > 0))
            )
          FROM tickets t JOIN versions v ON v.id = (
            SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1
-         ) LEFT JOIN run_provenance p ON p.plan_version_id = v.id ORDER BY v.id DESC",
+         ) LEFT JOIN run_provenance p ON p.plan_version_id = v.id
+         LEFT JOIN workflow_runs w ON w.ticket_id = t.id ORDER BY v.id DESC",
     )?;
     let rows = statement.query_map([], |row| {
         Ok(PlanSummary {

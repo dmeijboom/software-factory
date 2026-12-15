@@ -197,3 +197,16 @@ test("an active review watch suppresses implementation continuation", async () =
   assert.equal(await f.beforeSettle(), undefined);
   f.shutdown();
 });
+
+test("finishes a check-only workflow without claiming a browser approval", async () => {
+  const f = fixture();
+  await f.watch({ max_automatic_revisions: 0, revision_limit_reached: true });
+  assert.equal(f.requests[0].wake_on_findings, false);
+  f.settle();
+  f.requests[0].resolve(update("workflow_finished", { stage: "complete" }));
+  await setImmediate();
+  assert.equal(f.status(), undefined);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.messages.length, 0);
+  assert.match(f.notices[0], /Human approval was not required. Nothing was published/);
+});

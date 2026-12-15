@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-type Implementation = { server: string; ticket: string; version: number; paused: boolean };
+type Implementation = { server: string; ticket: string; version: number | null; paused: boolean };
 
 type Review = {
   kind: "plan" | "revision";
@@ -14,12 +14,14 @@ type Review = {
   continue_workflow: boolean;
   wake_on_findings: boolean;
   revision_limit_reached?: boolean;
+  max_automatic_revisions?: number;
 };
 
 type Activity = "fixing" | "revision_limit" | "waiting";
 
 type Update =
   | { status: "pending" | "decided" }
+  | { status: "workflow_finished"; stage: "complete" | "attention" }
   | { status: "checks_changed"; check_cursor: string; checks: { kind: string; status: string }[] };
 
 function factoryUrl(path: string) {
@@ -120,6 +122,7 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ ...subject, check_cursor: cursor,
+              wake_on_findings: review.continue_workflow && review.wake_on_findings && !review.revision_limit_reached,
               activity: activity === "fixing" || activity !== reported ? activity : undefined }),
             signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
             redirect: "error",
@@ -144,6 +147,13 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
         }
         if (signal.aborted) return;
         retryMs = 1000;
+        if (update.status === "workflow_finished") {
+          stop(ctx);
+          ctx.ui.notify(update.stage === "complete"
+            ? `${current.label}: workflow complete. Human approval was not required. Nothing was published.`
+            : `${current.label}: workflow needs attention. Check the review; nothing was published.`);
+          return;
+        }
         if (update.status === "decided") {
           ctx.ui.setStatus(statusKey, undefined);
           current.decided = true;
@@ -193,7 +203,8 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
         check_cursor: { type: "string" },
         continue_workflow: { type: "boolean", description: "True only for a user-authorized full workflow, not a status-only wait." },
         wake_on_findings: { type: "boolean", description: "False when only a human decision can unblock this review." },
-        revision_limit_reached: { type: "boolean", description: "True only when the 10 automatic revision limit was reached. Shows why a manual review is needed and waits for a human decision." },
+        max_automatic_revisions: { type: "integer", minimum: 0, maximum: 10, description: "Saved workflow limit, used in the wait message." },
+        revision_limit_reached: { type: "boolean", description: "True when the configured automatic revision budget was exhausted. Shows why a manual review is needed and waits for a human decision." },
       },
     } as const,
     async execute(_id, args, signal, _onUpdate, ctx) {
@@ -203,7 +214,7 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
       const url = factoryUrl("review-wait");
       stop(ctx);
       const label = `${review.kind === "plan" ? "Plan" : "Revision"} ${review.id}`;
-      const reason = review.revision_limit_reached ? "10-revision limit reached. Please review manually." : undefined;
+      const reason = review.revision_limit_reached ? `${review.max_automatic_revisions ?? 10}-revision limit reached. Please review manually.` : undefined;
       const code = review.kind === "revision";
       const waiting = code ? (reason ? "Review needed" : "Ready for review") : reason ?? "Awaiting your decision";
       const activity = code && review.continue_workflow
@@ -228,14 +239,23 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
   });
 
   pi.on("tool_result", (event) => {
-    const match = /^(mcp__(?:plan_review|software_factory))__get_plan_status$/.exec(event.toolName);
+    const match = /^(mcp__(?:plan_review|software_factory))__(get_plan_status|start_workflow)$/.exec(event.toolName);
     if (!match) return;
-    const [, server] = match;
+    const [, server, tool] = match;
     const output = event.structuredContent;
     if (event.isError || !output || typeof output !== "object" || !("ticket_id" in output)) return;
-    const { ticket_id: ticket, version, current_version: current, decision } = output;
+    const { ticket_id: ticket } = output;
     if (typeof ticket !== "string") return;
-    const approved = decision && typeof decision === "object" && "status" in decision && decision.status === "approved";
+    if (tool === "start_workflow") {
+      const workflow = output.workflow;
+      if (workflow && typeof workflow === "object" && "stages" in workflow
+          && Array.isArray(workflow.stages) && !workflow.stages.includes("plan")) {
+        implementation = { server, ticket, version: null, paused: false };
+      }
+      return;
+    }
+    const { version, current_version: current, decision } = output;
+    const approved = output.implementation_ready === true || (decision && typeof decision === "object" && "status" in decision && decision.status === "approved");
     if (implementation?.server === server && implementation.ticket === ticket
         && (!approved || version !== implementation.version || current !== version)) implementation = undefined;
     if (event.input.resume_implementation === true && typeof version === "number" && version === current && approved) {
@@ -259,7 +279,7 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
       ? `Software Factory paused implementation: ${action.reason}`
       : action.action === "review_revision"
         ? `Factory recorded code revision ${action.revision_id}. Follow the factory-submit skill to resume its code review.`
-        : `Software Factory continuation ${action.attempt}: approved plan ${active.version} has no submitted code revision. Resume the remaining approved work in the same worktree, preserving existing changes. Verify the full scope, commit, and submit for review. Investigate test or build failures rather than stopping at a checkpoint. If a scope or permission decision truly blocks work, call ${active.server}__report_implementation with event blocked and the concrete reason.`;
+        : `Software Factory continuation ${action.attempt}: ${active.version === null ? "the planless workflow" : `plan ${active.version}`} has no submitted code revision. Resume the remaining approved work in the same worktree, preserving existing changes. Verify the full scope, commit, and submit for review. Investigate test or build failures rather than stopping at a checkpoint. If a scope or permission decision truly blocks work, call ${active.server}__report_implementation with event blocked and the concrete reason.`;
     return {
       entries: [...event.entries, { type: "custom_message" as const, customType: "software-factory-implementation", display: action.action === "paused", content }],
       continue: action.action !== "paused",

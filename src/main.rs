@@ -12,6 +12,7 @@ mod mcp;
 mod revisions;
 mod store;
 mod web;
+mod workflow;
 
 use std::{net::Ipv4Addr, path::PathBuf};
 
@@ -95,6 +96,7 @@ async fn main() -> anyhow::Result<()> {
     let agent_config::FactoryConfig {
         agents: config,
         web: web_config,
+        workflow,
     } = agent_config::FactoryConfig::discover(args.config.as_deref(), home.as_deref())?;
     let store = store::Store::open(args.db.clone())
         .with_context(|| format!("opening database {}", args.db.display()))?;
@@ -138,7 +140,7 @@ async fn main() -> anyhow::Result<()> {
                 std::future::pending::<()>().await;
             }
         }
-        Command::Mcp => mcp::serve_stdio(store, base_url, config).await?,
+        Command::Mcp => mcp::serve_stdio(store, base_url, config, workflow).await?,
         Command::McpHttp { mcp_port } => {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, mcp_port))
                 .await
@@ -146,7 +148,7 @@ async fn main() -> anyhow::Result<()> {
             eprintln!("MCP listening at http://127.0.0.1:{mcp_port}/mcp; review URL: {base_url}");
             axum::serve(
                 listener,
-                mcp::http_router_with_config(store, base_url, config),
+                mcp::http_router_with_config(store, base_url, config, workflow),
             )
             .await?;
         }

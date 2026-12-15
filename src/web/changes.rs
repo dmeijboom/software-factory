@@ -156,6 +156,24 @@ fn review_status(
     entry: &revisions::Entry,
 ) -> (&'static str, &'static str, &'static str) {
     if !revision.can_decide(entry.id) {
+        if entry.state == "pending"
+            && !revision
+                .workflow
+                .has(crate::workflow::Stage::ApproveRevision)
+        {
+            let label = if revision.checks.iter().any(|check| check.status.pending()) {
+                "Checking"
+            } else if revision
+                .checks
+                .iter()
+                .any(|check| matches!(check.status, Status::Failed | Status::Errored))
+            {
+                "Findings need attention"
+            } else {
+                return ("complete", "Complete", "outline");
+            };
+            return ("pending", label, "outline");
+        }
         return status(&entry.state, false);
     }
     let label = if revision.checks.iter().any(|check| check.status.pending()) {
@@ -654,6 +672,8 @@ fn render(
                     Some(&format!("This revision is read-only. It was submitted for plan version {}.", plan.number)),
                     Some((&format!("/reviews/{}", plan.current_version), "Open current plan")),
                 ))
+            } @else if latest && !revision.workflow.has(crate::workflow::Stage::ApproveRevision) {
+                (review_notice("Human approval is not required by this workflow", Some("No human approval was recorded."), None))
             } @else if !latest || (entry.state == "pending" && !revision.can_decide(id)) {
                 @let latest_url = revision.history.first().filter(|_| !latest).map(|current| format!("/revisions/{}", current.id));
                 (review_notice("This revision is read-only", None, latest_url.as_deref().map(|url| (url, "Open latest revision"))))
@@ -725,7 +745,7 @@ fn render(
                         }
                     } @else {
                         @let changes = ReviewQuery::link(&path, &Tab::Changes, if previous.is_some() { Comparison::All } else { Comparison::Previous });
-                        (check_results(&revision.checks, &link(&Tab::Overview), patch.as_ref().map(|patch| (changes.as_str(), patch)), revision.fixing && revision.can_decide(id), adoption.map(|_| revision.head_sha.as_str())))
+                        (check_results(&revision.checks, &link(&Tab::Overview), patch.as_ref().map(|patch| (changes.as_str(), patch)), revision.fixing && latest, adoption.map(|_| revision.head_sha.as_str())))
                         (verification(revision))
                         (discussion(revision, comments))
                     }
@@ -751,7 +771,7 @@ fn render(
                                     }
                                     div.review-buttons {
                                         (submit_button("Request changes", ButtonStyle::Primary, None, !has_reviewer))
-                                        (submit_button("Approve revision", ButtonStyle::Outline, Some(&format!("{path}/approve")), !can_approve || !has_reviewer))
+                                        (submit_button("Approve revision", ButtonStyle::Outline, Some(&format!("{path}/approve")), !can_approve || !has_reviewer || crate::workflow::checking(&revision.checks)))
                                     }
                                 }
                             }

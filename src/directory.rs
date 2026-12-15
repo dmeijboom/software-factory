@@ -29,13 +29,21 @@ pub async fn home(
     State(db): State<Store>,
     Query(filters): Query<Filters>,
 ) -> Result<Html<String>, WebError> {
-    let (plans, revisions, adopted) = db
+    let (plans, revisions, adopted, planless) = db
         .run(|conn| {
             let tx = conn.transaction()?;
+            let planless = tx.prepare("SELECT t.id, t.repo, r.id FROM tickets t JOIN changes c ON c.ticket_id = t.id
+                JOIN revisions r ON r.id = (SELECT id FROM revisions WHERE change_id = c.id ORDER BY number DESC LIMIT 1)
+                WHERE r.workflow_ticket_id = t.id ORDER BY c.id DESC")?
+                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter().map(|(ticket, repo, id)| Ok((ticket, repo, crate::revisions::status(&tx, id)?)))
+                .collect::<Result<Vec<_>, crate::store::Error>>()?;
             Ok((
                 store::directory(&tx)?,
                 crate::revisions::histories(&tx, None)?,
                 crate::adoption::directory(&tx)?,
+                planless,
             ))
         })
         .await?;
@@ -65,7 +73,20 @@ pub async fn home(
         }
     }
     let query = filters.q.trim().to_lowercase();
-    let has_reviews = !plans.is_empty() || !adopted.is_empty();
+    let has_reviews = !plans.is_empty() || !adopted.is_empty() || !planless.is_empty();
+    let planless: Vec<_> = planless
+        .into_iter()
+        .filter_map(|(ticket, repo, revision)| {
+            let repo = crate::git::repository(&repo);
+            repos.insert(repo.name.clone());
+            ((filters.repo.is_empty() || filters.repo == repo.name)
+                && filters.board.is_empty()
+                && (filters.state.is_empty() || filters.state == revision.decision.status())
+                && (ticket.to_lowercase().contains(&query)
+                    || repo.name.to_lowercase().contains(&query)))
+            .then_some((ticket, repo, revision))
+        })
+        .collect();
     let adopted: Vec<_> = adopted
         .into_iter()
         .filter_map(|(ticket, repo, source)| {
@@ -108,7 +129,11 @@ pub async fn home(
     });
     let (completed, plans): (Vec<_>, Vec<_>) =
         plans.into_iter().partition(|(plan, _)| plan.completed);
-    let active_count = plans.len() + adopted.len();
+    let (planless_completed, planless): (Vec<_>, Vec<_>) = planless
+        .into_iter()
+        .partition(|(_, _, revision)| matches!(revision.stage, "approved" | "complete"));
+    let completed_count = completed.len() + planless_completed.len();
+    let active_count = plans.len() + adopted.len() + planless.len();
     let filtered = !query.is_empty()
         || !filters.repo.is_empty()
         || !filters.board.is_empty()
@@ -156,14 +181,14 @@ pub async fn home(
                     (submit_button("Filter", ButtonStyle::Primary, None, false))
                 }
             }
-            @if active_count == 0 && completed.is_empty() {
+            @if active_count == 0 && completed_count == 0 {
                 (card(Some("notice"), None, html! {
                     @if has_reviews {
                         h2 { "No reviews match these filters" }
                         p { a href="/" { "Clear filters" } }
                     } @else {
                         h2 { "No reviews yet" }
-                        p { "Submit a plan from Pi or adopt a GitHub PR to start a review." }
+                        p { "Submit a plan or revision from Pi, or adopt a GitHub PR to start a review." }
                     }
                 }, html! {}))
             } @else if active_count > 0 {
@@ -199,19 +224,23 @@ pub async fn home(
                                 }
                             }
                         }
+                        @for (ticket, repo, revision) in planless {
+                            (planless_row(&ticket, &repo, &revision))
+                        }
                         @for (plan, repo) in plans {
                             (plan_row(&plan, &repo, revisions.get(&plan.ticket_id).and_then(|h| h.first())))
                         }
                     }
                 }
             } @else { p.directory-count { "No reviews need attention" } }
-            @if !completed.is_empty() {
+            @if completed_count > 0 {
                 p.directory-count.review-meta.completed-count {
-                    (completed.len()) " completed " @if completed.len() == 1 { "ticket" } @else { "tickets" }
+                    (completed_count) " completed " @if completed_count == 1 { "ticket" } @else { "tickets" }
                 }
                 details.review-details.directory-completed open[filtered] {
                     summary { "Completed" }
                     ul.directory-list aria-label="Completed tickets" {
+                        @for (ticket, repo, revision) in planless_completed { (planless_row(&ticket, &repo, &revision)) }
                         @for (plan, repo) in completed { (plan_row(&plan, &repo, revisions.get(&plan.ticket_id).and_then(|h| h.first()))) }
                     }
                 }
@@ -220,6 +249,34 @@ pub async fn home(
         false,
         "Overview",
     ))
+}
+
+fn planless_row(
+    ticket: &str,
+    repo: &crate::git::Repository,
+    revision: &crate::revisions::Status,
+) -> Markup {
+    let href = format!("/revisions/{}", revision.revision_id);
+    html! {
+        li.directory-ticket {
+            header.directory-ticket-header {
+                h2 { a href=(&href) { (ticket) } }
+                div.review-meta.directory-ticket-context { (repository_link(repo)) }
+            }
+            section.directory-stage aria-label="Plan" {
+                h3 { "Plan" }
+                p.review-meta { "Not required" }
+            }
+            section.directory-stage aria-label="Code review" {
+                h3 { "Code review" }
+                div.directory-stage-line {
+                    a href=(&href) { "Revision " (revision.number) }
+                    @if revision.stage == "complete" { span.directory-status { "Complete" } }
+                    @else { (status_badge(revision.decision.status())) }
+                }
+            }
+        }
+    }
 }
 
 fn plan_row(

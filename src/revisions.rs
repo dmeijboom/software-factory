@@ -61,6 +61,10 @@ pub struct Entry {
 
 pub struct Revision {
     pub plan: Option<Version>,
+    pub workflow: crate::workflow::Policy,
+    pub planless: bool,
+    pub automatic_revisions_used: u32,
+    automatic_rework: bool,
     pub ticket_id: String,
     pub repo: String,
     pub root: String,
@@ -109,6 +113,7 @@ impl Revision {
             .first()
             .is_some_and(|entry| entry.id == id && entry.state == "pending")
             && self.reviewable()
+            && self.workflow.has(crate::workflow::Stage::ApproveRevision)
     }
 
     pub fn previous(&self, id: i64) -> Option<&Entry> {
@@ -191,14 +196,17 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         adoption,
         fixing,
         revision_limit_reached,
+        policy, planless, automatic_revisions_used, automatic_rework,
     ) = conn
         .query_row(
             "SELECT r.change_id, r.plan_version_id, r.target_branch, r.target_sha, r.base_sha,
                 r.head_sha, r.source_branch, r.submitted_at, r.feedback,
                 r.reviewed_by, r.decided_at, r.verification_json, t.id, t.repo, t.root, r.adoption_json,
-                COALESCE(r.fixing_until > unixepoch(), 0), r.revision_limit_reached
+                COALESCE(r.fixing_until > unixepoch(), 0), r.revision_limit_reached,
+                w.policy, r.workflow_ticket_id IS NOT NULL, r.automatic_revisions, r.automatic_rework
          FROM revisions r JOIN changes c ON c.id = r.change_id
          JOIN tickets t ON t.id = c.ticket_id
+         LEFT JOIN workflow_runs w ON w.ticket_id = t.id
          WHERE r.id = ?1",
             [id],
             |r| {
@@ -229,6 +237,8 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                     },
                     r.get(16)?,
                     r.get(17)?,
+                    if matches!(r.get_ref(18)?, rusqlite::types::ValueRef::Null) { crate::workflow::Policy::default() } else { checks::decode(r, 18)? },
+                    r.get(19)?, r.get(20)?, r.get(21)?,
                 ))
             },
         )
@@ -254,6 +264,10 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         .into_iter()
         .partition(|check| check.kind == Kind::Agent);
     Ok(Revision {
+        workflow: policy,
+        planless,
+        automatic_revisions_used,
+        automatic_rework,
         plan: plan_id.map(|id| store::get(conn, id)).transpose()?,
         ticket_id,
         repo,
@@ -297,6 +311,11 @@ pub fn decide(
             "Only the latest pending review can receive a decision, and any linked plan must still be approved.",
         ));
     }
+    if state == "approved" && crate::workflow::checking(&revision.checks) {
+        return Err(Error::Conflict(
+            "Wait for the agent checks to finish before approving this revision.",
+        ));
+    }
     if state == "approved" && !revision.has_changes().map_err(Error::Conflict)? {
         return Err(Error::Conflict(
             "No changes between the recorded base and head.",
@@ -323,12 +342,15 @@ pub struct Verification {
 
 #[derive(schemars::JsonSchema, serde::Deserialize)]
 pub struct Submission {
+    /// True for a resubmission driven by automated findings.
+    #[serde(default)]
+    pub automatic_rework: bool,
     /// Revision history label (1–120 characters, one line). Agents should supply a fresh title based on what changed since the previous revision, or summarize the initial implementation for a first submission. If omitted, history shows the commit subject.
     pub title: Option<String>,
     /// Stable Kaneo ticket ID.
     pub ticket_id: String,
     /// Exact current approved plan version ID, not its display number.
-    pub plan_version_id: i64,
+    pub plan_version_id: Option<i64>,
     /// Canonical Git worktree root from the approved plan.
     pub worktree_root: String,
     /// Full commit SHA of Git HEAD in the clean worktree.
@@ -363,6 +385,11 @@ pub struct Status {
     pub number: i64,
     pub plan_version_id: Option<i64>,
     pub plan_current_and_approved: bool,
+    pub workflow: crate::workflow::Policy,
+    pub review_current: bool,
+    pub stage: &'static str,
+    pub can_auto_revise: bool,
+    pub automatic_revisions_used: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adoption: Option<crate::adoption::Source>,
     pub checks: Vec<Check>,
@@ -388,7 +415,12 @@ impl Revision {
     }
 
     fn reviewable(&self) -> bool {
-        self.adoption.is_some() || self.current_approved_plan()
+        self.adoption.is_some()
+            || self.planless
+            || self
+                .plan
+                .as_ref()
+                .is_some_and(|plan| self.workflow.plan_ready(plan))
     }
 }
 
@@ -416,7 +448,47 @@ fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
         "pending" => Decision::Pending,
         _ => return Err(rusqlite::Error::InvalidQuery.into()),
     };
+    let review_current = id == latest.id && revision.reviewable();
+    let can_auto_revise = review_current
+        && revision.adoption.is_none()
+        && decision == Decision::Pending
+        && revision
+            .workflow
+            .can_auto_revise(revision.automatic_revisions_used, &revision.checks);
+    let stage = if !review_current {
+        "superseded"
+    } else {
+        match &decision {
+            Decision::Approved => "approved",
+            Decision::ChangesRequested { .. } => "implement",
+            Decision::Cancelled { .. } => "cancelled",
+            Decision::Pending if crate::workflow::checking(&revision.checks) => "agent_review",
+            Decision::Pending
+                if revision
+                    .workflow
+                    .has(crate::workflow::Stage::ApproveRevision) =>
+            {
+                "approve_revision"
+            }
+            Decision::Pending
+                if revision.checks.iter().any(|check| {
+                    matches!(
+                        check.status,
+                        checks::Status::Failed | checks::Status::Errored
+                    )
+                }) =>
+            {
+                "attention"
+            }
+            Decision::Pending => "complete",
+        }
+    };
     Ok(Status {
+        workflow: revision.workflow.clone(),
+        review_current,
+        stage,
+        can_auto_revise,
+        automatic_revisions_used: revision.automatic_revisions_used,
         title: entry.title.clone(),
         revision_id: id,
         current_revision_id: latest.id,
@@ -500,19 +572,38 @@ pub fn submit(
         }
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let plan = store::latest(&tx, &input.ticket_id)?;
-    if input.plan_version_id != plan.version || plan.decision != Decision::Approved {
-        return Err(Error::Conflict(
-            "Only the current approved plan can receive a revision.",
-        ));
-    }
-    let plan_base = plan
-        .workspace
-        .commit
-        .as_deref()
-        .filter(|sha| git::full_sha(sha))
-        .ok_or(Error::Conflict("The approved plan has no Git base."))?;
-    let root = &plan.workspace.root;
+    let plan;
+    let started;
+    let (root, plan_base, policy, workflow_ticket) = if let Some(id) = input.plan_version_id {
+        plan = store::latest(&tx, &input.ticket_id)?;
+        if id != plan.version || !plan.workflow.plan_ready(&plan) {
+            return Err(Error::Conflict(
+                "Only the current plan cleared for implementation can receive a revision.",
+            ));
+        }
+        (
+            &plan.workspace.root,
+            plan.workspace
+                .commit
+                .as_deref()
+                .ok_or(Error::Conflict("The plan has no Git base."))?,
+            &plan.workflow,
+            None,
+        )
+    } else {
+        started = crate::workflow::load(&tx, &input.ticket_id)?.ok_or(Error::Conflict(
+            "Start a workflow before submitting a revision without a plan.",
+        ))?;
+        if started.workflow.has(crate::workflow::Stage::Plan) {
+            return Err(Error::Conflict("This workflow requires a plan."));
+        }
+        (
+            &started.worktree_root,
+            started.base_sha.as_str(),
+            &started.workflow,
+            Some(input.ticket_id.as_str()),
+        )
+    };
     if root != &input.worktree_root {
         return Err(Error::Conflict(
             "Submit from the approved plan’s Git worktree.",
@@ -528,7 +619,7 @@ pub fn submit(
     )?;
     let retry = tx
         .query_row(
-            "SELECT r.id, (r.plan_version_id = ?3 AND r.head_sha = ?4 AND r.target_branch = ?5
+            "SELECT r.id, (r.plan_version_id IS ?3 AND r.workflow_ticket_id IS ?8 AND r.head_sha = ?4 AND r.target_branch = ?5
                 AND r.title IS ?7 AND r.number = COALESCE((SELECT prior.number + 1
                     FROM revisions prior WHERE prior.id = ?6 AND prior.change_id = r.change_id),
                     CASE WHEN ?6 IS NULL THEN 1 ELSE 0 END))
@@ -541,7 +632,7 @@ pub fn submit(
                 input.head_sha,
                 input.target_ref,
                 input.expected_revision,
-                title
+                title, workflow_ticket
             ],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
         )
@@ -552,6 +643,7 @@ pub fn submit(
             || saved.legacy_checks != input.checks
             || saved.verification != input.verification
             || saved.run.agent != run.agent
+            || saved.automatic_rework != input.automatic_rework
         {
             return Err(Error::Conflict(
                 "This revision idempotency key was already used with a different payload.",
@@ -564,6 +656,25 @@ pub fn submit(
             "Revision changed; fetch its status before submitting.",
         ));
     }
+    let prior = input
+        .expected_revision
+        .map(|id| status(&tx, id))
+        .transpose()?;
+    let used = policy.next_count(
+        input.automatic_rework,
+        prior
+            .as_ref()
+            .filter(|prior| {
+                prior.plan_version_id == input.plan_version_id && prior.adoption.is_none()
+            })
+            .map(|prior| {
+                (
+                    &prior.decision,
+                    prior.automatic_revisions_used,
+                    prior.checks.as_slice(),
+                )
+            }),
+    )?;
     if let Some(verification) = &input.verification {
         for id in &verification.earlier_revisions {
             if !tx.query_row(
@@ -595,9 +706,9 @@ pub fn submit(
     )?;
     let id = tx.query_row(
         "INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch,
-          target_sha, base_sha, head_sha, source_branch, verification_json, title)
+          target_sha, base_sha, head_sha, source_branch, verification_json, title, workflow_ticket_id, automatic_revisions, automatic_rework)
          SELECT c.id, COALESCE((SELECT MAX(number) FROM revisions WHERE change_id = c.id), 0) + 1,
-                ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
+                ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
         params![
             input.ticket_id,
             input.plan_version_id,
@@ -607,14 +718,14 @@ pub fn submit(
             snapshot.base,
             input.head_sha,
             snapshot.source,
-            verification_json, title,
+            verification_json, title, workflow_ticket, used, input.automatic_rework,
         ],
         |row| row.get(0),
     )?;
     run.save(&tx, RunOwner::Revision(id))?;
     checks::save_submitted(&tx, RunOwner::Revision(id), &input.checks)?;
     git::retain_snapshot(root, &[&snapshot.target, &snapshot.base, &input.head_sha])?;
-    if let Some(config) = config {
+    if let Some(config) = config.filter(|_| policy.has(crate::workflow::Stage::AgentReview)) {
         crate::check_worker::enqueue(&tx, config, RunOwner::Revision(id), root)?;
     }
     let submitted = status(&tx, id)?;
@@ -638,7 +749,13 @@ pub fn record_activity(
 ) -> Result<(), Error> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let revision = get(&tx, id)?;
-    if revision.ticket_id != ticket || !revision.can_decide(id) {
+    if revision.ticket_id != ticket
+        || !revision.reviewable()
+        || !revision
+            .history
+            .first()
+            .is_some_and(|entry| entry.id == id && entry.state == "pending")
+    {
         return Ok(());
     }
     // Pi renews this lease with each long poll (20 seconds plus reconnect time).
@@ -668,14 +785,13 @@ pub async fn wait(
         let ticket = ticket.clone();
         let current = store.run(move |conn| latest_status(conn, &ticket)).await?;
         let current = current
-            .filter(|status| {
-                status.revision_id == id
-                    && (status.adoption.is_some() || status.plan_current_and_approved)
-            })
+            .filter(|status| status.revision_id == id && status.review_current)
             .ok_or(Error::Conflict(
-                "The revision or its plan is no longer current and approved for review.",
+                "The revision or its workflow is no longer current for review.",
             ))?;
         if current.decision != Decision::Pending
+            || current.stage == "complete"
+            || (current.stage == "attention" && !current.can_auto_revise)
             || check_cursor
                 .as_deref()
                 .is_some_and(|cursor| cursor != checks::cursor(&current.checks))

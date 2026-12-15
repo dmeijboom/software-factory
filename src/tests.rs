@@ -15,6 +15,7 @@ use crate::{
 
 fn submission(key: &str, previous: Option<i64>, plan: &str) -> Submission {
     Submission {
+        automatic_rework: false,
         ticket_id: "ticket-1".into(),
         workspace: Workspace {
             repo: "git@github.com:example/agents.git".into(),
@@ -65,6 +66,7 @@ fn submit_plan(
             },
         },
         config,
+        &Default::default(),
     )
 }
 
@@ -1576,9 +1578,10 @@ repositories = ["github:example/review-repo"]
                         expected_revision: Option<i64>,
                         idempotency_key: &str,
                         head_sha: &str| revisions::Submission {
+        automatic_rework: false,
         title: expected_revision.map(|_| "Fix the forwarding regression".to_owned()),
         ticket_id: "ticket-1".into(),
-        plan_version_id,
+        plan_version_id: Some(plan_version_id),
         worktree_root: root_string.clone(),
         head_sha: head_sha.into(),
         target_ref: "refs/heads/main".into(),
@@ -2250,7 +2253,7 @@ async fn factory_persists_implementation_continuations_and_yields_to_code_review
             let plan = submit(conn, submission("first", None, "Finish implementation"))?;
             let input = |event| Report {
                 ticket_id: plan.ticket_id.clone(),
-                plan_version_id: plan.version,
+                plan_version_id: Some(plan.version),
                 worktree_root: plan.workspace.root.clone(),
                 event,
             };
@@ -2272,7 +2275,7 @@ async fn factory_persists_implementation_continuations_and_yields_to_code_review
     let db = Store::open(path)?;
     db.run(move |conn| {
         let input = |event| Report {
-            ticket_id: "ticket-1".into(), plan_version_id: version,
+            ticket_id: "ticket-1".into(), plan_version_id: Some(version),
             worktree_root: "/work/agents".into(), event,
         };
         let changed = || input(Event::TurnEnded { progress: "b".repeat(64) });
@@ -2903,5 +2906,194 @@ async fn traceability_png_requires_current_approval_for_publication() -> anyhow:
     })
     .await?;
     assert_eq!(request(revision).await?.status(), StatusCode::CONFLICT);
+    Ok(())
+}
+
+#[tokio::test]
+async fn configurable_workflows_record_only_the_selected_human_gates() -> anyhow::Result<()> {
+    use crate::{
+        git::RequesterWorktree::SubmittedRoot,
+        workflow::{self, Config, Stage},
+    };
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("checkout");
+    std::fs::create_dir(&root)?;
+    let root = root.canonicalize()?;
+    git(&root, &["init", "-b", "main"])?;
+    git(&root, &["config", "user.name", "Tester"])?;
+    git(&root, &["config", "user.email", "tester@example.test"])?;
+    git(
+        &root,
+        &["remote", "add", "origin", "https://github.com/Example/Repo"],
+    )?;
+    git(&root, &["commit", "--allow-empty", "-m", "Base"])?;
+    let base = git(&root, &["rev-parse", "HEAD"])?;
+    git(&root, &["switch", "-c", "change"])?;
+    let db = Store::open(dir.path().join("workflow.db"))?;
+    let config = |stages: &str| {
+        Config::load(toml::from_str(&format!(
+            r#"
+        max_automatic_revisions = 3
+        [repositories."github:example/repo"]
+        stages = [{stages}]
+        max_automatic_revisions = 0
+    "#
+        ))?)
+    };
+    assert!(config(r#""approve_plan", "implement""#).is_err());
+    assert!(config(r#""agent_review", "implement""#).is_err());
+    let root_string = root.to_string_lossy().to_string();
+    let saved_root = root_string.clone();
+    let saved_base = base.clone();
+    db.run(move |conn| {
+        let start = |ticket: &str| workflow::Start {
+            ticket_id: ticket.into(),
+            workspace: store::Workspace {
+                root: saved_root.clone(),
+                repo: "https://github.com/Example/Repo".into(),
+                branch: Some("change".into()),
+                commit: Some(saved_base.clone()),
+            },
+        };
+        let no_final =
+            config(r#""implement", "agent_review""#).map_err(|_| Error::Invalid("config"))?;
+        let with_final =
+            config(r#""implement", "approve_revision""#).map_err(|_| Error::Invalid("config"))?;
+        let planned = config(r#""plan", "implement", "approve_revision""#)
+            .map_err(|_| Error::Invalid("config"))?;
+        let planned_run = workflow::start(conn, start("planned"), SubmittedRoot, &planned)?;
+        let mut plan = submission("planned", None, "Draft a change");
+        plan.ticket_id = "planned".into();
+        plan.workspace = start("planned").workspace;
+        let plan = submit(conn, plan)?;
+        assert_eq!(plan.decision, Decision::Pending);
+        assert!(planned_run.workflow.plan_ready(&plan));
+        assert!(store::decide(conn, plan.version, Decision::Approved, "Reviewer").is_err());
+        let run = workflow::start(conn, start("no-gates"), SubmittedRoot, &no_final)?;
+        assert!(!run.workflow.has(Stage::Plan));
+        assert_eq!(run.workflow.max_automatic_revisions, 0);
+        assert_eq!(
+            workflow::start(conn, start("no-gates"), SubmittedRoot, &with_final)?.workflow,
+            run.workflow
+        );
+        assert!(matches!(
+            store::latest(conn, "no-gates"),
+            Err(Error::NotFound)
+        ));
+        let action = crate::implementation::report(
+            conn,
+            crate::implementation::Report {
+                ticket_id: "no-gates".into(),
+                plan_version_id: None,
+                worktree_root: saved_root.clone(),
+                event: crate::implementation::Event::TurnEnded {
+                    progress: "a".repeat(64),
+                },
+            },
+        )?;
+        assert_eq!(
+            action,
+            crate::implementation::Action::Continue { attempt: 1 }
+        );
+        workflow::start(conn, start("final-gate"), SubmittedRoot, &with_final)?;
+        Ok(plan.version)
+    })
+    .await?;
+    std::fs::write(root.join("feature.txt"), "done")?;
+    git(&root, &["add", "feature.txt"])?;
+    git(&root, &["commit", "-m", "Implement"])?;
+    let head = git(&root, &["rev-parse", "HEAD"])?;
+    let (no_gates, with_gate) = db
+        .run(move |conn| {
+            let send = |conn: &mut rusqlite::Connection, ticket: &str| {
+                crate::revisions::submit(
+                    conn,
+                    crate::revisions::Submission {
+                        ticket_id: ticket.into(),
+                        plan_version_id: None,
+                        title: None,
+                        worktree_root: root_string.clone(),
+                        head_sha: head.clone(),
+                        target_ref: "refs/heads/main".into(),
+                        expected_revision: None,
+                        idempotency_key: "first".into(),
+                        harness: None,
+                        agent_model: "test/model".into(),
+                        agent_session_id: None,
+                        agent_reasoning: None,
+                        verification: None,
+                        checks: vec![],
+                        automatic_rework: false,
+                    },
+                    SubmittedRoot,
+                    ClientIdentity {
+                        name: "pi.dev".into(),
+                        version: "1".into(),
+                    },
+                    ClientIdentity {
+                        name: "test".into(),
+                        version: "1".into(),
+                    },
+                    None,
+                )
+            };
+            let no_gates = send(conn, "no-gates")?;
+            assert_eq!(no_gates.stage, "complete");
+            assert_eq!(no_gates.decision, Decision::Pending);
+            assert!(no_gates.reviewed_by.is_none());
+            assert!(
+                crate::revisions::decide(
+                    conn,
+                    no_gates.revision_id,
+                    Decision::Approved,
+                    "Reviewer"
+                )
+                .is_err()
+            );
+            let with_gate = send(conn, "final-gate")?;
+            assert_eq!(with_gate.stage, "approve_revision");
+            assert!(with_gate.review_current && !with_gate.plan_current_and_approved);
+            crate::revisions::decide(conn, with_gate.revision_id, Decision::Approved, "Reviewer")?;
+            assert_eq!(
+                crate::revisions::status(conn, with_gate.revision_id)?.stage,
+                "approved"
+            );
+            Ok((no_gates.revision_id, with_gate.revision_id))
+        })
+        .await?;
+    let app = web::router(db, vec!["localhost".into()], Some("Reviewer".into()));
+    for (id, status) in [
+        (no_gates, StatusCode::CONFLICT),
+        (with_gate, StatusCode::OK),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/revisions/{id}/traceability.png"))
+                    .header("host", "localhost")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), status);
+    }
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/revisions/{no_gates}"))
+                .header("host", "localhost")
+                .body(Body::empty())?,
+        )
+        .await?;
+    let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+    assert!(body.contains("No human approval was recorded.") && !body.contains("Approve revision"));
+    let response = app
+        .oneshot(
+            Request::get("/")
+                .header("host", "localhost")
+                .body(Body::empty())?,
+        )
+        .await?;
+    let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+    assert!(body.contains("no-gates") && body.contains("final-gate"));
     Ok(())
 }

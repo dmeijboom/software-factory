@@ -288,6 +288,8 @@ struct Rule {
 #[serde(deny_unknown_fields)]
 struct File {
     #[serde(default)]
+    workflow: crate::workflow::Settings,
+    #[serde(default)]
     web: WebConfig,
     pi: Option<PathBuf>,
     pi_agent_dir: Option<PathBuf>,
@@ -325,6 +327,7 @@ fn validate_settings(name: &str, model: &str, timeout: u32) -> anyhow::Result<()
 pub struct FactoryConfig {
     pub agents: Option<Config>,
     pub web: WebConfig,
+    pub workflow: crate::workflow::Config,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -378,7 +381,9 @@ impl FactoryConfig {
                 .all(|repo| crate::git::github_slug(repo).is_some()),
             "web.private_repos must contain GitHub owner/repo names"
         );
+        let workflow = crate::workflow::Config::load(std::mem::take(&mut file.workflow))?;
         Ok(Self {
+            workflow,
             agents: Config::load(file, dir)?,
             web,
         })
@@ -547,20 +552,7 @@ impl Config {
                 .repositories
                 .into_iter()
                 .map(|value| {
-                    let selector = if let Some(slug) = value.strip_prefix("github:") {
-                        Repository::Github(crate::git::github_slug(slug).with_context(|| {
-                            format!("invalid GitHub repository selector: {value}")
-                        })?)
-                    } else {
-                        let root = Path::new(&value);
-                        ensure!(
-                            root.is_absolute(),
-                            "expected an absolute checkout path or github:owner/repo: {value}"
-                        );
-                        Repository::Local(crate::git::common_dir(root).with_context(|| {
-                            format!("resolving Git directory for {}", root.display())
-                        })?)
-                    };
+                    let selector = repository_selector(&value)?;
                     ensure!(
                         matches.insert((rule.on, rule.agent.clone(), selector.clone())),
                         "duplicate workflow for {} and {value}",
@@ -596,6 +588,25 @@ impl Config {
             workflows,
         }))
     }
+}
+
+pub fn repository_selector(value: &str) -> anyhow::Result<Repository> {
+    Ok(if let Some(slug) = value.strip_prefix("github:") {
+        Repository::Github(
+            crate::git::github_slug(slug)
+                .with_context(|| format!("invalid GitHub repository selector: {value}"))?,
+        )
+    } else {
+        let root = Path::new(&value);
+        ensure!(
+            root.is_absolute(),
+            "expected an absolute checkout path or github:owner/repo: {value}"
+        );
+        Repository::Local(
+            crate::git::common_dir(root)
+                .with_context(|| format!("resolving Git directory for {}", root.display()))?,
+        )
+    })
 }
 
 #[cfg(test)]

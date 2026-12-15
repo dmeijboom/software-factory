@@ -119,22 +119,14 @@ struct CheckResult {
 
 fn load(conn: &Connection, ticket: Option<&str>, revision: Option<i64>) -> Result<Trace, Error> {
     let ticket = if let Some(revision) = revision {
-        let (ticket, publishable): (String, bool) = conn
-            .query_row(
-                "SELECT c.ticket_id, r.state = 'approved' AND ((r.plan_version_id IS NULL AND r.adoption_json IS NOT NULL AND c.pr_url IS NOT NULL) OR EXISTS (
-                SELECT 1 FROM versions v WHERE v.id = r.plan_version_id
-                AND v.state = 'approved' AND v.cancelled_at IS NULL AND v.git_commit IS NOT NULL
-                AND v.number = (SELECT MAX(number) FROM versions WHERE ticket_id = c.ticket_id)
-             )) AND r.number = (SELECT MAX(number) FROM revisions WHERE change_id = c.id)
-             FROM revisions r JOIN changes c ON c.id = r.change_id WHERE r.id = ?1",
-                [revision],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?
-            .ok_or(Error::NotFound)?;
-        if !publishable {
+        let ticket: String = conn.query_row(
+            "SELECT c.ticket_id FROM revisions r JOIN changes c ON c.id = r.change_id WHERE r.id = ?1",
+            [revision], |row| row.get(0),
+        ).optional()?.ok_or(Error::NotFound)?;
+        let status = crate::revisions::status(conn, revision)?;
+        if !status.review_current || status.decision != crate::store::Decision::Approved {
             return Err(Error::Conflict(
-                "A PR image requires the latest approved adopted revision or the latest approved code revision under the current approved plan.",
+                "A PR image requires the latest current revision with human approval.",
             ));
         }
         ticket
@@ -155,7 +147,10 @@ fn load(conn: &Connection, ticket: Option<&str>, revision: Option<i64>) -> Resul
         .ok_or(Error::NotFound)?;
     let plan = conn
         .query_row(
-            "SELECT number, CASE WHEN cancelled_at IS NOT NULL THEN 'cancelled' ELSE state END,
+            "SELECT number, CASE WHEN cancelled_at IS NOT NULL THEN 'cancelled'
+                WHEN state = 'pending' AND EXISTS (SELECT 1 FROM workflow_runs w WHERE w.ticket_id = versions.ticket_id
+                    AND NOT EXISTS (SELECT 1 FROM json_each(w.policy, '$.stages') WHERE value = 'approve_plan'))
+                THEN 'skipped' ELSE state END,
                 CASE WHEN cancelled_at IS NOT NULL THEN cancelled_by ELSE reviewed_by END,
                 COALESCE(cancelled_at, decided_at, submitted_at)
          FROM versions WHERE ticket_id = ?1 ORDER BY number DESC LIMIT 1",
@@ -172,16 +167,16 @@ fn load(conn: &Connection, ticket: Option<&str>, revision: Option<i64>) -> Resul
         .optional()?;
     let implementation = conn.query_row(
         "SELECT r.id, r.number, substr(r.head_sha, 1, 8), r.state, r.reviewed_by,
-                COALESCE(r.decided_at, r.submitted_at), p.agent_model, r.plan_version_id
+                COALESCE(r.decided_at, r.submitted_at), p.agent_model, r.adoption_json IS NOT NULL
          FROM changes c JOIN revisions r ON r.change_id = c.id
-             LEFT JOIN run_provenance p ON p.revision_id = r.id AND r.plan_version_id IS NOT NULL
+             LEFT JOIN run_provenance p ON p.revision_id = r.id
          WHERE c.ticket_id = ?1 AND r.number = (SELECT MAX(number) FROM revisions WHERE change_id = c.id)
              AND r.plan_version_id IS (SELECT id FROM versions WHERE ticket_id = ?1 ORDER BY number DESC LIMIT 1)
              AND NOT EXISTS (SELECT 1 FROM versions WHERE id = r.plan_version_id AND cancelled_at IS NOT NULL)
          LIMIT 1",
         [&ticket], |row| {
             let head: String = row.get(2)?;
-            let suffix = if row.get::<_, Option<i64>>(7)?.is_none() { " · adopted PR" } else { "" };
+            let suffix = if row.get::<_, bool>(7)? { " · adopted PR" } else { "" };
             Ok((row.get::<_, i64>(0)?, Entry {
                 label: format!("Revision {} · {head}{suffix}", row.get::<_, i64>(1)?),
                 state: row.get(3)?, reviewer: row.get(4)?, at: row.get(5)?,

@@ -60,6 +60,29 @@ For plan review, the MCP server exposes `submit_plan`, `get_plan_status`, and `w
 
 Plans are bound to a Git worktree, branch (or detached HEAD), and exact base commit. Existing plans created before Git tracking stay readable, but the skill must submit a Git-based revision before implementation. The review UI displays short repository names and links GitHub remotes as `org/repo`. Checkouts under `github.com/org/repo` also show the GitHub icon, but aren’t linked if no remote is configured.
 
+## Configure the workflow
+
+Factory keeps the familiar **plan → approve plan → implement → agent review → approve revision** sequence unless configured otherwise. Put `[workflow]` in the same trusted `factory.toml` as the reviewer settings:
+
+```toml
+[workflow]
+stages = ["plan", "approve_plan", "implement", "agent_review", "approve_revision"]
+max_automatic_revisions = 3 # 0–10; default 10
+
+[workflow.repositories."github:example/service"]
+stages = ["implement", "agent_review", "approve_revision"]
+
+[workflow.repositories."github:example/sandbox"]
+stages = ["implement", "agent_review"]
+max_automatic_revisions = 1
+```
+
+Stages may be omitted, but cannot be reordered or repeated. `implement` is required and `approve_plan` requires `plan`. A plan without a browser gate is a draft used for implementation, not a human-approved plan. Plan checks run only for workflows with plan review; `agent_review` controls checks on code revisions. The existing `[builtin_agents]` and `[[workflows]]` options still select and configure reviewers. Absolute checkout selectors take precedence over GitHub selectors, which are matched against the actual local origin.
+
+Restart Factory after changing the TOML. New runs freeze their stage list and budget; existing runs keep theirs. Previously saved plans without a workflow record retain the default. Set the budget to zero to run checks without automatic fixes. Check-driven submissions count against the current review round; human feedback and the handoff from plan to code start fresh rounds. A selected final approval waits until scheduled agent checks finish, but findings are advisory to the human reviewer.
+
+Pi uses `start_workflow` for authorized new work. A planless workflow records the Git base and worktree without writing a plan; submit its exact committed revision without a `plan_version_id`. A workflow without `approve_revision` can complete at its committed snapshot **without human approval**. This does not authorize pushing or opening a PR, and no approval image can be published for it. If checks need attention and no automatic rework applies, Factory reports that instead of marking the workflow complete.
+
 ## Browse plans
 
 The home page lists the latest version per ticket. Search by ticket, repository, board, or contributor, and filter by repository, Kaneo board, and decision. Pi snapshots ticket and board metadata when it submits; existing plans without metadata remain readable. Each new version requires the model ID used for the plan. The run summary shows the actual harness and release version (with icons for pi.dev, Claude Code, and Codex CLI), the model, and the requester. The Pi skill passes the version from `pi --version`. Other clients can pass `harness: {name, version}`; when omitted, only recognized native clients may supply the fallback identity. MCP bridge names and versions are stored separately and shown as **MCP client**, not as the harness. Pi also submits its session ID and reasoning level when available. The model comes from the client’s selected model, not from inference about an upstream router. The requester’s `user.name` and `user.email` come from Git config in the submitted worktree. HTTP resolves it on the server host; stdio also requires the MCP process to have been launched in that worktree. The run summary is read-only. Older plans show only what was recorded. Reviews and cancellations are attributed to the web server’s Git `user.name`, read at startup. Without a valid name, the server remains browseable but cannot record decisions. This is not authentication: anyone with access can act under that configured name.
@@ -96,7 +119,7 @@ The Pi skill checks approval and the published head and target before letting th
 
 `GET /tickets/{ticket_id}/traceability.png` generates a compact, live PNG using the stable ticket ID (not the display key). It shows only the current plan and its latest code revision, with reviewer names, Europe/Amsterdam decision timestamps, the implementation model, and up to eight named code check results for that exact commit. Self-reported checks are labeled separately from Factory agent checks. No feedback text, source, paths, or email addresses are included.
 
-Revision status also returns `traceability_image_url` (`/revisions/{revision_id}/traceability.png`). This endpoint returns `409` unless the exact revision is either the latest approved adopted PR revision or the latest approved code revision under the current approved plan. The Pi skill requires a native GitHub attachment of that PNG when creating a PR; do not expose the private Factory service to GitHub. Reviewer names are configured Git attribution, not authenticated identities. Non-Nix installations need `rsvg-convert` on `PATH` and a fontconfig setup with DejaVu Sans.
+Revision status also returns `traceability_image_url` (`/revisions/{revision_id}/traceability.png`). This endpoint returns `409` unless the exact revision is the latest current human-approved revision. This includes planless revisions when their workflow requires human approval. The Pi skill requires a native GitHub attachment of that PNG when creating a PR; do not expose the private Factory service to GitHub. Reviewer names are configured Git attribution, not authenticated identities. Non-Nix installations need `rsvg-convert` on `PATH` and a fontconfig setup with DejaVu Sans.
 
 ## Adopt an existing GitHub PR
 
@@ -162,7 +185,7 @@ Omit `adr_paths` if none are needed. A configured ADR that cannot be read is a r
 
 The JavaScript and React checks also enable `read_docs` by default. It fetches fixed public documentation pages by topic, without sending repository contents or following redirects. If documentation is unreachable, the reviewers can continue from the checkout. To disable network lookups for either agent, override its `tools` with just the source tools.
 
-The event selects the input automatically; remove the old `input` field when upgrading. Use `tools = []` for plan reviews. For code reviews, enable only the Pi tools you want from `tools = ["read", "grep", "find", "ls"]` or use `tools = []` to disable them all. A Factory extension confines those tools to the temporary checkout; no shell, write tools, or Git metadata are exposed. Tracked symlinks are checked out as link text, and submodules are not fetched. This is a tool-level restriction, not an OS sandbox. Discovered extensions, MCP, and project context are disabled. The model receives the review inputs and any files it reads, so enable only repositories whose contents may be sent to that provider. Run the server with a suitably restricted account. Checks use a shared status: queued, running, passed, failed, skipped, or errored. Refresh the page to see updates. Code reviewers report material, evidence-backed findings only; low-severity and informational notes cannot fail code checks. A completed check passes with no findings and fails with findings; errors are shown separately. Review summaries and findings are advisory and do not gate human approval. Findings support short Markdown paragraphs, lists, and inline code; raw HTML is escaped and links and images are rendered as text. Runs lost to a worker crash are marked errored once their lease expires—not retried silently. There is no arbitrary prompt or manual launch endpoint.
+The event selects the input automatically; remove the old `input` field when upgrading. Use `tools = []` for plan reviews. For code reviews, enable only the Pi tools you want from `tools = ["read", "grep", "find", "ls"]` or use `tools = []` to disable them all. A Factory extension confines those tools to the temporary checkout; no shell, write tools, or Git metadata are exposed. Tracked symlinks are checked out as link text, and submodules are not fetched. This is a tool-level restriction, not an OS sandbox. Discovered extensions, MCP, and project context are disabled. The model receives the review inputs and any files it reads, so enable only repositories whose contents may be sent to that provider. Run the server with a suitably restricted account. Checks use a shared status: queued, running, passed, failed, skipped, or errored. Refresh the page to see updates. Code reviewers report material, evidence-backed findings only; low-severity and informational notes cannot fail code checks. A completed check passes with no findings and fails with findings; errors are shown separately. Review summaries and findings are advisory and do not block human approval after checks finish. Findings support short Markdown paragraphs, lists, and inline code; raw HTML is escaped and links and images are rendered as text. Runs lost to a worker crash are marked errored once their lease expires—not retried silently. There is no arbitrary prompt or manual launch endpoint.
 
 ## Checks
 

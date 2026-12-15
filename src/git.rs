@@ -528,6 +528,20 @@ fn snapshot_git(root: &str) -> Command {
     command
 }
 
+pub fn worktree_head(root: &str) -> Result<String, crate::store::Error> {
+    snapshot_git(root)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .ok()
+        .filter(|result| result.status.success())
+        .and_then(|result| String::from_utf8(result.stdout).ok())
+        .map(|head| head.trim_end().to_owned())
+        .filter(|head| full_sha(head))
+        .ok_or(crate::store::Error::Invalid(
+            "Could not resolve worktree HEAD.",
+        ))
+}
+
 pub fn commit_subjects<'a>(
     root: &str,
     heads: impl Iterator<Item = &'a str>,

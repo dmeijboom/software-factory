@@ -33,9 +33,9 @@ pub fn enqueue(
         RunOwner::Revision(_) => Event::RevisionSubmitted,
     };
     let (plan, revision) = owner.ids();
-    let adopted = if let Some(id) = revision {
+    let without_plan = if let Some(id) = revision {
         conn.query_row(
-            "SELECT adoption_json IS NOT NULL FROM revisions WHERE id = ?1",
+            "SELECT plan_version_id IS NULL FROM revisions WHERE id = ?1",
             [id],
             |row| row.get::<_, bool>(0),
         )?
@@ -43,7 +43,7 @@ pub fn enqueue(
         false
     };
     let workflows = config.workflows.iter().filter(|workflow| {
-        workflow.event == event && !(adopted && workflow.agent == "builtin:plan-alignment")
+        workflow.event == event && !(without_plan && workflow.agent == "builtin:plan-alignment")
     });
     if workflows.clone().next().is_none() {
         return Ok(());
@@ -276,9 +276,6 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                 RunOwner::Revision(id) => {
                     let revision = revisions::get(conn, id)?;
                     let verification = revision.verification();
-                    if revision.plan.is_none() && revision.adoption.is_none() {
-                        return Err(Error::Conflict("This review has no plan or adopted pull request."));
-                    }
                     let previous = previous_revision_review(conn, job.id)?;
                     (|| {
                         let adrs = snapshot_adrs(&job, &revision.root, Some(&revision.target_sha))?;
@@ -299,8 +296,11 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                         if let Some(plan) = &revision.plan {
                             input["plan_version"] = json!(plan.version);
                             input["plan"] = json!(plan.plan);
+                            if !plan.workflow.has(crate::workflow::Stage::ApprovePlan) {
+                                input["plan_approval_required"] = json!(false);
+                            }
                         } else {
-                            input["review_kind"] = json!("adopted_pr");
+                            input["review_kind"] = json!(if revision.planless { "planless" } else { "adopted_pr" });
                         }
                         if let Some((id, head, mut findings)) = previous {
                             findings.retain(|finding| finding.disposition.needs_action());
