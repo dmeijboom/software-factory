@@ -250,15 +250,6 @@ pub enum Decision {
 }
 
 impl Decision {
-    pub fn status(&self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Approved => "approved",
-            Self::ChangesRequested { .. } => "changes_requested",
-            Self::Cancelled { .. } => "cancelled",
-        }
-    }
-
     pub fn request_changes(feedback: &str) -> Result<Self> {
         let feedback = feedback.trim();
         if feedback.is_empty() || feedback.len() > 16_384 {

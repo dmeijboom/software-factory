@@ -151,7 +151,7 @@ fn status(state: &str, latest: bool) -> (&'static str, &'static str, &'static st
         .unwrap_or(("unknown", "Unknown", "outline"))
 }
 
-fn review_status(
+pub(crate) fn review_status(
     revision: &Revision,
     entry: &revisions::Entry,
 ) -> (&'static str, &'static str, &'static str) {

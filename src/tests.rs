@@ -1782,6 +1782,15 @@ repositories = ["github:example/review-repo"]
         }
     };
     let revision_page = || review_page(format!("/revisions/{first}"));
+    let overview_has = |label| {
+        let page = review_page("/".into());
+        async move {
+            Ok::<_, anyhow::Error>(page.await?.contains(&format!(
+                "class=\"directory-status\" data-state=\"pending\">{label}</span>"
+            )))
+        }
+    };
+    assert!(overview_has("Checking").await?);
     assert!(
         revision_page()
             .await?
@@ -1852,6 +1861,7 @@ repositories = ["github:example/review-repo"]
     assert_eq!(update["status"], "checks_changed");
     assert_eq!(update["check_cursor"], checks::cursor(&runs));
     assert!(revision_page().await?.contains(">Review needed</span>"));
+    assert!(overview_has("Review needed").await?);
     for (activity, badge) in [
         ("fixing", "Agent revising"),
         ("waiting", "Review needed"),
@@ -1869,6 +1879,7 @@ repositories = ["github:example/review-repo"]
         assert_eq!(response.0, StatusCode::OK);
         let body = revision_page().await?;
         assert!(body.contains(&format!(">{badge}</span>")));
+        assert!(overview_has(badge).await?);
         assert_eq!(
             body.contains("Automatic revision limit reached."),
             activity == "revision_limit"
@@ -2492,7 +2503,11 @@ IFS= read -r end || exit 0
             body.contains("Copy as markdown"),
             !path.eq("/") && !path.contains("tab=changes")
         );
-        if path != "/" {
+        if path == "/" {
+            assert!(
+                body.contains("class=\"directory-status\" data-state=\"pending\">Checking</span>")
+            );
+        } else {
             assert!(body.contains(&expected_head));
             assert!(body.contains("Sync PR"));
             assert!(
@@ -3095,5 +3110,6 @@ async fn configurable_workflows_record_only_the_selected_human_gates() -> anyhow
         .await?;
     let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
     assert!(body.contains("no-gates") && body.contains("final-gate"));
+    assert!(body.contains("class=\"directory-status\" data-state=\"complete\">Complete</span>"));
     Ok(())
 }

@@ -1,5 +1,5 @@
 mod adopt;
-mod changes;
+pub(crate) mod changes;
 pub(crate) mod components;
 mod diff;
 mod plan_attachments;

@@ -8,9 +8,11 @@ use maud::{Markup, html};
 use serde::Deserialize;
 
 use crate::{
+    revisions,
     store::{self, REVIEW_STATES, Store},
     web::{
         WebError,
+        changes::review_status,
         components::{ButtonStyle, button_link, card, submit_button},
         repository_link, review_layout,
     },
@@ -25,6 +27,20 @@ pub struct Filters {
     state: String,
 }
 
+struct CodeReview {
+    id: i64,
+    number: i64,
+    decision: String,
+    state: &'static str,
+    label: &'static str,
+}
+
+impl CodeReview {
+    fn badge(&self) -> Markup {
+        directory_status(self.state, self.label)
+    }
+}
+
 pub async fn home(
     State(db): State<Store>,
     Query(filters): Query<Filters>,
@@ -32,19 +48,33 @@ pub async fn home(
     let (plans, revisions, adopted, planless) = db
         .run(|conn| {
             let tx = conn.transaction()?;
-            let planless = tx.prepare("SELECT t.id, t.repo, r.id FROM tickets t JOIN changes c ON c.ticket_id = t.id
+            let mut statement = tx.prepare("SELECT t.id, r.id,
+                CASE WHEN r.workflow_ticket_id = t.id THEN t.repo END
+                FROM tickets t JOIN changes c ON c.ticket_id = t.id
                 JOIN revisions r ON r.id = (SELECT id FROM revisions WHERE change_id = c.id ORDER BY number DESC LIMIT 1)
-                WHERE r.workflow_ticket_id = t.id ORDER BY c.id DESC")?
-                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-                .into_iter().map(|(ticket, repo, id)| Ok((ticket, repo, crate::revisions::status(&tx, id)?)))
-                .collect::<Result<Vec<_>, crate::store::Error>>()?;
-            Ok((
-                store::directory(&tx)?,
-                crate::revisions::histories(&tx, None)?,
-                crate::adoption::directory(&tx)?,
-                planless,
-            ))
+                ORDER BY c.id DESC")?;
+            let mut revisions = BTreeMap::new();
+            let mut planless = Vec::new();
+            for row in statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?))
+            })? {
+                let (ticket, id, planless_repo) = row?;
+                let revision = revisions::get(&tx, id)?;
+                let entry = revision.history.first().ok_or(store::Error::NotFound)?;
+                let (state, label, _) = review_status(&revision, entry);
+                let summary = CodeReview {
+                    id,
+                    number: entry.number,
+                    decision: entry.state.clone(),
+                    state,
+                    label,
+                };
+                if let Some(repo) = planless_repo {
+                    planless.push((ticket.clone(), repo));
+                }
+                revisions.insert(ticket, summary);
+            }
+            Ok((store::directory(&tx)?, revisions, crate::adoption::directory(&tx)?, planless))
         })
         .await?;
     let mut plans: Vec<_> = plans
@@ -76,12 +106,13 @@ pub async fn home(
     let has_reviews = !plans.is_empty() || !adopted.is_empty() || !planless.is_empty();
     let planless: Vec<_> = planless
         .into_iter()
-        .filter_map(|(ticket, repo, revision)| {
+        .filter_map(|(ticket, repo)| {
+            let revision = revisions.get(&ticket)?;
             let repo = crate::git::repository(&repo);
             repos.insert(repo.name.clone());
             ((filters.repo.is_empty() || filters.repo == repo.name)
                 && filters.board.is_empty()
-                && (filters.state.is_empty() || filters.state == revision.decision.status())
+                && (filters.state.is_empty() || filters.state == revision.decision)
                 && (ticket.to_lowercase().contains(&query)
                     || repo.name.to_lowercase().contains(&query)))
             .then_some((ticket, repo, revision))
@@ -90,12 +121,12 @@ pub async fn home(
     let adopted: Vec<_> = adopted
         .into_iter()
         .filter_map(|(ticket, repo, source)| {
-            let revision = revisions.get(&ticket)?.first()?;
+            let revision = revisions.get(&ticket)?;
             let repo = crate::git::repository(&repo);
             ((filters.repo.is_empty() || filters.repo == repo.name)
                 && (filters.board.is_empty()
                     || source.kaneo.board_id.as_deref() == Some(&filters.board))
-                && (filters.state.is_empty() || filters.state == revision.state)
+                && (filters.state.is_empty() || filters.state == revision.decision)
                 && [
                     ticket.as_str(),
                     source.kaneo.ticket_key.as_deref().unwrap_or_default(),
@@ -131,7 +162,7 @@ pub async fn home(
         plans.into_iter().partition(|(plan, _)| plan.completed);
     let (planless_completed, planless): (Vec<_>, Vec<_>) = planless
         .into_iter()
-        .partition(|(_, _, revision)| matches!(revision.stage, "approved" | "complete"));
+        .partition(|(_, _, revision)| matches!(revision.state, "approved" | "complete"));
     let completed_count = completed.len() + planless_completed.len();
     let active_count = plans.len() + adopted.len() + planless.len();
     let filtered = !query.is_empty()
@@ -219,16 +250,16 @@ pub async fn home(
                                     h3 { "Code review" }
                                     div.directory-stage-line {
                                         a href=(format!("/revisions/{}", revision.id)) { "Revision " (revision.number) }
-                                        (status_badge(&revision.state))
+                                        (revision.badge())
                                     }
                                 }
                             }
                         }
                         @for (ticket, repo, revision) in planless {
-                            (planless_row(&ticket, &repo, &revision))
+                            (planless_row(&ticket, &repo, revision))
                         }
                         @for (plan, repo) in plans {
-                            (plan_row(&plan, &repo, revisions.get(&plan.ticket_id).and_then(|h| h.first())))
+                            (plan_row(&plan, &repo, revisions.get(&plan.ticket_id)))
                         }
                     }
                 }
@@ -240,8 +271,8 @@ pub async fn home(
                 details.review-details.directory-completed open[filtered] {
                     summary { "Completed" }
                     ul.directory-list aria-label="Completed tickets" {
-                        @for (ticket, repo, revision) in planless_completed { (planless_row(&ticket, &repo, &revision)) }
-                        @for (plan, repo) in completed { (plan_row(&plan, &repo, revisions.get(&plan.ticket_id).and_then(|h| h.first()))) }
+                        @for (ticket, repo, revision) in planless_completed { (planless_row(&ticket, &repo, revision)) }
+                        @for (plan, repo) in completed { (plan_row(&plan, &repo, revisions.get(&plan.ticket_id))) }
                     }
                 }
             }
@@ -251,12 +282,8 @@ pub async fn home(
     ))
 }
 
-fn planless_row(
-    ticket: &str,
-    repo: &crate::git::Repository,
-    revision: &crate::revisions::Status,
-) -> Markup {
-    let href = format!("/revisions/{}", revision.revision_id);
+fn planless_row(ticket: &str, repo: &crate::git::Repository, revision: &CodeReview) -> Markup {
+    let href = format!("/revisions/{}", revision.id);
     html! {
         li.directory-ticket {
             header.directory-ticket-header {
@@ -271,8 +298,7 @@ fn planless_row(
                 h3 { "Code review" }
                 div.directory-stage-line {
                     a href=(&href) { "Revision " (revision.number) }
-                    @if revision.stage == "complete" { span.directory-status { "Complete" } }
-                    @else { (status_badge(revision.decision.status())) }
+                    (revision.badge())
                 }
             }
         }
@@ -282,7 +308,7 @@ fn planless_row(
 fn plan_row(
     plan: &store::PlanSummary,
     repo: &crate::git::Repository,
-    revision: Option<&crate::revisions::Entry>,
+    revision: Option<&CodeReview>,
 ) -> Markup {
     html! {
         @let key = plan.ticket_key.as_deref().unwrap_or(&plan.ticket_id);
@@ -308,7 +334,7 @@ fn plan_row(
                 @if let Some(revision) = revision {
                     div.directory-stage-line {
                         a href=(format!("/revisions/{}", revision.id)) aria-label=(format!("Review code: revision {} for {key}", revision.number)) { "Revision " (revision.number) }
-                        (status_badge(&revision.state))
+                        (revision.badge())
                     }
                 } @else {
                     p.review-meta { "No revision yet" }
@@ -323,5 +349,9 @@ fn status_badge(state: &str) -> Markup {
         .iter()
         .find(|(value, _, _)| *value == state)
         .map_or("Unknown", |(_, label, _)| *label);
+    directory_status(state, label)
+}
+
+fn directory_status(state: &str, label: &str) -> Markup {
     html! { span.directory-status data-state=(state) { (label) } }
 }
