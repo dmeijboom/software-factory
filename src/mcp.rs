@@ -41,6 +41,12 @@ struct Ticket {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct PublicationReports {
+    /// Pass the last report ID from the previous page to fetch older reports.
+    before: Option<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct PlanLookup {
     /// Stable Kaneo ticket ID. Omit only when looking up a pending plan by worktree.
     ticket_id: Option<String>,
@@ -372,14 +378,35 @@ impl Server {
     }
 
     #[tool(
-        description = "Record an existing GitHub PR for the exact current approved Factory revision. First verify the PR URL and head SHA on GitHub (use the PR head even when merged). Makes the approved workflow appear under Completed without changing check results. Does not create, edit, or merge the PR."
+        description = "Record an existing GitHub PR for the exact current approved Factory revision. First verify the PR URL and head SHA on GitHub (use the PR head even when merged). Makes the approved workflow appear under Completed and queues a non-blocking retrospective without changing review results. Does not create, edit, or merge the PR."
     )]
     async fn record_publication(
         &self,
         Parameters(input): Parameters<revisions::Publication>,
     ) -> Result<Json<String>, ErrorData> {
+        let config = self.config.clone();
         self.store
-            .run(move |conn| revisions::record_publication(conn, input))
+            .run(move |conn| {
+                revisions::record_publication(
+                    conn,
+                    input,
+                    config.as_ref().map(|config| &config.publication_report),
+                )
+            })
+            .await
+            .map(Json)
+            .map_err(tool_error)
+    }
+
+    #[tool(
+        description = "Read up to 25 post-publication workflow reports, newest first. Compare aggregate plan and code iteration, elapsed time, and recorded human decisions across runs before tuning agents. Read-only."
+    )]
+    async fn list_publication_reports(
+        &self,
+        Parameters(input): Parameters<PublicationReports>,
+    ) -> Result<Json<Vec<crate::publication_reports::Report>>, ErrorData> {
+        self.store
+            .run(move |conn| crate::publication_reports::list(conn, input.before))
             .await
             .map(Json)
             .map_err(tool_error)

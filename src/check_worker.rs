@@ -18,7 +18,7 @@ use crate::{
         ADR_REVIEW, Config, Event, MAX_TIMEOUT, Output, Profile, Repository, Runner, Tool,
     },
     checks::{Disposition, Finding, Severity, Status, decode, encode},
-    git, revisions,
+    git, publication_reports, revisions,
     store::{self, Error, RunOwner, Store},
 };
 
@@ -104,14 +104,21 @@ struct Job {
     discover_adrs: bool,
 }
 
-fn claim(conn: &mut Connection, limit: u32) -> Result<Option<Job>, Error> {
+enum Work {
+    Review(Job),
+    PublicationReport(publication_reports::Job),
+}
+
+fn claim(conn: &mut Connection, limit: u32) -> Result<Option<Work>, Error> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute("UPDATE checks SET status = 'errored', error = 'Worker stopped before recording a result.', lease_until = NULL WHERE kind = 'agent' AND status = 'running' AND lease_until <= unixepoch()", [])?;
+    tx.execute("UPDATE publication_reports SET status = 'errored', error = 'Worker stopped before recording a result.', lease_until = NULL WHERE status = 'running' AND lease_until <= unixepoch()", [])?;
     // A follow-up check needs the preceding check's finished findings.
     let job = tx
         .query_row(
             "UPDATE checks SET status = 'running', lease_until = unixepoch() + ?1
-        WHERE (SELECT COUNT(*) FROM checks WHERE kind = 'agent' AND status = 'running') < ?2
+        WHERE (SELECT COUNT(*) FROM checks WHERE kind = 'agent' AND status = 'running')
+            + (SELECT COUNT(*) FROM publication_reports WHERE status = 'running') < ?2
         AND id = (
             SELECT queued.id FROM checks queued
             LEFT JOIN versions plan ON plan.id = queued.plan_version_id
@@ -144,8 +151,12 @@ fn claim(conn: &mut Connection, limit: u32) -> Result<Option<Job>, Error> {
             },
         )
         .optional()?;
+    let work = match job {
+        Some(review) => Some(Work::Review(review)),
+        None => publication_reports::claim(&tx, limit)?.map(Work::PublicationReport),
+    };
     tx.commit()?;
-    Ok(job)
+    Ok(work)
 }
 
 fn finish(
@@ -189,7 +200,13 @@ pub async fn work(store: Store, config: Config) {
         if jobs.len() < limit as usize {
             match store.run(move |conn| claim(conn, limit)).await {
                 Ok(Some(job)) => {
-                    jobs.spawn(run_job(store.clone(), config.clone(), job));
+                    let (store, config) = (store.clone(), config.clone());
+                    jobs.spawn(async move {
+                        match job {
+                            Work::Review(job) => run_job(store, config, job).await,
+                            Work::PublicationReport(job) => run_report(store, config, job).await,
+                        }
+                    });
                     continue;
                 }
                 Ok(None) => (),
@@ -217,6 +234,35 @@ async fn run_job(store: Store, config: Arc<Config>, job: Job) {
     .unwrap_or(Err("Agent run timed out."));
     if let Err(error) = store.run(move |conn| finish(conn, id, result)).await {
         eprintln!("Could not record agent run {id}: {error}");
+    }
+}
+
+async fn run_report(store: Store, config: Arc<Config>, job: publication_reports::Job) {
+    let input = json!(job.metrics);
+    let result = tokio::time::timeout(
+        Duration::from_secs(job.profile.timeout_seconds.into()),
+        pi_answer(&config, &job.profile, &input, None, &job.profile.prompt),
+    )
+    .await
+    .unwrap_or(Err("Publication report timed out."))
+    .and_then(|text| {
+        let result =
+            parse_findings(&text).map_err(|_| "Pi returned an invalid publication report.")?;
+        match (
+            result.summary,
+            result.findings.is_empty(),
+            result.relevant_adrs.is_empty(),
+        ) {
+            (Some(summary), true, true) => Ok(summary),
+            _ => Err("Pi did not return a summary-only publication report."),
+        }
+    });
+    let id = job.id;
+    if let Err(error) = store
+        .run(move |conn| publication_reports::finish(conn, id, result))
+        .await
+    {
+        eprintln!("Could not record publication report {id}: {error}");
     }
 }
 
@@ -415,14 +461,6 @@ async fn pi(
     git_dir: &str,
     commit: Option<&str>,
 ) -> Result<ReviewResult, &'static str> {
-    use std::process::Stdio;
-    let unavailable = "Could not start or communicate with Pi.";
-    let scratch = tempfile::tempdir().map_err(|_| unavailable)?;
-    let workdir = scratch.path().join("work");
-    std::fs::create_dir(&workdir).map_err(|_| unavailable)?;
-    if let Some(commit) = commit {
-        git::checkout_review_tree(Path::new(git_dir), commit, &workdir, scratch.path()).await?;
-    }
     let follow_up = if commit.is_some() {
         concat!("\n\n", include_str!("prompts/code-review-output.md"))
     } else if input.get("previous_review").is_some() {
@@ -435,6 +473,45 @@ async fn pi(
     } else {
         ""
     };
+    let system_prompt = format!(
+        "{}\n\n{}{follow_up}{human_context}",
+        profile.prompt,
+        include_str!("prompts/check-output.md")
+    );
+    let answer = pi_answer(
+        config,
+        profile,
+        input,
+        commit.map(|commit| (git_dir, commit)),
+        &system_prompt,
+    )
+    .await?;
+    let mut result = parse_findings(&answer)?;
+    if commit.is_some() {
+        material_code_findings(&mut result);
+    } else {
+        for finding in &mut result.findings {
+            finding.disposition = Disposition::NeedsAction;
+        }
+    }
+    Ok(result)
+}
+
+async fn pi_answer(
+    config: &Config,
+    profile: &Profile,
+    input: &Value,
+    snapshot: Option<(&str, &str)>,
+    system_prompt: &str,
+) -> Result<String, &'static str> {
+    use std::process::Stdio;
+    let unavailable = "Could not start or communicate with Pi.";
+    let scratch = tempfile::tempdir().map_err(|_| unavailable)?;
+    let workdir = scratch.path().join("work");
+    std::fs::create_dir(&workdir).map_err(|_| unavailable)?;
+    if let Some((git_dir, commit)) = snapshot {
+        git::checkout_review_tree(Path::new(git_dir), commit, &workdir, scratch.path()).await?;
+    }
     let mut command = tokio::process::Command::new(&config.pi);
     command
         .current_dir(&workdir)
@@ -457,16 +534,12 @@ async fn pi(
             "--offline",
         ])
         .arg("--system-prompt")
-        .arg(format!(
-            "{}\n\n{}{follow_up}{human_context}",
-            profile.prompt,
-            include_str!("prompts/check-output.md")
-        ))
+        .arg(system_prompt)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    if commit.is_none() || profile.tools.is_empty() {
+    if snapshot.is_none() || profile.tools.is_empty() {
         command.arg("--no-tools");
     } else {
         let extension = scratch.path().join("source-tools.ts");
@@ -554,15 +627,7 @@ async fn pi(
     if !child.wait().await.map_err(|_| unavailable)?.success() {
         return Err("Pi exited unsuccessfully.");
     }
-    let mut result = parse_findings(&final_text.ok_or("Pi produced no completed answer.")?)?;
-    if commit.is_some() {
-        material_code_findings(&mut result);
-    } else {
-        for finding in &mut result.findings {
-            finding.disposition = Disposition::NeedsAction;
-        }
-    }
-    Ok(result)
+    final_text.ok_or("Pi produced no completed answer.")
 }
 
 async fn send(stdin: &mut tokio::process::ChildStdin, value: Value) -> Result<(), &'static str> {

@@ -2529,15 +2529,15 @@ IFS= read -r end || exit 0
             !path.eq("/") && !path.contains("tab=changes")
         );
         if path == "/" {
-            assert!(body.contains("class=\"review-details directory-group directory-adopted\" open>"));
+            assert!(
+                body.contains("class=\"review-details directory-group directory-adopted\" open>")
+            );
             assert!(body.contains(">1 adopted PR</p>"));
             assert!(body.contains(">PR on GitHub</a>"));
             assert!(!body.contains("Adopted from GitHub"));
             assert!(!body.contains("aria-label=\"Plan review\""));
             assert!(!body.contains("active tickets"));
-            assert!(
-                body.contains("class=\"status-pill\" data-state=\"pending\">Checking</span>")
-            );
+            assert!(body.contains("class=\"status-pill\" data-state=\"pending\">Checking</span>"));
         } else {
             assert!(body.contains(&expected_head));
             assert!(body.contains("Sync PR"));
@@ -2711,8 +2711,13 @@ async fn adoption_migration_keeps_revision_checks_and_provenance() -> anyhow::Re
 }
 
 #[tokio::test]
-async fn completed_directory_requires_publication_of_current_approved_revision() -> anyhow::Result<()> {
-    use crate::revisions::{Publication, record_publication};
+async fn completed_directory_requires_publication_of_current_approved_revision()
+-> anyhow::Result<()> {
+    use crate::{
+        publication_reports,
+        revisions::{Publication, record_publication},
+    };
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     const HEAD: &str = "56f741d36a97bb614ac483a171df5202b3cfa3ec";
     const PR: &str = "https://github.com/example/agents/pull/42";
@@ -2722,6 +2727,38 @@ async fn completed_directory_requires_publication_of_current_approved_revision()
         head_sha: head_sha.into(),
     };
     let dir = tempfile::tempdir()?;
+    let pi = dir.path().join("pi");
+    fs::write(
+        &pi,
+        r##"#!/bin/sh
+case "$*" in *'short retrospective'*'--no-tools'*) ;; *) exit 1 ;; esac
+[ -z "$(ls -A)" ] || exit 1
+IFS= read -r model || exit 1
+case "$model" in *'"modelId":"report"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"type":"response","id":"model","success":true}'
+IFS= read -r prompt || exit 1
+case "$prompt" in *'human_interventions'*'plan_submissions'*) ;; *) exit 1 ;; esac
+case "$prompt" in *'github.com'*|*'ticket-1'*|*'Reviewer'*) exit 1 ;; esac
+printf '%s\n' '{"type":"response","id":"review","success":true,"data":{"disposition":"started"}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"Track approval wait across runs.\",\"findings\":[]}"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+IFS= read -r end || exit 0
+"##,
+    )?;
+    fs::set_permissions(&pi, fs::Permissions::from_mode(0o700))?;
+    let file = dir.path().join("factory.toml");
+    fs::write(
+        &file,
+        format!(
+            "pi = {:?}\npi_agent_dir = {:?}\nreview_model = 'fixture/report'\n",
+            pi,
+            dir.path()
+        ),
+    )?;
+    let config = crate::agent_config::FactoryConfig::discover(Some(&file), None)?
+        .agents
+        .ok_or_else(|| anyhow::anyhow!("missing fixture config"))?;
+    let profile = config.publication_report.clone();
     let db = Store::open(dir.path().join("reviews.db"))?;
     let plan_version = db.run(move |conn| {
         let plan = submit(conn, submission("first", None, "Plan"))?;
@@ -2732,24 +2769,57 @@ async fn completed_directory_requires_publication_of_current_approved_revision()
         assert!(!complete(conn)?);
         conn.execute("INSERT INTO changes (id,ticket_id) VALUES (1,?1)", [&plan.ticket_id])?;
         conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1,1,?1,'one','main','t','b',?2)", (plan.version, HEAD))?;
-        assert!(matches!(record_publication(conn, input(PR, HEAD)), Err(Error::Conflict(_))));
+        assert!(matches!(record_publication(conn, input(PR, HEAD), None), Err(Error::Conflict(_))));
         conn.execute("UPDATE revisions SET state='approved', reviewed_by='Reviewer', decided_at=CURRENT_TIMESTAMP WHERE id=1", [])?;
         assert!(!complete(conn)?);
         for (plan_id, rev_id) in [(Some(plan.version), None), (None, Some(1_i64))] {
             conn.execute("INSERT INTO checks (plan_version_id,revision_id,kind,name,status,profile_json,git_dir,adr_paths_json) VALUES (?1,?2,'agent','review','failed','{}','repo','[]')", (plan_id, rev_id))?;
         }
         for invalid in [input("https://example.test/", HEAD), input("https://github.com/example/other/pull/42", HEAD), input(PR, &"0".repeat(40))] {
-            assert!(record_publication(conn, invalid).is_err());
+            assert!(record_publication(conn, invalid, None).is_err());
         }
-        assert_eq!(record_publication(conn, input(PR, HEAD))?, PR);
-        assert_eq!(record_publication(conn, input(PR, HEAD))?, PR);
-        assert!(record_publication(conn, input("https://github.com/example/agents/pull/43", HEAD)).is_err());
+        assert!(publication_reports::list(conn, None)?.is_empty());
+        assert_eq!(record_publication(conn, input(PR, HEAD), Some(&profile))?, PR);
+        assert_eq!(record_publication(conn, input(PR, HEAD), None)?, PR);
+        assert!(record_publication(conn, input("https://github.com/example/agents/pull/43", HEAD), None).is_err());
         assert!(complete(conn)?);
+        let reports = publication_reports::list(conn, None)?;
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].status, "queued");
+        assert_eq!(reports[0].metrics.plan_submissions, 1);
+        assert_eq!(reports[0].metrics.code_revisions, 0);
+        assert_eq!(reports[0].metrics.human_approvals, 2);
+        assert_eq!(reports[0].metrics.human_interventions, 2);
+        assert!(!reports[0].metrics.elapsed_from_first_submission);
         assert_eq!(checks::list(conn, store::RunOwner::Revision(1))?[0].status, Status::Failed);
         Ok(plan.version)
     }).await?;
+    let worker = tokio::spawn(crate::check_worker::work(db.clone(), config));
+    let report = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let reports = db.run(|conn| publication_reports::list(conn, None)).await?;
+            if let Some(report) = reports
+                .into_iter()
+                .find(|report| matches!(report.status.as_str(), "passed" | "errored"))
+            {
+                break Ok::<_, Error>(report);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await??;
+    worker.abort();
+    assert_eq!(report.status, "passed", "{:?}", report.error);
+    assert_eq!(
+        report.report.as_deref(),
+        Some("Track approval wait across runs.")
+    );
     let response = web::router(db.clone(), vec!["localhost".into()], None)
-        .oneshot(Request::get("/").header("host", "localhost").body(Body::empty())?)
+        .oneshot(
+            Request::get("/")
+                .header("host", "localhost")
+                .body(Body::empty())?,
+        )
         .await?;
     let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
     assert!(body.contains("1 completed ticket"));
@@ -2757,7 +2827,7 @@ async fn completed_directory_requires_publication_of_current_approved_revision()
     db.run(move |conn| {
         conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1,2,?1,'two','main','t','b','h2')", [plan_version])?;
         assert!(!store::directory(conn)?[0].completed);
-        assert!(matches!(record_publication(conn, input(PR, HEAD)), Err(Error::Conflict(_))));
+        assert!(matches!(record_publication(conn, input(PR, HEAD), None), Err(Error::Conflict(_))));
         Ok(())
     }).await?;
     Ok(())

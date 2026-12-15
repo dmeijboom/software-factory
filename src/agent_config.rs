@@ -14,6 +14,7 @@ pub struct Config {
     pub credential_env: Vec<String>,
     pub max_concurrent_checks: u32,
     pub workflows: Vec<Workflow>,
+    pub publication_report: Profile,
 }
 
 #[derive(Clone, Debug)]
@@ -599,12 +600,23 @@ impl Config {
                 });
             }
         }
+        validate_settings("publication-report", review_model, 180)?;
+        let publication_report = Profile {
+            runner: Runner::Pi,
+            model: review_model.to_owned(),
+            tools: Vec::new(),
+            output: Output::ReviewFindings,
+            timeout_seconds: 180,
+            prompt: include_str!("prompts/publication-report.md").into(),
+            path_globs: Vec::new(),
+        };
         Ok(Some(Self {
             pi,
             pi_agent_dir,
             credential_env: file.credential_env,
             max_concurrent_checks,
             workflows,
+            publication_report,
         }))
     }
 }

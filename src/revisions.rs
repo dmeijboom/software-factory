@@ -338,7 +338,11 @@ pub struct Publication {
     pub head_sha: String,
 }
 
-pub fn record_publication(conn: &mut Connection, input: Publication) -> Result<String, Error> {
+pub fn record_publication(
+    conn: &mut Connection,
+    input: Publication,
+    profile: Option<&crate::agent_config::Profile>,
+) -> Result<String, Error> {
     let (slug, number) = crate::adoption::pull(&input.pr_url).ok_or(Error::Invalid(
         "Use a GitHub pull request URL: https://github.com/owner/repo/pull/123.",
     ))?;
@@ -380,6 +384,7 @@ pub fn record_publication(conn: &mut Connection, input: Publication) -> Result<S
             "This revision already has a different published PR.",
         ));
     }
+    crate::publication_reports::enqueue(&tx, input.revision_id, &pr_url, profile)?;
     tx.commit()?;
     Ok(pr_url)
 }

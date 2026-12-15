@@ -204,7 +204,7 @@ pub fn load(conn: &Connection, ticket: &str) -> Result<Option<Run>, Error> {
 }
 
 pub fn record(conn: &Connection, ticket: &str, base: &str, policy: &Policy) -> Result<(), Error> {
-    conn.execute("INSERT INTO workflow_runs (ticket_id, base_sha, policy) VALUES (?1, ?2, ?3) ON CONFLICT(ticket_id) DO NOTHING", params![ticket, base, crate::checks::encode(policy)?])?;
+    conn.execute("INSERT INTO workflow_runs (ticket_id, base_sha, policy, started_at) VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP) ON CONFLICT(ticket_id) DO NOTHING", params![ticket, base, crate::checks::encode(policy)?])?;
     Ok(())
 }
 

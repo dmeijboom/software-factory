@@ -117,6 +117,10 @@ The Pi skill checks approval and the published head and target before letting th
 
 After opening a PR, call `record_publication` with the approved `revision_id` and the verified GitHub `pr_url` and `head_sha`. An approved ticket with a recorded PR appears under **Completed**, even if checks have findings. This also works for an existing merged PR: supply the PR head SHA, not the merge commit. Factory does not query GitHub when recording publication.
 
+Recording publication starts a separate, non-blocking retrospective once per PR. Use `list_publication_reports` in MCP to read the saved reports (25 at a time). Each includes plan submissions, code submissions and rework rounds, automatic rework, elapsed wall time, and recorded human approvals, change requests, and cancellations. Elapsed time ends when Factory records publication; older workflows without a start timestamp are measured from their first saved submission. Unrecorded human work is not counted.
+
+The report agent uses `review_model` and sees only these aggregate metrics, not plans, diffs, or reviewer feedback. Without an agent runner, Factory saves the metrics and skips the narrative. Look for recurring patterns across reports before changing agents; a single report does not establish a trend. The phase does not change approvals or post anything to GitHub.
+
 ### PR traceability image
 
 `GET /tickets/{ticket_id}/traceability.png` generates a compact, live PNG using the stable ticket ID (not the display key). It shows only the current plan and its latest code revision, with reviewer names, Europe/Amsterdam decision timestamps, the implementation model, and up to eight named code check results for that exact commit. Self-reported checks are labeled separately from Factory agent checks. No feedback text, source, paths, or email addresses are included.

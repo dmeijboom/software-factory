@@ -9,6 +9,7 @@ mod harness;
 mod implementation;
 mod markdown;
 mod mcp;
+mod publication_reports;
 mod revisions;
 mod store;
 mod web;
