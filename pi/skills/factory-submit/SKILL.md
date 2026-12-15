@@ -55,7 +55,9 @@ After each resubmission, announce the new link, monitor its checks, and handle n
 
 ## Submit for review
 
-Write the complete plan in Markdown with steps, acceptance criteria, and verification. Use repo-relative paths and keep raw Git identifiers out of the plan body.
+Write the complete plan in Markdown for the person approving it. Open with a short paragraph or a few bullets covering what changes and why, what must stay unchanged, and how the reviewer will know it worked. Include rollout limits or decisions that need approval when relevant. The opening should make sense without reading the implementation notes.
+
+Put implementation steps, exact acceptance criteria, and verification details below that opening when they need more space. For small changes, a short list can be the whole plan. Cut repeated requirements, routine steps, and file inventories; keep details that affect scope, risk, or verification. Use repo-relative paths and keep raw Git identifiers out of the plan body.
 
 - Use a fenced `mermaid` diagram when it makes a flow easier to review, such as a sequence of service calls, a state transition, or a decision with multiple branches. Skip the diagram if prose is clearer.
 - Add highly relevant links as plan attachments in `submit_plan`, not just as inline Markdown links. Attach the specific documentation pages, API references, or sections that informed a decision or verified a constraint. Use a descriptive name for each link, and skip generic homepages and resources that didn't inform the plan.
