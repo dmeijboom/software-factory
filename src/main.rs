@@ -92,7 +92,10 @@ async fn main() -> anyhow::Result<()> {
     let review_authority = authority(args.review_host.as_deref().unwrap_or("127.0.0.1"));
     let base_url = format!("http://{review_authority}");
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let config = agent_config::Config::discover(args.config.as_deref(), home.as_deref())?;
+    let agent_config::FactoryConfig {
+        agents: config,
+        web: web_config,
+    } = agent_config::FactoryConfig::discover(args.config.as_deref(), home.as_deref())?;
     let store = store::Store::open(args.db.clone())
         .with_context(|| format!("opening database {}", args.db.display()))?;
     match command {
@@ -116,7 +119,8 @@ async fn main() -> anyhow::Result<()> {
                 .map(|config| tokio::spawn(check_worker::work(store.clone(), config)));
             let served = axum::serve(
                 listener,
-                web::router(store, allowed_hosts, git::reviewer_name()),
+                web::router(store, allowed_hosts, git::reviewer_name())
+                    .layer(axum::Extension(web_config)),
             )
             .await;
             if let Some(worker) = worker {

@@ -2,7 +2,7 @@ use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use axum::{
     Form,
-    extract::State,
+    extract::{Extension, State},
     response::{Html, IntoResponse, Redirect, Response},
 };
 use maud::html;
@@ -11,7 +11,9 @@ use serde::Deserialize;
 use tokio::process::Command;
 
 use crate::{
-    adoption, git, revisions,
+    adoption,
+    agent_config::WebConfig,
+    git, revisions,
     store::{Error, Store},
 };
 
@@ -58,8 +60,18 @@ fn page(url: &str, error: Option<&str>) -> Html<String> {
     )
 }
 
-pub(super) async fn submit(State(db): State<Store>, Form(input): Form<Input>) -> Response {
-    match adopt(db, input.pr_url.trim()).await {
+pub(super) async fn submit(
+    State(db): State<Store>,
+    config: Option<Extension<WebConfig>>,
+    Form(input): Form<Input>,
+) -> Response {
+    match adopt(
+        db,
+        config.map(|Extension(config)| config).unwrap_or_default(),
+        input.pr_url.trim(),
+    )
+    .await
+    {
         Ok(id) => Redirect::to(&format!("/revisions/{id}")).into_response(),
         Err(error @ (Error::Invalid(_) | Error::Conflict(_))) => {
             let status = if matches!(error, Error::Conflict(_)) {
@@ -119,31 +131,7 @@ async fn run(command: &mut Command, failure: &'static str) -> Result<Vec<u8>, Er
     Ok(output.stdout)
 }
 
-async fn private_repo_allowed(db: &Store, slug: &str) -> bool {
-    let matches = |list: String| {
-        list.split([',', '\n'])
-            .any(|entry| entry.trim().eq_ignore_ascii_case(slug))
-    };
-    std::env::var("AGENTS_WEB_PRIVATE_REPOS").is_ok_and(matches)
-        || tokio::fs::read_to_string(db.web_private_repos_path())
-            .await
-            .is_ok_and(matches)
-}
-
-#[tokio::test]
-async fn web_private_repo_list_is_exact() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let db = Store::open(dir.path().join("reviews.db"))?;
-    std::fs::write(
-        db.web_private_repos_path(),
-        "fixture-allow/project\nfixture-allow/another\n",
-    )?;
-    assert!(private_repo_allowed(&db, "Fixture-Allow/Project").await);
-    assert!(!private_repo_allowed(&db, "fixture-allow/project-fork").await);
-    Ok(())
-}
-
-async fn adopt(db: Store, url: &str) -> Result<i64, Error> {
+async fn adopt(db: Store, config: WebConfig, url: &str) -> Result<i64, Error> {
     let (slug, number) = adoption::pull(url)
         .filter(|_| url.len() <= 512)
         .ok_or(Error::Invalid(
@@ -175,7 +163,7 @@ async fn adopt(db: Store, url: &str) -> Result<i64, Error> {
             .visibility
             .as_deref()
             .is_some_and(|visibility| visibility != "public");
-    if restricted && !private_repo_allowed(&db, &slug).await {
+    if restricted && !config.allows_private_repo(&slug) {
         return Err(Error::Invalid(
             "This private repository is not enabled for web adoption on the Factory host.",
         ));

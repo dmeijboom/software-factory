@@ -102,7 +102,14 @@ Revision status also returns `traceability_image_url` (`/revisions/{revision_id}
 
 On the web **Overview**, select **Adopt GitHub PR** and paste the PR URL. Factory reads the title, description and commit IDs with the host's authenticated GitHub CLI, and fetches the exact PR head and base into a managed checkout next to the database. Keep those checkouts when backing up the database. Re-entering the URL opens the current review if the snapshot is unchanged or starts a new revision if the head or base changed. After approving the latest revision, use **View traceability image** or **Download PNG** to manually attach it to the original PR. Factory does not post to GitHub.
 
-Private and internal repositories must be explicitly enabled with `AGENTS_WEB_PRIVATE_REPOS=owner/repo,owner/another-repo` in the web server environment, or listed one per line in `web-private-repos` next to the database (`.agents/web-private-repos` by default). Anyone who can reach the unauthenticated review server can adopt and read PRs from those repositories if the host's GitHub credentials permit it. Enable only repositories you intend to share with all web reviewers.
+Enable private and internal repositories in the trusted `factory.toml` (`~/.config/software-factory/factory.toml` by default), then restart the web server:
+
+```toml
+[web]
+private_repos = ["owner/repo", "owner/another-repo"]
+```
+
+Anyone who can reach the unauthenticated review server can adopt and read PRs from those repositories if the host's GitHub credentials permit it. Enable only repositories you intend to share with all web reviewers.
 
 To attach Kaneo context, ask the `factory-submit` skill in Pi to adopt a GitHub PR URL for a Kaneo ticket. Pi reads the ticket, PR discussion, and diff and submits a source-linked summary via `adopt_pull_request`. Use a checkout of the PR’s base repository on the MCP host. The server verifies the locally fetched PR head and pins the supplied target and head commits. It never writes to GitHub or changes the checkout’s current branch.
 

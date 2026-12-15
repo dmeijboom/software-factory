@@ -297,10 +297,6 @@ pub enum ReviewUpdate {
 pub struct Store(PathBuf);
 
 impl Store {
-    pub(crate) fn web_private_repos_path(&self) -> PathBuf {
-        self.0.with_file_name("web-private-repos")
-    }
-
     pub(crate) fn adoption_dir(&self) -> PathBuf {
         let mut path = self.0.as_os_str().to_os_string();
         path.push(".adopted");

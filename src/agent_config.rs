@@ -278,6 +278,8 @@ struct Rule {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
+    #[serde(default)]
+    web: WebConfig,
     pi: Option<PathBuf>,
     pi_agent_dir: Option<PathBuf>,
     review_model: Option<String>,
@@ -310,34 +312,72 @@ fn validate_settings(name: &str, model: &str, timeout: u32) -> anyhow::Result<()
     Ok(())
 }
 
-impl Config {
-    pub fn discover(explicit: Option<&Path>, home: Option<&Path>) -> anyhow::Result<Option<Self>> {
+#[derive(Debug, Default)]
+pub struct FactoryConfig {
+    pub agents: Option<Config>,
+    pub web: WebConfig,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebConfig {
+    private_repos: Vec<String>,
+}
+
+impl WebConfig {
+    pub fn allows_private_repo(&self, slug: &str) -> bool {
+        self.private_repos
+            .iter()
+            .any(|repo| repo.eq_ignore_ascii_case(slug))
+    }
+}
+
+impl FactoryConfig {
+    pub fn discover(explicit: Option<&Path>, home: Option<&Path>) -> anyhow::Result<Self> {
         let path = match explicit {
             Some(path) => path.to_path_buf(),
             None => {
                 let Some(home) = home.filter(|home| home.is_absolute()) else {
-                    return Ok(None);
+                    return Ok(Self::default());
                 };
                 let path = home.join(".config/software-factory/factory.toml");
                 match fs::symlink_metadata(&path) {
                     Ok(_) => path,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(Self::default());
+                    }
                     Err(error) => {
                         return Err(error).with_context(|| format!("checking {}", path.display()));
                     }
                 }
             }
         };
-        Self::load(&path).with_context(|| format!("loading agent config {}", path.display()))
+        Self::load(&path).with_context(|| format!("loading Factory config {}", path.display()))
     }
 
-    fn load(path: &Path) -> anyhow::Result<Option<Self>> {
-        ensure!(path.is_absolute(), "agent config path must be absolute");
-        let path = path.canonicalize().context("resolving agent config")?;
+    fn load(path: &Path) -> anyhow::Result<Self> {
+        ensure!(path.is_absolute(), "Factory config path must be absolute");
+        let path = path.canonicalize().context("resolving Factory config")?;
         let dir = path
             .parent()
-            .context("agent config needs a parent directory")?;
+            .context("Factory config needs a parent directory")?;
         let mut file: File = toml::from_str(&fs::read_to_string(&path)?)?;
+        let web = std::mem::take(&mut file.web);
+        ensure!(
+            web.private_repos
+                .iter()
+                .all(|repo| crate::git::github_slug(repo).is_some()),
+            "web.private_repos must contain GitHub owner/repo names"
+        );
+        Ok(Self {
+            agents: Config::load(file, dir)?,
+            web,
+        })
+    }
+}
+
+impl Config {
+    fn load(mut file: File, dir: &Path) -> anyhow::Result<Option<Self>> {
         if file.workflows.is_empty() && file.pi.is_none() && file.pi_agent_dir.is_none() {
             return Ok(None);
         }
@@ -596,7 +636,9 @@ repositories = ["github:example/repo"]
                 dir.path()
             ),
         )?;
-        let config = Config::discover(Some(&path), None)?.context("missing config")?;
+        let config = FactoryConfig::discover(Some(&path), None)?
+            .agents
+            .context("missing config")?;
         assert_eq!(config.max_concurrent_checks, 2);
         assert_eq!(config.workflows.len(), 8);
         let rust = &config.workflows[0];
@@ -637,19 +679,49 @@ repositories = ["github:example/repo"]
     }
 
     #[test]
+    fn reads_web_allowlist_without_agent_configuration() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("factory.toml");
+        fs::write(
+            &path,
+            "[web]\nprivate_repos = [\"Owner/Repo\", \"owner/another\"]\n",
+        )?;
+        let config = FactoryConfig::discover(Some(&path), None)?;
+        assert!(config.agents.is_none());
+        assert!(config.web.allows_private_repo("owner/repo"));
+        assert!(config.web.allows_private_repo("owner/another"));
+        assert!(!config.web.allows_private_repo("owner/repo-fork"));
+        fs::write(&path, "[web]\nprivate_repos = [\"owner/*\"]\n")?;
+        assert!(FactoryConfig::discover(Some(&path), None).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn discovers_default_config_and_honors_explicit_override() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
         let default = home.path().join(".config/software-factory/factory.toml");
-        assert!(Config::discover(None, Some(home.path()))?.is_none());
-        assert!(Config::discover(Some(&default), Some(home.path())).is_err());
+        assert!(
+            FactoryConfig::discover(None, Some(home.path()))?
+                .agents
+                .is_none()
+        );
+        assert!(FactoryConfig::discover(Some(&default), Some(home.path())).is_err());
         fs::create_dir_all(default.parent().context("missing config directory")?)?;
         fs::write(&default, "# no workflows")?;
-        assert!(Config::discover(None, Some(home.path()))?.is_none());
+        assert!(
+            FactoryConfig::discover(None, Some(home.path()))?
+                .agents
+                .is_none()
+        );
         fs::write(&default, "bad config")?;
-        assert!(Config::discover(None, Some(home.path())).is_err());
+        assert!(FactoryConfig::discover(None, Some(home.path())).is_err());
         let other = home.path().join("other.toml");
         fs::write(&other, "workflows = []")?;
-        assert!(Config::discover(Some(&other), Some(home.path()))?.is_none());
+        assert!(
+            FactoryConfig::discover(Some(&other), Some(home.path()))?
+                .agents
+                .is_none()
+        );
         Ok(())
     }
 }

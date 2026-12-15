@@ -1295,7 +1295,10 @@ fn git(root: &std::path::Path, args: &[&str]) -> anyhow::Result<String> {
 #[tokio::test]
 async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Result<()> {
     use crate::{
-        agent_config::Config, check_worker, git::RequesterWorktree::SubmittedRoot, revisions,
+        agent_config::{Config, FactoryConfig},
+        check_worker,
+        git::RequesterWorktree::SubmittedRoot,
+        revisions,
     };
     use std::os::unix::fs::PermissionsExt;
     use std::{fs, process::Command, time::Duration};
@@ -1534,7 +1537,8 @@ adr_paths = ["ADR.md"]
             dir.path()
         ),
     )?;
-    let config = Config::discover(None, Some(dir.path()))?
+    let config = FactoryConfig::discover(None, Some(dir.path()))?
+        .agents
         .ok_or_else(|| anyhow::anyhow!("default agent workflow should be active"))?;
     let invalid_config = config_dir.join("invalid.toml");
     let invalid = fs::read_to_string(&config_file)?
@@ -1545,7 +1549,7 @@ agent = "builtin:plan-alignment"
 repositories = ["github:example/review-repo"]
 "#;
     fs::write(&invalid_config, invalid)?;
-    let error = Config::discover(Some(&invalid_config), None)
+    let error = FactoryConfig::discover(Some(&invalid_config), None)
         .expect_err("plan alignment requires a revision");
     assert!(format!("{error:#}").contains("builtin:plan-alignment requires"));
     let db = Store::open(dir.path().join("plans.db"))?;
