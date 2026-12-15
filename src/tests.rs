@@ -3196,3 +3196,68 @@ async fn configurable_workflows_record_only_the_selected_human_gates() -> anyhow
     assert!(body.contains("class=\"directory-status\" data-state=\"complete\">Complete</span>"));
     Ok(())
 }
+
+#[tokio::test]
+async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()> {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("plans.db"))?;
+    let version = db
+        .run(|conn| {
+            let mut input = submission("command-room", None, "A plan");
+            input.kaneo.title = Some("Review <this>".into());
+            Ok(submit(conn, input)?.version)
+        })
+        .await?;
+    let app = web::router(db.clone(), vec!["localhost".into()], None);
+    let request = |path| {
+        Request::builder()
+            .uri(path)
+            .header("host", "localhost")
+            .body(Body::empty())
+    };
+    let page = app.clone().oneshot(request("/command-room")?).await?;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(
+        page.headers()["content-security-policy"]
+            .to_str()?
+            .contains("connect-src 'self'")
+    );
+    let html = String::from_utf8(to_bytes(page.into_body(), 100_000).await?.to_vec())?;
+    assert!(html.contains("Review &lt;this&gt;"));
+    assert!(html.contains(&format!("href=\"/reviews/{version}\"")));
+    let response = app.oneshot(request("/command-room/events")?).await?;
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let mut stream = response.into_body().into_data_stream();
+    let next = |mut stream: axum::body::BodyDataStream| async move {
+        let chunk = tokio::time::timeout(Duration::from_secs(8), stream.next())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("stream closed"))??;
+        Ok::<_, anyhow::Error>((stream, String::from_utf8(chunk.to_vec())?))
+    };
+    let (incoming, event) = next(stream).await?;
+    stream = incoming;
+    assert!(event.contains("event: board") && event.contains("Review plan"));
+    db.run(move |conn| {
+        store::decide(conn, version, Decision::Approved, "Reviewer")?;
+        crate::implementation::report(
+            conn,
+            crate::implementation::Report {
+                ticket_id: "ticket-1".into(),
+                plan_version_id: Some(version),
+                worktree_root: "/work/agents".into(),
+                event: crate::implementation::Event::Blocked {
+                    reason: "Missing test data".into(),
+                },
+            },
+        )?;
+        Ok(())
+    })
+    .await?;
+    let (_, event) = next(stream).await?;
+    assert!(event.contains("Implementation blocked") && event.contains("Missing test data"));
+    assert!(!event.contains("Review plan"));
+    Ok(())
+}

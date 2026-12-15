@@ -1,6 +1,7 @@
 mod adopt;
 pub(crate) mod changes;
 pub(crate) mod components;
+mod command_room;
 mod diff;
 mod plan_attachments;
 mod traceability;
@@ -25,6 +26,12 @@ use crate::{
 pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>) -> Router {
     Router::new()
         .route("/", get(crate::directory::home))
+        .route("/command-room", get(command_room::page))
+        .route("/command-room/events", get(command_room::events))
+        .route(
+            "/assets/command-room.js",
+            get(async || js(include_str!("assets/command-room.js"))),
+        )
         .route("/adopt", get(adopt::form).post(adopt::submit))
         .route(
             "/assets/mermaid.js",
@@ -103,7 +110,7 @@ async fn review_browser(
     }
     let mut response = next.run(request).await;
     response.headers_mut().entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     ));
     response
         .headers_mut()
@@ -527,7 +534,7 @@ fn document_response(page: Html<String>, diagrams: bool, images: bool) -> Respon
         };
         let images = if images { "'self' data:" } else { "data:" };
         if let Ok(policy) = HeaderValue::from_str(&format!(
-            "default-src 'none'; script-src 'self'; style-src {styles}; img-src {images}; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+            "default-src 'none'; script-src 'self'; connect-src 'self'; style-src {styles}; img-src {images}; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
         )) {
             response
                 .headers_mut()

@@ -1,0 +1,248 @@
+use std::{convert::Infallible, time::Duration};
+
+use axum::{
+    extract::State,
+    response::{
+        Html, Sse,
+        sse::{Event, KeepAlive},
+    },
+};
+use futures_util::{Stream, stream};
+use maud::{Markup, html};
+use rusqlite::Connection;
+
+use crate::{
+    checks::{Check, Status},
+    revisions,
+    store::{self, Decision, Error, Store},
+    workflow::{self, Policy, Stage},
+};
+
+use super::{
+    WebError,
+    components::{badge, button_link, card},
+    review_layout,
+};
+
+pub(super) async fn page(State(db): State<Store>) -> Result<Html<String>, WebError> {
+    let board = snapshot(&db).await?;
+    Ok(review_layout(
+        "Command Room",
+        html! {
+            header.review-header {
+                nav.review-crumbs aria-label="Breadcrumb" { a href="/" { "Reviews" } }
+                h1 { "Command Room" }
+                p.review-meta { "Open Factory workflows and reviews, with your next actions first." }
+            }
+            p.command-room-connection.review-meta id="command-room-connection" role="status" { "Snapshot · connecting for live updates…" }
+            noscript { p.review-meta { "Live updates require JavaScript. Reload for the latest snapshot." } }
+            div id="command-room-board" { (board) }
+            script src="/assets/command-room.js" defer {}
+        },
+        false,
+        "Command Room",
+    ))
+}
+
+pub(super) async fn events(
+    State(db): State<Store>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let mut timer = tokio::time::interval(Duration::from_secs(3));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    Sse::new(stream::unfold(
+        (db, timer, String::new()),
+        |(db, mut timer, mut previous)| async move {
+            loop {
+                timer.tick().await;
+                let board = match snapshot(&db).await {
+                    Ok(board) => board,
+                    Err(error) => {
+                        eprintln!("Command Room update failed: {error}");
+                        return None;
+                    }
+                };
+                let board = board.into_string();
+                if board != previous {
+                    let event = Event::default().event("board").data(&board);
+                    previous = board;
+                    return Some((Ok(event), (db, timer, previous)));
+                }
+            }
+        },
+    ))
+    .keep_alive(KeepAlive::default())
+}
+
+async fn snapshot(db: &Store) -> Result<Markup, Error> {
+    let sessions = db.run(|conn| sessions(conn)).await?;
+    Ok(html! {
+        div.command-room-grid {
+            @for (lane, heading, empty) in [
+                (Lane::Attention, "Needs you", "No decisions or blockers right now."),
+                (Lane::Active, "Agent activity", "No checks or revision rework in progress."),
+                (Lane::Waiting, "Awaiting submission", "No workflows awaiting a plan or revision."),
+            ] {
+                @let rows = sessions.iter().filter(|row| row.lane == lane).collect::<Vec<_>>();
+                section.command-room-lane aria-label=(heading) {
+                    h2 { (heading) " " (badge(rows.len(), "outline", None)) }
+                    @if rows.is_empty() { p.command-room-empty.review-meta { (empty) } }
+                    @for row in rows {
+                        (card(Some("command-room-session"), None, html! {
+                            (badge(row.status, "outline", Some(lane.color())))
+                            h3 { (&row.title) }
+                            p.review-meta { (&row.context) }
+                        }, html! {
+                            @if let Some(detail) = &row.detail { p.review-meta { (detail) } }
+                            @if let Some((href, label)) = &row.link { (button_link(label, href, None)) }
+                        }))
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lane {
+    Attention,
+    Active,
+    Waiting,
+}
+
+impl Lane {
+    fn color(self) -> &'static str {
+        match self {
+            Self::Attention => "pending",
+            Self::Active => "checking",
+            Self::Waiting => "superseded",
+        }
+    }
+}
+
+struct Session {
+    lane: Lane,
+    status: &'static str,
+    title: String,
+    context: String,
+    detail: Option<String>,
+    link: Option<(String, &'static str)>,
+}
+
+fn check_progress(checks: &[Check]) -> String {
+    let running = checks
+        .iter()
+        .filter(|check| check.status == Status::Running)
+        .count();
+    let queued = checks
+        .iter()
+        .filter(|check| check.status == Status::Queued)
+        .count();
+    format!("{running} running · {queued} queued")
+}
+
+fn sessions(conn: &mut Connection) -> Result<Vec<Session>, Error> {
+    let tx = conn.transaction()?;
+    let mut query = tx.prepare("SELECT t.id, t.repo, v.id, v.ticket_title, v.ticket_key,
+        r.id, w.policy, COALESCE(i.blocker, w.blocker)
+        FROM tickets t
+        LEFT JOIN versions v ON v.id = (SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1)
+        LEFT JOIN changes c ON c.ticket_id = t.id
+        LEFT JOIN revisions r ON r.id = (SELECT id FROM revisions WHERE change_id = c.id ORDER BY number DESC LIMIT 1)
+        LEFT JOIN workflow_runs w ON w.ticket_id = t.id
+        LEFT JOIN implementation_runs i ON i.plan_version_id = v.id
+        WHERE v.cancelled_at IS NULL
+          AND (v.id IS NOT NULL OR r.id IS NOT NULL OR w.ticket_id IS NOT NULL)
+          AND NOT (r.id IS NOT NULL AND r.plan_version_id IS v.id AND r.state = 'approved'
+                   AND (r.published_pr_url IS NOT NULL OR r.adoption_json IS NOT NULL))
+        ORDER BY MAX(COALESCE(v.submitted_at, ''), COALESCE(r.submitted_at, ''),
+                     COALESCE(v.decided_at, ''), COALESCE(r.decided_at, '')) DESC, t.id")?;
+    let candidates = query.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<i64>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, Option<i64>>(5)?,
+            if matches!(row.get_ref(6)?, rusqlite::types::ValueRef::Null) {
+                Policy::default()
+            } else {
+                crate::checks::decode(row, 6)?
+            },
+            row.get::<_, Option<String>>(7)?,
+        ))
+    })?;
+    let mut sessions = Vec::new();
+    for candidate in candidates {
+        let (ticket, repo, plan, title, key, revision, policy, blocker) = candidate?;
+        let key = key.unwrap_or(ticket);
+        let mut row = Session {
+            lane: Lane::Waiting,
+            status: if policy.has(Stage::Plan) {
+                "Awaiting plan"
+            } else {
+                "Awaiting revision"
+            },
+            title: title.unwrap_or_else(|| key.clone()),
+            context: format!("{} · {key}", crate::git::repository(&repo).name),
+            detail: blocker,
+            link: None,
+        };
+        if let Some(id) = revision {
+            let review = revisions::get(&tx, id)?;
+            let entry = review.history.first().ok_or(Error::NotFound)?;
+            if entry.plan_version_id == plan && review.reviewable() {
+                row.title = entry
+                    .title
+                    .clone()
+                    .or_else(|| review.adoption.as_ref().map(|source| source.title.clone()))
+                    .unwrap_or(row.title);
+                row.link = Some((format!("/revisions/{id}"), "Open code review"));
+                row.detail = None;
+                (row.lane, row.status) = match entry.state.as_str() {
+                    "approved" => (Lane::Attention, "Ready to publish"),
+                    "changes_requested" if review.adoption.is_none() => {
+                        (Lane::Waiting, "Awaiting revised code")
+                    }
+                    "changes_requested" => continue,
+                    _ if workflow::checking(&review.checks) => {
+                        row.detail = Some(check_progress(&review.checks));
+                        (Lane::Active, "Code checks")
+                    }
+                    _ if review.fixing => (Lane::Active, "Agent revising"),
+                    _ if review.can_decide(id) => (Lane::Attention, "Review code"),
+                    _ if review
+                        .checks
+                        .iter()
+                        .any(|c| matches!(c.status, Status::Failed | Status::Errored)) =>
+                    {
+                        (Lane::Attention, "Code findings need attention")
+                    }
+                    _ => continue,
+                };
+                sessions.push(row);
+                continue;
+            }
+        }
+        if let Some(id) = plan {
+            let plan = store::get(&tx, id)?;
+            row.link = Some((format!("/reviews/{id}"), "Open plan"));
+            (row.lane, row.status) =
+                if plan.decision == Decision::Pending && workflow::checking(&plan.checks) {
+                    row.detail = Some(check_progress(&plan.checks));
+                    (Lane::Active, "Plan checks")
+                } else if plan.decision == Decision::Pending && policy.has(Stage::ApprovePlan) {
+                    (Lane::Attention, "Review plan")
+                } else if let Decision::ChangesRequested { .. } = plan.decision {
+                    (Lane::Waiting, "Awaiting revised plan")
+                } else {
+                    (Lane::Waiting, "Awaiting revision")
+                };
+        }
+        if row.lane == Lane::Waiting && row.detail.is_some() {
+            (row.lane, row.status) = (Lane::Attention, "Implementation blocked");
+        }
+        sessions.push(row);
+    }
+    Ok(sessions)
+}

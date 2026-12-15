@@ -468,7 +468,7 @@ impl Revision {
         })
     }
 
-    fn reviewable(&self) -> bool {
+    pub(crate) fn reviewable(&self) -> bool {
         self.adoption.is_some()
             || self.planless
             || self

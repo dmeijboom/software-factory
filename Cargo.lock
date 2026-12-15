@@ -1111,6 +1111,7 @@ dependencies = [
  "axum",
  "base64",
  "clap",
+ "futures-util",
  "jiff",
  "maud",
  "pulldown-cmark",

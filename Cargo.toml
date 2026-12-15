@@ -8,6 +8,7 @@ anyhow = "1"
 axum = "0.8"
 base64 = "0.23"
 clap = { version = "4", features = ["derive", "env"] }
+futures-util = { version = "0.3", default-features = false }
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-zoneinfo"] }
 maud = "0.27"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

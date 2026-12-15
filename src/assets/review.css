@@ -932,3 +932,45 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
   background: var(--card);
 }
 .plan-attachments > ul:not(.plan-attachment-list) { font-size: .875rem; overflow-wrap: anywhere; }
+
+.command-room-connection { margin-bottom: 1rem; }
+.command-room-grid {
+  display: grid;
+  gap: 1rem;
+  align-items: start;
+}
+@media (min-width: 56rem) {
+  .command-room-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.command-room-lane {
+  display: grid;
+  gap: .75rem;
+  padding: .875rem;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+}
+.command-room-lane h2 {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .5rem;
+  font-size: 1rem;
+  font-weight: 650;
+}
+.command-room-empty { padding-block: .375rem; }
+.command-room-session {
+  display: grid;
+  justify-items: start;
+  gap: .625rem;
+  padding: .875rem;
+  overflow-wrap: anywhere;
+}
+.command-room-session > header {
+  justify-self: stretch;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+  gap: .3rem;
+}
+.command-room-session h3 { font-weight: 650; }
+.command-room-session .badge { justify-self: start; height: auto; white-space: normal; }

@@ -186,7 +186,10 @@ pub async fn home(
         html! {
             header.review-title.directory-heading {
                 h1 { "Reviews" }
-                (button_link("Adopt GitHub PR", "/adopt", None))
+                div.related-review {
+                    (button_link("Command Room", "/command-room", None))
+                    (button_link("Adopt GitHub PR", "/adopt", None))
+                }
             }
             @if has_reviews {
                 form.directory-filters method="get" action="/" aria-label="Filter reviews" {
