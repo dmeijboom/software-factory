@@ -974,3 +974,56 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 }
 .command-room-session h3 { font-weight: 650; }
 .command-room-session .badge { justify-self: start; height: auto; white-space: normal; }
+
+.command-room-top {
+  display: grid;
+  align-items: start;
+  gap: 1rem;
+}
+@media (min-width: 56rem) {
+  .command-room-top { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+}
+.command-room-panel {
+  display: block;
+  padding: 0;
+  overflow: clip;
+  overflow-wrap: anywhere;
+}
+.command-room-panel > header {
+  display: block;
+  padding: .875rem 1rem;
+  background: var(--muted);
+}
+.command-room-panel h2, .command-room-workflows {
+  font-size: 1.125rem;
+  font-weight: 650;
+}
+.command-room-panel-empty, .command-room-queue li, .command-room-feed li {
+  padding: .75rem 1rem;
+  border-top: 1px solid var(--border);
+}
+.command-room-queue li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem 1rem;
+}
+.command-room-queue li > div { flex: 1 1 16rem; }
+.command-room-queue h3 { font-weight: 650; }
+.command-room-task { color: var(--warning-ink); font-size: .8125rem; font-weight: 650; }
+.command-room-reason { font-size: .875rem; margin-top: .25rem; }
+.command-room-event {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .125rem .625rem;
+}
+.command-room-feed a, .command-room-panel-empty a {
+  color: var(--interactive);
+  font-size: .875rem;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+.command-room-feed time { white-space: nowrap; }
+.command-room-workflows { margin-block: 1.5rem .75rem; }

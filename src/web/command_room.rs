@@ -25,7 +25,7 @@ use super::{
 };
 
 pub(super) async fn page(State(db): State<Store>) -> Result<Html<String>, WebError> {
-    let board = snapshot(&db).await?;
+    let board = snapshot(&db).await?.render();
     Ok(review_layout(
         "Command Room",
         html! {
@@ -50,7 +50,7 @@ pub(super) async fn events(
     let mut timer = tokio::time::interval(Duration::from_secs(3));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     Sse::new(stream::unfold(
-        (db, timer, String::new()),
+        (db, timer, None),
         |(db, mut timer, mut previous)| async move {
             loop {
                 timer.tick().await;
@@ -61,10 +61,11 @@ pub(super) async fn events(
                         return None;
                     }
                 };
-                let board = board.into_string();
-                if board != previous {
-                    let event = Event::default().event("board").data(&board);
-                    previous = board;
+                if previous.as_ref() != Some(&board) {
+                    let event = Event::default()
+                        .event("board")
+                        .data(board.render().into_string());
+                    previous = Some(board);
                     return Some((Ok(event), (db, timer, previous)));
                 }
             }
@@ -73,33 +74,157 @@ pub(super) async fn events(
     .keep_alive(KeepAlive::default())
 }
 
-async fn snapshot(db: &Store) -> Result<Markup, Error> {
-    let sessions = db.run(|conn| sessions(conn)).await?;
-    Ok(html! {
-        div.command-room-grid {
-            @for (lane, heading, empty) in [
-                (Lane::Attention, "Needs you", "No decisions or blockers right now."),
-                (Lane::Active, "Agent activity", "No checks or revision rework in progress."),
-                (Lane::Waiting, "Awaiting submission", "No workflows awaiting a plan or revision."),
-            ] {
-                @let rows = sessions.iter().filter(|row| row.lane == lane).collect::<Vec<_>>();
-                section.command-room-lane aria-label=(heading) {
-                    h2 { (heading) " " (badge(rows.len(), "outline", None)) }
-                    @if rows.is_empty() { p.command-room-empty.review-meta { (empty) } }
-                    @for row in rows {
-                        (card(Some("command-room-session"), None, html! {
-                            (badge(row.status, "outline", Some(lane.color())))
-                            h3 { (&row.title) }
-                            p.review-meta { (&row.context) }
-                        }, html! {
-                            @if let Some(detail) = &row.detail { p.review-meta { (detail) } }
-                            @if let Some((href, label)) = &row.link { (button_link(label, href, None)) }
-                        }))
+#[derive(PartialEq)]
+struct Board {
+    sessions: Vec<Session>,
+    activity: Vec<Activity>,
+}
+
+#[derive(PartialEq)]
+struct Activity {
+    label: String,
+    title: String,
+    href: Option<String>,
+    at: String,
+    number: Option<i64>,
+}
+
+async fn snapshot(db: &Store) -> Result<Board, Error> {
+    db.run(|conn| {
+        let tx = conn.transaction()?;
+        Ok(Board {
+            sessions: sessions(&tx)?,
+            activity: activity(&tx)?,
+        })
+    })
+    .await
+}
+
+fn activity(conn: &Connection) -> Result<Vec<Activity>, Error> {
+    let mut statement = conn.prepare(
+        "SELECT a.label, COALESCE(r.title, json_extract(r.adoption_json, '$.title'),
+        v.ticket_title, v.ticket_key, a.ticket_id), a.occurred_at, a.revision_id, a.plan_id, COALESCE(r.number, v.number)
+        FROM command_room_activity a
+        LEFT JOIN versions v ON v.id = a.plan_id
+        LEFT JOIN revisions r ON r.id = a.revision_id
+        ORDER BY a.id DESC LIMIT 5",
+    )?;
+    let rows = statement.query_map([], |row| {
+        let revision: Option<i64> = row.get(3)?;
+        let plan: Option<i64> = row.get(4)?;
+        Ok(Activity {
+            label: row.get(0)?,
+            title: row.get(1)?,
+            at: row.get(2)?,
+            number: row.get(5)?,
+            href: revision
+                .map(|id| format!("/revisions/{id}"))
+                .or_else(|| plan.map(|id| format!("/reviews/{id}"))),
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+impl Board {
+    fn render(&self) -> Markup {
+        let mut next = self
+            .sessions
+            .iter()
+            .rev()
+            .filter(|row| row.lane == Lane::Attention)
+            .collect::<Vec<_>>();
+        next.sort_by_key(|row| row.priority());
+        html! {
+            div.command-room-top {
+                div data-room-panel="next" {
+                    (card(Some("command-room-panel"), Some("command-room-next"), html! {
+                        h2 id="command-room-next" { "Do next" }
+                        p.review-meta { "Blockers first, then reviews and publication." }
+                    }, html! {
+                        @if next.is_empty() {
+                            p.command-room-panel-empty.review-meta { "Nothing needs your attention right now." }
+                        } @else {
+                            ol.command-room-queue {
+                                @for row in next.iter().take(3) {
+                                    li {
+                                        div {
+                                            p.command-room-task { (row.status) }
+                                            h3 { (&row.title) }
+                                            p.review-meta { (&row.context) }
+                                            p.command-room-reason { (row.reason()) }
+                                        }
+                                        @if let Some((href, _)) = &row.link {
+                                            (button_link(row.action(), href, None))
+                                        }
+                                    }
+                                }
+                            }
+                            @if next.len() > 3 {
+                                p.command-room-panel-empty.review-meta {
+                                    a href="#command-room-workflows" { (next.len() - 3) " more under Needs you ↓" }
+                                }
+                            }
+                        }
+                    }))
+                }
+                div data-room-panel="activity" {
+                    (card(Some("command-room-panel"), Some("command-room-activity"), html! {
+                        h2 id="command-room-activity" { "Recent activity" }
+                        p.review-meta { "Latest updates across Factory." }
+                    }, html! {
+                        @if self.activity.is_empty() {
+                            p.command-room-panel-empty.review-meta { "No activity recorded yet." }
+                        } @else {
+                            ul.command-room-feed {
+                                @for item in &self.activity {
+                                    li {
+                                        div.command-room-event {
+                                            span {
+                                                strong { (&item.label) }
+                                                @if let Some(number) = item.number {
+                                                    span.review-meta { " · v" (number) }
+                                                }
+                                            }
+                                            span.review-meta { (super::timestamp(&item.at)) }
+                                        }
+                                        @if let Some(href) = &item.href {
+                                            a href=(href) { (&item.title) }
+                                        } @else {
+                                            span { (&item.title) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }))
+                }
+            }
+            h2.command-room-workflows id="command-room-workflows" { "All open workflows" }
+            div.command-room-grid data-room-panel="workflows" {
+                @for (lane, heading, empty) in [
+                    (Lane::Attention, "Needs you", "No decisions or blockers right now."),
+                    (Lane::Active, "Agent activity", "No checks or revision rework in progress."),
+                    (Lane::Waiting, "Awaiting submission", "No workflows awaiting a plan or revision."),
+                ] {
+                    @let rows = self.sessions.iter().filter(|row| row.lane == lane).collect::<Vec<_>>();
+                    section.command-room-lane aria-label=(heading) {
+                        h2 { (heading) " " (badge(rows.len(), "outline", None)) }
+                        @if rows.is_empty() { p.command-room-empty.review-meta { (empty) } }
+                        @for row in rows {
+                            (card(Some("command-room-session"), None, html! {
+                                (badge(row.status, "outline", Some(lane.color())))
+                                h3 { (&row.title) }
+                                p.review-meta { (&row.context) }
+                            }, html! {
+                                @if let Some(detail) = &row.detail { p.review-meta { (detail) } }
+                                @if let Some((href, label)) = &row.link { (button_link(label, href, None)) }
+                            }))
+                        }
                     }
                 }
             }
         }
-    })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -119,6 +244,7 @@ impl Lane {
     }
 }
 
+#[derive(PartialEq)]
 struct Session {
     lane: Lane,
     status: &'static str,
@@ -126,6 +252,36 @@ struct Session {
     context: String,
     detail: Option<String>,
     link: Option<(String, &'static str)>,
+}
+
+impl Session {
+    fn priority(&self) -> u8 {
+        match self.status {
+            "Implementation blocked" => 0,
+            "Ready to publish" => 2,
+            _ => 1,
+        }
+    }
+
+    fn action(&self) -> &'static str {
+        match self.status {
+            "Review plan" => "Review plan",
+            "Review code" => "Review code",
+            _ => self
+                .link
+                .as_ref()
+                .map_or("Open workflow", |(_, label)| *label),
+        }
+    }
+
+    fn reason(&self) -> &str {
+        self.detail.as_deref().unwrap_or(match self.status {
+            "Review plan" => "Implementation is waiting for a plan decision.",
+            "Review code" => "The current revision is waiting for a review decision.",
+            "Ready to publish" => "The revision is approved but has no recorded pull request.",
+            _ => "Review the failed or errored checks before continuing.",
+        })
+    }
 }
 
 fn check_progress(checks: &[Check]) -> String {
@@ -140,9 +296,8 @@ fn check_progress(checks: &[Check]) -> String {
     format!("{running} running · {queued} queued")
 }
 
-fn sessions(conn: &mut Connection) -> Result<Vec<Session>, Error> {
-    let tx = conn.transaction()?;
-    let mut query = tx.prepare("SELECT t.id, t.repo, v.id, v.ticket_title, v.ticket_key,
+fn sessions(conn: &Connection) -> Result<Vec<Session>, Error> {
+    let mut query = conn.prepare("SELECT t.id, t.repo, v.id, v.ticket_title, v.ticket_key,
         r.id, w.policy, COALESCE(i.blocker, w.blocker)
         FROM tickets t
         LEFT JOIN versions v ON v.id = (SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1)
@@ -189,7 +344,7 @@ fn sessions(conn: &mut Connection) -> Result<Vec<Session>, Error> {
             link: None,
         };
         if let Some(id) = revision {
-            let review = revisions::get(&tx, id)?;
+            let review = revisions::get(conn, id)?;
             let entry = review.history.first().ok_or(Error::NotFound)?;
             if entry.plan_version_id == plan && review.reviewable() {
                 row.title = entry
@@ -225,7 +380,7 @@ fn sessions(conn: &mut Connection) -> Result<Vec<Session>, Error> {
             }
         }
         if let Some(id) = plan {
-            let plan = store::get(&tx, id)?;
+            let plan = store::get(conn, id)?;
             row.link = Some((format!("/reviews/{id}"), "Open plan"));
             (row.lane, row.status) =
                 if plan.decision == Decision::Pending && workflow::checking(&plan.checks) {
@@ -245,4 +400,42 @@ fn sessions(conn: &mut Connection) -> Result<Vec<Session>, Error> {
         sessions.push(row);
     }
     Ok(sessions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_ranks_blockers_before_reviews_and_limits_results() {
+        let sessions = [
+            (Lane::Attention, "Ready to publish", "Publish this"),
+            (Lane::Attention, "Review plan", "Newer approval"),
+            (Lane::Active, "Code checks", "Still running"),
+            (Lane::Attention, "Review code", "Older approval"),
+            (Lane::Attention, "Implementation blocked", "Unblock this"),
+        ]
+        .into_iter()
+        .map(|(lane, status, title)| Session {
+            lane,
+            status,
+            title: title.into(),
+            context: String::new(),
+            detail: None,
+            link: None,
+        })
+        .collect();
+        let board = Board {
+            sessions,
+            activity: Vec::new(),
+        }
+        .render()
+        .into_string();
+        let (_, queue) = board.split_once("class=\"command-room-queue\"").unwrap();
+        let (queue, _) = queue.split_once("</ol>").unwrap();
+        let positions = ["Unblock this", "Older approval", "Newer approval"]
+            .map(|title| queue.find(title).unwrap());
+        assert!(positions[0] < positions[1] && positions[1] < positions[2]);
+        assert!(!queue.contains("Publish this") && !queue.contains("Still running"));
+    }
 }

@@ -3208,7 +3208,11 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
         .run(|conn| {
             let mut input = submission("command-room", None, "A plan");
             input.kaneo.title = Some("Review <this>".into());
-            Ok(submit(conn, input)?.version)
+            let version = submit(conn, input)?.version;
+            conn.execute("INSERT INTO checks (plan_version_id, kind, name, status, profile_json, git_dir, adr_paths_json)
+                VALUES (?1, 'agent', 'test-1', 'queued', '{}', '', '[]'),
+                       (?1, 'agent', 'test-2', 'running', '{}', '', '[]')", [version])?;
+            Ok(version)
         })
         .await?;
     let app = web::router(db.clone(), vec!["localhost".into()], None);
@@ -3228,7 +3232,10 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     let html = String::from_utf8(to_bytes(page.into_body(), 100_000).await?.to_vec())?;
     assert!(html.contains("Review &lt;this&gt;"));
     assert!(html.contains(&format!("href=\"/reviews/{version}\"")));
-    let response = app.oneshot(request("/command-room/events")?).await?;
+    let response = app
+        .clone()
+        .oneshot(request("/command-room/events")?)
+        .await?;
     assert_eq!(response.headers()["content-type"], "text/event-stream");
     let mut stream = response.into_body().into_data_stream();
     let next = |mut stream: axum::body::BodyDataStream| async move {
@@ -3239,7 +3246,20 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     };
     let (incoming, event) = next(stream).await?;
     stream = incoming;
-    assert!(event.contains("event: board") && event.contains("Review plan"));
+    assert!(event.contains("event: board") && event.contains("Plan checks"));
+    assert!(event.contains("Plan submitted") && !event.contains("Review plan"));
+    db.run(move |conn| {
+        conn.execute(
+            "UPDATE checks SET status = 'passed' WHERE plan_version_id = ?1",
+            [version],
+        )?;
+        Ok(())
+    })
+    .await?;
+    let (incoming, event) = next(stream).await?;
+    stream = incoming;
+    assert!(event.contains("Review plan"));
+    assert_eq!(event.matches("Plan checks finished").count(), 1);
     db.run(move |conn| {
         store::decide(conn, version, Decision::Approved, "Reviewer")?;
         crate::implementation::report(
@@ -3259,5 +3279,11 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     let (_, event) = next(stream).await?;
     assert!(event.contains("Implementation blocked") && event.contains("Missing test data"));
     assert!(!event.contains("Review plan"));
+    assert!(event.contains("Plan approved"));
+    let reloaded = app.oneshot(request("/command-room")?).await?;
+    let html = String::from_utf8(to_bytes(reloaded.into_body(), 100_000).await?.to_vec())?;
+    assert!(html.contains("Do next") && html.contains("Recent activity"));
+    assert!(html.contains("Plan checks finished") && html.contains("Plan approved"));
+    assert!(html.contains("Europe/Amsterdam"));
     Ok(())
 }
