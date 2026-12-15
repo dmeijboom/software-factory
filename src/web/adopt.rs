@@ -90,9 +90,15 @@ pub(super) async fn submit(
 #[derive(Deserialize)]
 struct Pull {
     title: String,
+    user: Option<PullAuthor>,
     body: Option<String>,
     head: Head,
     base: Base,
+}
+
+#[derive(Deserialize)]
+struct PullAuthor {
+    login: String,
 }
 
 #[derive(Deserialize)]
@@ -222,6 +228,9 @@ async fn adopt(
                     "UPDATE revisions SET source_branch = ?1 WHERE id = ?2 AND source_branch IS NOT ?1",
                     rusqlite::params![pull.head.branch, id],
                 )?;
+                if let Some(author) = pull.user {
+                    adoption::backfill_author(&tx, id, &author.login)?;
+                }
                 if let Some(config) = checks {
                     crate::check_worker::enqueue(&tx, &config, RunOwner::Revision(id), &root)?;
                 }
@@ -343,6 +352,7 @@ async fn adopt(
             pr_url,
             kaneo,
             title: pull.title,
+            author_login: pull.user.map(|author| author.login),
             summary,
         },
         worktree_root: root,

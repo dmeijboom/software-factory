@@ -2425,6 +2425,7 @@ IFS= read -r end || exit 0
             expected_revision, idempotency_key: key.into(),
             source: adoption::Source {
                 pr_url: "https://github.com/Example/Repo/pull/7".into(), title: "Add the feature".into(),
+                author_login: None,
                 kaneo: store::Kaneo { ticket_key: Some("ENG-7".into()), url: Some("https://kaneo.example/task/7".into()), ..Default::default() },
                 summary: "Adds a feature. [Open question](https://github.com/example/repo/pull/7#issuecomment-1). <example>".into(),
             },
@@ -2432,6 +2433,10 @@ IFS= read -r end || exit 0
         assert!(matches!(adoption::submit(conn, input("ticket-1", &target, None, "wrong-head"), SubmittedRoot, None), Err(Error::Conflict(_))));
         let first = adoption::submit(conn, input("ticket-1", &head, None, "first"), SubmittedRoot, None)?;
         assert_eq!(first.plan_version_id, None);
+        assert_eq!(first.adoption.as_ref().and_then(|source| source.author_login.as_deref()), None);
+        adoption::backfill_author(conn, first.revision_id, "octocat")?;
+        adoption::backfill_author(conn, first.revision_id, "different-user")?;
+        assert_eq!(revisions::status(conn, first.revision_id)?.adoption.and_then(|source| source.author_login).as_deref(), Some("octocat"));
         assert_eq!(first.target_ref, "refs/heads/release/pr-checks");
         let mut wrong_source = input("ticket-1", &head, None, "first");
         wrong_source.source_branch = Some("different-branch".into());
@@ -2440,7 +2445,9 @@ IFS= read -r end || exit 0
         assert!(matches!(submit(conn, submission("plan", None, "Plan")), Err(Error::Conflict(_))));
         assert_eq!(adoption::submit(conn, input("ticket-1", &head, None, "first"), SubmittedRoot, None)?.revision_id, first.revision_id);
         assert!(matches!(adoption::submit(conn, input("ticket-2", &head, None, "other"), SubmittedRoot, None), Err(Error::Conflict(_))));
-        let latest = adoption::submit(conn, input("ticket-1", &head, Some(first.revision_id), "second"), SubmittedRoot, Some(&submit_config))?;
+        let mut next = input("ticket-1", &head, Some(first.revision_id), "second");
+        next.source.author_login = Some("octocat".into());
+        let latest = adoption::submit(conn, next, SubmittedRoot, Some(&submit_config))?;
         let owner = store::RunOwner::Revision(latest.revision_id);
         assert_eq!(latest.checks.len(), 3);
         assert!(latest.checks.iter().all(|check| check.name != "builtin:plan-alignment" && check.status == Status::Queued));
@@ -2485,6 +2492,11 @@ IFS= read -r end || exit 0
         if path != "/" {
             assert!(body.contains(&expected_head));
             assert!(body.contains("Sync PR"));
+            assert!(
+                body.contains(
+                    "on GitHub</span></a><span class=\"review-meta\">(by octocat)</span>"
+                )
+            );
             assert!(body.contains("<code>feature/publish</code>"));
             assert!(
                 body.contains(

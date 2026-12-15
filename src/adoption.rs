@@ -13,6 +13,9 @@ pub struct Source {
     pub kaneo: Kaneo,
     /// GitHub PR title.
     pub title: String,
+    /// GitHub login of the PR author (not the commit author or submitter).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author_login: Option<String>,
     /// Markdown: what changed, how it fits the ticket, and open issues. Cite PR and ticket sources.
     pub summary: String,
 }
@@ -78,6 +81,7 @@ pub fn submit(
         Some(&input.worktree_root),
         Some(&input.target_branch),
         Some(&input.source.title),
+        input.source.author_login.as_ref(),
         kaneo.ticket_key.as_ref(),
         kaneo.title.as_ref(),
         kaneo.url.as_ref(),
@@ -150,6 +154,13 @@ pub fn submit(
     ).optional()?;
     if let Some((id, predecessor_matches, source_branch)) = retry {
         let saved = revisions::status(&tx, id)?;
+        // Old callers may retry after Sync PR has filled in the author.
+        if input.source.author_login.is_none() {
+            input.source.author_login = saved
+                .adoption
+                .as_ref()
+                .and_then(|source| source.author_login.clone());
+        }
         if predecessor_matches
             && saved.adoption.as_ref() == Some(&input.source)
             && input
@@ -205,6 +216,15 @@ pub fn submit(
     let status = revisions::status(&tx, id)?;
     tx.commit()?;
     Ok(status)
+}
+
+pub(crate) fn backfill_author(conn: &Connection, id: i64, login: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE revisions SET adoption_json = json_set(adoption_json, '$.author_login', ?1)
+         WHERE id = ?2 AND adoption_json IS NOT NULL AND json_extract(adoption_json, '$.author_login') IS NULL",
+        params![login, id],
+    )?;
+    Ok(())
 }
 
 pub fn directory(conn: &Connection) -> Result<Vec<(String, String, Source)>, Error> {

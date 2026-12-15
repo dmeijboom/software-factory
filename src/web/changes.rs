@@ -607,6 +607,12 @@ fn render(
     let status = review_status(revision, entry);
     let (_, label, _) = status;
     let adoption = revision.adoption.as_ref();
+    let repository = html! {
+        (super::repository_link(&crate::git::repository(&revision.repo)))
+        @if let Some(login) = adoption.and_then(|source| source.author_login.as_deref()) {
+            span.review-meta { "(by " (login) ")" }
+        }
+    };
     let title = adoption
         .map(|source| source.title.as_str())
         .or_else(|| {
@@ -641,7 +647,7 @@ fn render(
         title,
         html! {
             @let ticket = adoption.map(|source| &source.kaneo).or_else(|| plan.map(|plan| &plan.kaneo));
-            (super::review_header(title, (ticket.and_then(|t| t.ticket_key.as_deref()).unwrap_or(&revision.ticket_id), ticket.and_then(|t| t.url.as_deref())), &crate::git::repository(&revision.repo), plan, format!("Code r{}", entry.number), status, html! {}))
+            (super::review_header(title, (ticket.and_then(|t| t.ticket_key.as_deref()).unwrap_or(&revision.ticket_id), ticket.and_then(|t| t.url.as_deref())), repository, plan, format!("Code r{}", entry.number), status, html! {}))
             @if let Some(plan) = superseded_plan {
                 (review_notice(
                     "A newer plan supersedes this review",
