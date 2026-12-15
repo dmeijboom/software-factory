@@ -30,6 +30,7 @@ in
     difftastic
     fd
     git
+    gh
     python314
     ripgrep
     uv

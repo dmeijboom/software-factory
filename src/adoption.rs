@@ -35,7 +35,7 @@ pub struct Submission {
     pub idempotency_key: String,
 }
 
-fn pull(url: &str) -> Option<(String, u64)> {
+pub(crate) fn pull(url: &str) -> Option<(String, u64)> {
     let (repo, number) = url
         .strip_prefix("https://github.com/")?
         .split_once("/pull/")?;

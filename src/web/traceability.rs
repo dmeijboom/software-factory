@@ -12,14 +12,23 @@ use tokio::{io::AsyncWriteExt, process::Command};
 use crate::store::{Error, Store};
 
 pub(super) async fn ticket(State(db): State<Store>, Path(ticket): Path<String>) -> Response {
-    image(db, Some(ticket), None).await
+    image(db, Some(ticket), None, false).await
 }
 
 pub(super) async fn revision(State(db): State<Store>, Path(revision): Path<i64>) -> Response {
-    image(db, None, Some(revision)).await
+    image(db, None, Some(revision), false).await
 }
 
-async fn image(db: Store, ticket: Option<String>, revision: Option<i64>) -> Response {
+pub(super) async fn download(State(db): State<Store>, Path(revision): Path<i64>) -> Response {
+    image(db, None, Some(revision), true).await
+}
+
+async fn image(
+    db: Store,
+    ticket: Option<String>,
+    revision: Option<i64>,
+    download: bool,
+) -> Response {
     let svg = db
         .run(move |conn| {
             let tx = conn.transaction()?;
@@ -37,7 +46,11 @@ async fn image(db: Store, ticket: Option<String>, revision: Option<i64>) -> Resp
                 (header::CONTENT_TYPE, "image/png"),
                 (
                     header::CONTENT_DISPOSITION,
-                    "inline; filename=\"factory-traceability.png\"",
+                    if download {
+                        "attachment; filename=\"factory-traceability.png\""
+                    } else {
+                        "inline; filename=\"factory-traceability.png\""
+                    },
                 ),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
@@ -108,11 +121,11 @@ fn load(conn: &Connection, ticket: Option<&str>, revision: Option<i64>) -> Resul
     let ticket = if let Some(revision) = revision {
         let (ticket, publishable): (String, bool) = conn
             .query_row(
-                "SELECT c.ticket_id, r.state = 'approved' AND EXISTS (
+                "SELECT c.ticket_id, r.state = 'approved' AND ((r.plan_version_id IS NULL AND r.adoption_json IS NOT NULL AND c.pr_url IS NOT NULL) OR EXISTS (
                 SELECT 1 FROM versions v WHERE v.id = r.plan_version_id
                 AND v.state = 'approved' AND v.cancelled_at IS NULL AND v.git_commit IS NOT NULL
                 AND v.number = (SELECT MAX(number) FROM versions WHERE ticket_id = c.ticket_id)
-             ) AND r.number = (SELECT MAX(number) FROM revisions WHERE change_id = c.id)
+             )) AND r.number = (SELECT MAX(number) FROM revisions WHERE change_id = c.id)
              FROM revisions r JOIN changes c ON c.id = r.change_id WHERE r.id = ?1",
                 [revision],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -121,7 +134,7 @@ fn load(conn: &Connection, ticket: Option<&str>, revision: Option<i64>) -> Resul
             .ok_or(Error::NotFound)?;
         if !publishable {
             return Err(Error::Conflict(
-                "A PR image requires the latest approved code revision under the current approved plan.",
+                "A PR image requires the latest approved adopted revision or the latest approved code revision under the current approved plan.",
             ));
         }
         ticket

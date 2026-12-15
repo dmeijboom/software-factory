@@ -58,7 +58,7 @@
             FACTORY_TRACE_FONTCONFIG = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
             buildInputs = [ pkgs.sqlite ];
             postFixup = ''
-              wrapProgram "$out/bin/${manifest.package.name}" --set-default TZDIR "$TZDIR" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.ripgrep pkgs.fd pkgs.difftastic ]}
+              wrapProgram "$out/bin/${manifest.package.name}" --set-default TZDIR "$TZDIR" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.gh pkgs.ripgrep pkgs.fd pkgs.difftastic ]}
               ln -s ${manifest.package.name} "$out/bin/agents"
             '';
             meta.mainProgram = manifest.package.name;

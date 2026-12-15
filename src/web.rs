@@ -1,3 +1,4 @@
+mod adopt;
 mod changes;
 pub(crate) mod components;
 mod diff;
@@ -24,6 +25,7 @@ use crate::{
 pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>) -> Router {
     Router::new()
         .route("/", get(crate::directory::home))
+        .route("/adopt", get(adopt::form).post(adopt::submit))
         .route(
             "/assets/mermaid.js",
             get(async || js(include_str!("assets/mermaid.min.js"))),
@@ -59,6 +61,10 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
         .route(
             "/revisions/{revision}/traceability.png",
             get(traceability::revision),
+        )
+        .route(
+            "/revisions/{revision}/traceability-download",
+            get(traceability::download),
         )
         .route("/revisions/{revision}", get(changes::review))
         .route("/revisions/{revision}/patch", get(changes::download_patch))

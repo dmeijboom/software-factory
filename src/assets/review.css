@@ -352,7 +352,18 @@ main.shell {
   background: var(--card);
 }
 main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
-.directory-heading { margin-bottom: .875rem; }
+.directory-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  margin-bottom: .875rem;
+}
+.adopt-card { max-width: 42rem; }
+.adopt-card h1 { font-size: 1.25rem; font-weight: 600; }
+.adopt-form { display: grid; gap: .875rem; justify-items: start; }
+.adopt-form .field { width: 100%; }
 .directory-search { grid-column: 1 / -1; }
 .directory-filters .select { min-width: 0; width: 100%; }
 .directory-count { margin-bottom: .5rem; }

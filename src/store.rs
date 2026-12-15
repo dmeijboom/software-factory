@@ -297,6 +297,16 @@ pub enum ReviewUpdate {
 pub struct Store(PathBuf);
 
 impl Store {
+    pub(crate) fn web_private_repos_path(&self) -> PathBuf {
+        self.0.with_file_name("web-private-repos")
+    }
+
+    pub(crate) fn adoption_dir(&self) -> PathBuf {
+        let mut path = self.0.as_os_str().to_os_string();
+        path.push(".adopted");
+        path.into()
+    }
+
     pub fn open(path: PathBuf) -> anyhow::Result<Self> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;

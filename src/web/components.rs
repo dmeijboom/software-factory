@@ -47,7 +47,7 @@ pub(crate) fn submit_button(
     }
 }
 
-pub(super) fn button_link(label: impl Render, href: &str, class: Option<&str>) -> Markup {
+pub(crate) fn button_link(label: impl Render, href: &str, class: Option<&str>) -> Markup {
     let style = ButtonStyle::CompactOutline;
     html! {
         a class={ "btn" @if let Some(class) = class { " " (class) } } data-variant=[style.variant()] data-size=[style.size()] href=(href) { (label) }

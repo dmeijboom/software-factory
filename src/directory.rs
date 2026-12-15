@@ -11,7 +11,7 @@ use crate::{
     store::{self, REVIEW_STATES, Store},
     web::{
         WebError,
-        components::{ButtonStyle, card, submit_button},
+        components::{ButtonStyle, button_link, card, submit_button},
         repository_link, review_layout,
     },
 };
@@ -116,7 +116,10 @@ pub async fn home(
     Ok(review_layout(
         "Reviews",
         html! {
-            header.review-title.directory-heading { h1 { "Reviews" } }
+            header.review-title.directory-heading {
+                h1 { "Reviews" }
+                (button_link("Adopt GitHub PR", "/adopt", None))
+            }
             @if has_reviews {
                 form.directory-filters method="get" action="/" aria-label="Filter reviews" {
                     div.field.directory-search {
@@ -160,7 +163,7 @@ pub async fn home(
                         p { a href="/" { "Clear filters" } }
                     } @else {
                         h2 { "No reviews yet" }
-                        p { "Submit a plan or adopt a GitHub PR from Pi to start a review." }
+                        p { "Submit a plan from Pi or adopt a GitHub PR to start a review." }
                     }
                 }, html! {}))
             } @else if active_count > 0 {

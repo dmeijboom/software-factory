@@ -2275,6 +2275,58 @@ async fn factory_persists_implementation_continuations_and_yields_to_code_review
 }
 
 #[tokio::test]
+async fn web_adoption_form_validates_url_and_origin() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("factory.db"))?;
+    let app = web::router(db, vec!["localhost".into()], None);
+    for (path, expected) in [
+        ("/", "Adopt GitHub PR"),
+        ("/adopt", "GitHub pull request URL"),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("host", "localhost")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?
+                .contains(expected)
+        );
+    }
+    for (origin, expected) in [
+        ("http://different-host", StatusCode::FORBIDDEN),
+        ("http://localhost", StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/adopt")
+                    .header("host", "localhost")
+                    .header("origin", origin)
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(
+                        "pr_url=https%3A%2F%2Fexample.com%2Fowner%2Frepo%2Fpull%2F1",
+                    ))?,
+            )
+            .await?;
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::UNPROCESSABLE_ENTITY {
+            let html = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
+            assert!(html.contains("Use a GitHub pull request URL"));
+            assert!(html.contains("https://example.com/owner/repo/pull/1"));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn adopt_and_review_a_pinned_pr_without_a_plan() -> anyhow::Result<()> {
     use crate::{adoption, git::RequesterWorktree::SubmittedRoot, revisions};
     let dir = tempfile::tempdir()?;
@@ -2357,7 +2409,19 @@ async fn adopt_and_review_a_pinned_pr_without_a_plan() -> anyhow::Result<()> {
             assert!(body.contains("&lt;example&gt;"));
         }
     }
+    let get = |path: String| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(path)
+                .header("host", "localhost")
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let image = format!("/revisions/{id}/traceability.png");
+    assert_eq!(get(image.clone()).await?.status(), StatusCode::CONFLICT);
     let response = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -2372,6 +2436,29 @@ async fn adopt_and_review_a_pinned_pr_without_a_plan() -> anyhow::Result<()> {
         revisions::wait(&db, "ticket-1".into(), id, None, std::time::Duration::ZERO).await?;
     assert_eq!(reviewed.decision, Decision::Approved);
     assert_eq!(reviewed.head_sha, expected_head);
+    let response = get(format!("/revisions/{id}")).await?;
+    let html = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
+    assert!(html.contains("View traceability image") && html.contains("Download PNG"));
+    for (path, disposition) in [
+        (image, "inline"),
+        (
+            format!("/revisions/{id}/traceability-download"),
+            "attachment",
+        ),
+    ] {
+        let response = get(path).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert_eq!(
+            response.headers()["content-disposition"],
+            format!("{disposition}; filename=\"factory-traceability.png\"")
+        );
+        assert!(
+            to_bytes(response.into_body(), 1_000_000)
+                .await?
+                .starts_with(b"\x89PNG\r\n\x1a\n")
+        );
+    }
     Ok(())
 }
 

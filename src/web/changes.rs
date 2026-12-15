@@ -555,6 +555,10 @@ fn render(
                 div.related-review {
                     (badge("Adopted from GitHub", "outline", None))
                     (button_link("Open original PR →", &source.pr_url, None))
+                    @if latest && entry.state == "approved" {
+                        (button_link("View traceability image", &format!("{path}/traceability.png"), None))
+                        (button_link("Download PNG", &format!("{path}/traceability-download"), None))
+                    }
                 }
             }
             @if let Some(plan) = superseded_plan {
@@ -707,7 +711,7 @@ fn adoption_summary(
         Some("adoption-summary"),
         html! {
             h2 id="adoption-summary" { "Adopted PR summary" }
-            p { "Reconstructed from the PR and ticket for commit " (super::commit_chip(&revision.head_sha)) ". No Factory plan was created." }
+            p { "Source details for commit " (super::commit_chip(&revision.head_sha)) ". No Factory plan was created." }
         },
         html! {
             div {
@@ -718,6 +722,7 @@ fn adoption_summary(
                 }
                 button.btn type="button" data-copy="github-summary" { "Copy GitHub summary" }
                 span.review-meta role="status" {}
+
             }
         },
     )
