@@ -551,16 +551,6 @@ fn render(
         html! {
             @let ticket = adoption.map(|source| &source.kaneo).or_else(|| plan.map(|plan| &plan.kaneo));
             (super::review_header(title, (ticket.and_then(|t| t.ticket_key.as_deref()).unwrap_or(&revision.ticket_id), ticket.and_then(|t| t.url.as_deref())), &crate::git::repository(&revision.repo), plan, format!("Code r{}", entry.number), status, html! {}))
-            @if let Some(source) = adoption {
-                div.related-review {
-                    (badge("Adopted from GitHub", "outline", None))
-                    (button_link("Open original PR →", &source.pr_url, None))
-                    @if latest && entry.state == "approved" {
-                        (button_link("View traceability image", &format!("{path}/traceability.png"), None))
-                        (button_link("Download PNG", &format!("{path}/traceability-download"), None))
-                    }
-                }
-            }
             @if let Some(plan) = superseded_plan {
                 (review_notice(
                     "A newer plan supersedes this review",
@@ -573,6 +563,16 @@ fn render(
             }
             div.review-grid {
                 div.review-content {
+                    @if let Some(source) = adoption {
+                        div.related-review {
+                            (badge("Adopted from GitHub", "outline", None))
+                            @if latest && entry.state == "approved" {
+                                (button_link("View traceability image", &format!("{path}/traceability.png"), None))
+                                (button_link("Download PNG", &format!("{path}/traceability-download"), None))
+                            }
+                            (button_link("Open original PR →", &source.pr_url, Some("original-pr-link")))
+                        }
+                    }
                     nav.review-tabs.revision-tabs aria-label="Revision content" {
                         (review_tab("Overview", &link(&Tab::Overview), query.tab == Tab::Overview, None))
                         (review_tab("Revisions", &link(&Tab::Revisions), query.tab == Tab::Revisions, Some(revision.history.len())))

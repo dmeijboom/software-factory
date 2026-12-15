@@ -87,6 +87,7 @@ main.shell {
   gap: .5rem;
   font-size: .875rem;
 }
+.original-pr-link { margin-inline-start: auto; }
 .review-crumbs { color: var(--muted-foreground); overflow-wrap: anywhere; }
 .review-crumbs a, .repository-link { text-decoration: none; }
 .review-crumbs a:hover, .repository-link:hover { color: var(--interactive); background: var(--accent); }
