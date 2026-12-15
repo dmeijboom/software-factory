@@ -840,6 +840,71 @@ pub async fn checkout_review_tree(
     Ok(())
 }
 
+pub fn snapshot_adr_paths(root: &str, commit: &str) -> Result<(Vec<String>, bool), &'static str> {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+    };
+    const MAX_ADRS: usize = 16;
+    let error = "Could not discover ADRs in the recorded commit.";
+    if !full_sha(commit) {
+        return Err(error);
+    }
+    let mut child = snapshot_git(root)
+        .args([
+            "ls-tree",
+            "-r",
+            "-z",
+            commit,
+            "--",
+            "ADR.md",
+            "adr",
+            "adrs",
+            "docs/adr",
+            "docs/adrs",
+            "docs/architecture/decisions",
+            "docs/decisions",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| error)?;
+    let records = BufReader::new(child.stdout.take().ok_or(error)?).split(0);
+    let mut paths = Vec::new();
+    let mut truncated = false;
+    let read: Result<(), &str> = (|| {
+        for record in records {
+            let record = record.map_err(|_| error)?;
+            let Ok(entry) = std::str::from_utf8(&record) else {
+                continue;
+            };
+            let (metadata, path) = entry.split_once('\t').ok_or(error)?;
+            if !metadata.starts_with("100")
+                || !path.to_ascii_lowercase().ends_with(".md")
+                || path.len() > 512
+                || path.chars().any(char::is_control)
+            {
+                continue;
+            }
+            if paths.len() == MAX_ADRS {
+                truncated = true;
+                break;
+            }
+            paths.push(path.to_owned());
+        }
+        Ok(())
+    })();
+    if truncated || read.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|_| error)?;
+    read?;
+    if !truncated && !status.success() {
+        return Err(error);
+    }
+    Ok((paths, truncated))
+}
+
 pub fn snapshot_document(root: &str, commit: &str, path: &str) -> Result<String, &'static str> {
     use std::{io::Read, process::Stdio};
     const MAX: u64 = 32 * 1024;

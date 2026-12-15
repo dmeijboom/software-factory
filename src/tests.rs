@@ -1409,6 +1409,18 @@ if [ -e feature.txt ]; then
 else
   case "$prompt" in *'\"diff\"'*|*'diff --git'*) exit 1 ;; esac
 fi
+case "$*" in
+  *'Review the submitted plan against the architecture decision records'*)
+    case "$prompt" in
+      *'base_adrs\":[{\"path\":\"ADR.md\",\"text\":\"approved constraint\"}]'*'base_adrs_truncated\":false'*) ;;
+      *) exit 1 ;;
+    esac
+    printf '%s\n' '{"type":"response","id":"review","success":true,"data":{"disposition":"started"}}'
+    printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"The plan respects the ADR.\",\"findings\":[],\"relevant_adrs\":[\"ADR.md\",\"missing.md\"]}"}]}}'
+    printf '%s\n' '{"type":"agent_settled","aborted":false}'
+    IFS= read -r end || exit 0
+    exit 0 ;;
+esac
 if [ -e package-lock.json ]; then
   case "$prompt" in *'\"previous_human_feedback\"'*'Add a case'*'\"revision_id\":'*) ;; *) exit 1 ;; esac
   case "$*" in
@@ -1541,6 +1553,10 @@ on = "revision.submitted"
 agent = "adr-review"
 repositories = ["github:example/review-repo"]
 adr_paths = ["ADR.md"]
+[[workflows]]
+on = "plan.submitted"
+agent = "builtin:adr-review"
+repositories = ["github:example/review-repo"]
 [agents.plan-review]
 runner = "pi"
 model = "fixture/review-model"
@@ -1643,8 +1659,8 @@ repositories = ["github:example/review-repo"]
                 )?;
                 assert_eq!(retry.version, plan);
                 let runs = checks::list(conn, store::RunOwner::Plan(plan))?;
-                assert_eq!(runs.len(), 1);
-                assert_eq!(runs[0].status, Status::Queued);
+                assert_eq!(runs.len(), 2);
+                assert!(runs.iter().all(|run| run.status == Status::Queued));
                 assert!(revisions::latest_status(conn, "ticket-1")?.is_none());
                 assert!(matches!(
                     submit_revision(
@@ -1898,9 +1914,13 @@ repositories = ["github:example/review-repo"]
         let runs = db
             .run(move |conn| Ok(checks::list(conn, store::RunOwner::Plan(id))?))
             .await?;
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].status, Status::Failed, "{:?}", runs[0].error);
-        assert_eq!(runs[0].findings[0].title, finding);
+        assert_eq!(runs.len(), 2);
+        let check = &runs[0];
+        assert_eq!(check.name, "builtin:adr-review");
+        assert_eq!(check.status, Status::Passed, "{:?}", check.error);
+        assert!(check.findings.is_empty());
+        assert_eq!(runs[1].status, Status::Failed, "{:?}", runs[1].error);
+        assert_eq!(runs[1].findings[0].title, finding);
         let body = review_page(format!("/reviews/{id}?tab=checks")).await?;
         for value in [
             "Automated checks",
@@ -1914,6 +1934,11 @@ repositories = ["github:example/review-repo"]
         ] {
             assert!(body.contains(value), "missing {value}");
         }
+        assert!(body.contains("ADR review"));
+        assert!(body.contains("<span class=\"plan-attachment-name\">ADR.md</span>"));
+        assert!(body.contains("<p>approved constraint</p>"));
+        assert!(!body.contains("proposed constraint"));
+        assert!(!body.contains("missing.md"));
         assert!(!body.contains("ADR conflict"));
         assert!(!body.contains("Copy as markdown"));
         assert!(!body.contains("Refresh status"));

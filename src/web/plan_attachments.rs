@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::{
     extract::{Path, State},
     http::header,
@@ -27,33 +29,56 @@ pub(super) async fn image(
         .into_response())
 }
 
-pub(super) fn overview(version: &Version, documents: &[(i64, String)]) -> (Markup, bool) {
+#[derive(Default)]
+pub(super) struct Documents {
+    submitted: Vec<(i64, String)>,
+    adrs: BTreeMap<String, String>,
+}
+
+impl Documents {
+    pub(super) fn load(conn: &rusqlite::Connection, version: i64) -> rusqlite::Result<Self> {
+        use rusqlite::OptionalExtension;
+        Ok(Self {
+            submitted: attachments::markdown(conn, version)?,
+            adrs: conn.query_row(
+                "SELECT adr_references_json FROM checks WHERE plan_version_id = ?1 AND name = ?2 AND adr_references_json IS NOT NULL",
+                rusqlite::params![version, crate::agent_config::ADR_REVIEW],
+                |row| crate::checks::decode(row, 0),
+            ).optional()?.unwrap_or_default(),
+        })
+    }
+}
+
+fn document_link(name: &str, source: &str, diagrams: &mut bool) -> Markup {
+    let (document, has_diagrams) = markdown::render(source);
+    *diagrams |= has_diagrams;
+    html! {
+        details.plan-attachment-document {
+            summary.plan-attachment-link title=(name) {
+                span.plan-attachment-preview {
+                    svg viewBox="0 0 24 24" aria-hidden="true" {
+                        path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6" {}
+                    }
+                }
+                span.plan-attachment-name { (name) }
+                span.visually-hidden { " (Markdown)" }
+            }
+            div.plan-markdown { (document) }
+        }
+    }
+}
+
+pub(super) fn overview(version: &Version, documents: &Documents) -> (Markup, bool) {
     let mut diagrams = false;
     let markup = html! {
-        @if !version.attachments.is_empty() {
+        @if !version.attachments.is_empty() || !documents.adrs.is_empty() {
             section.plan-attachments aria-labelledby="plan-attachments-heading" {
                 h2 id="plan-attachments-heading" { "Links" }
                 ul.plan-attachment-list {
                     @for (position, attachment) in version.attachments.iter().enumerate() {
                         li {
-                            @if let Some(source) = documents.iter().find_map(|(index, source)| (*index == position as i64).then_some(source)) {
-                                @let document = {
-                                    let (document, has_diagrams) = markdown::render(source);
-                                    diagrams |= has_diagrams;
-                                    document
-                                };
-                                details.plan-attachment-document {
-                                    summary.plan-attachment-link title=(&attachment.name) {
-                                        span.plan-attachment-preview {
-                                            svg viewBox="0 0 24 24" aria-hidden="true" {
-                                                path d="M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6" {}
-                                            }
-                                        }
-                                        span.plan-attachment-name { (attachment.name) }
-                                        span.visually-hidden { " (Markdown)" }
-                                    }
-                                    div.plan-markdown { (document) }
-                                }
+                            @if let Some(source) = documents.submitted.iter().find_map(|(index, source)| (*index == position as i64).then_some(source)) {
+                                (document_link(&attachment.name, source, &mut diagrams))
                             } @else if let Some(url) = &attachment.url {
                                 a.plan-attachment-link href=(url) rel="noreferrer" title=(&attachment.name) {
                                     span.plan-attachment-preview {
@@ -74,6 +99,9 @@ pub(super) fn overview(version: &Version, documents: &[(i64, String)]) -> (Marku
                                 }
                             }
                         }
+                    }
+                    @for (path, source) in &documents.adrs {
+                        li { (document_link(path, source, &mut diagrams)) }
                     }
                 }
             }

@@ -123,6 +123,7 @@ struct Agent {
 #[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "kebab-case")]
 enum Builtin {
+    AdrReview,
     PlanAlignment,
     LanguageGo,
     LanguageRust,
@@ -144,13 +145,16 @@ struct BuiltinDefinition {
     path_globs: &'static [&'static str],
 }
 
+pub const ADR_REVIEW: &str = "builtin:adr-review";
+
 impl Builtin {
     const JAVASCRIPT_PATHS: &[&str] = &[
         "**/*.js", "**/*.jsx", "**/*.mjs", "**/*.cjs", "**/*.ts", "**/*.tsx", "**/*.mts",
         "**/*.cts",
     ];
 
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
+        Self::AdrReview,
         Self::PlanAlignment,
         Self::LanguageGo,
         Self::LanguageRust,
@@ -166,6 +170,13 @@ impl Builtin {
 
     fn definition(self) -> BuiltinDefinition {
         match self {
+            Self::AdrReview => BuiltinDefinition {
+                name: ADR_REVIEW,
+                title: "ADR review",
+                event: Event::PlanSubmitted,
+                prompt: include_str!("prompts/adr-review.md"),
+                path_globs: &[],
+            },
             Self::PlanAlignment => BuiltinDefinition {
                 name: "builtin:plan-alignment",
                 title: "Plan alignment",
@@ -489,6 +500,11 @@ impl Config {
                     }),
                 "invalid path_globs for {name}"
             );
+            ensure!(
+                event != Event::PlanSubmitted
+                    || (path_globs.is_empty() && settings.tools.as_ref().is_none_or(Vec::is_empty)),
+                "plan workflow for {name} requires empty tools and path_globs"
+            );
             builtin_agents.insert(name, (event, enabled));
             profiles.insert(
                 name.to_owned(),
@@ -496,6 +512,9 @@ impl Config {
                     runner: Runner::Pi,
                     model,
                     tools: settings.tools.unwrap_or_else(|| {
+                        if event == Event::PlanSubmitted {
+                            return Vec::new();
+                        }
                         let mut tools = vec![Tool::Read, Tool::Grep, Tool::Find, Tool::Ls];
                         if matches!(
                             builtin,
@@ -660,7 +679,15 @@ repositories = ["github:example/repo"]
             .agents
             .context("missing config")?;
         assert_eq!(config.max_concurrent_checks, 2);
-        assert_eq!(config.workflows.len(), 9);
+        assert_eq!(config.workflows.len(), 10);
+        let adr = config
+            .workflows
+            .iter()
+            .find(|workflow| workflow.agent == ADR_REVIEW)
+            .context("missing ADR review")?;
+        assert_eq!(adr.event, Event::PlanSubmitted);
+        assert!(adr.repositories.is_empty());
+        assert!(adr.profile.tools.is_empty());
         let rust = &config.workflows[0];
         assert_eq!(rust.agent, "builtin:language-rust");
         assert_eq!(rust.profile.timeout_seconds, 42);

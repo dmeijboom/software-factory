@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
@@ -9,7 +14,9 @@ use tokio::{
 };
 
 use crate::{
-    agent_config::{Config, Event, MAX_TIMEOUT, Output, Profile, Repository, Runner, Tool},
+    agent_config::{
+        ADR_REVIEW, Config, Event, MAX_TIMEOUT, Output, Profile, Repository, Runner, Tool,
+    },
     checks::{Disposition, Finding, Severity, Status, decode, encode},
     git, revisions,
     store::{self, Error, RunOwner, Store},
@@ -20,6 +27,10 @@ use crate::{
 struct ReviewResult {
     summary: Option<String>,
     findings: Vec<Finding>,
+    #[serde(default)]
+    relevant_adrs: Vec<String>,
+    #[serde(skip)]
+    adr_references: BTreeMap<String, String>,
 }
 
 pub fn enqueue(
@@ -90,6 +101,7 @@ struct Job {
     profile: Profile,
     git_dir: String,
     adr_paths: Vec<String>,
+    discover_adrs: bool,
 }
 
 fn claim(conn: &mut Connection, limit: u32) -> Result<Option<Job>, Error> {
@@ -115,7 +127,7 @@ fn claim(conn: &mut Connection, limit: u32) -> Result<Option<Job>, Error> {
             )
             ORDER BY queued.id LIMIT 1
         )
-        RETURNING id, plan_version_id, revision_id, profile_json, git_dir, adr_paths_json",
+        RETURNING id, plan_version_id, revision_id, profile_json, git_dir, adr_paths_json, name",
             params![MAX_TIMEOUT + 60, limit],
             |row| {
                 Ok(Job {
@@ -127,6 +139,7 @@ fn claim(conn: &mut Connection, limit: u32) -> Result<Option<Job>, Error> {
                     profile: decode(row, 3)?,
                     git_dir: row.get(4)?,
                     adr_paths: decode(row, 5)?,
+                    discover_adrs: row.get_ref(6)?.as_str()? == ADR_REVIEW,
                 })
             },
         )
@@ -140,7 +153,7 @@ fn finish(
     id: i64,
     result: Result<ReviewResult, &'static str>,
 ) -> Result<(), Error> {
-    let (status, details, findings, error) = match result {
+    let (status, details, findings, error, adr_references) = match result {
         Ok(result) => (
             if result
                 .findings
@@ -154,13 +167,16 @@ fn finish(
             result.summary,
             Some(encode(&result.findings)?),
             None,
+            (!result.adr_references.is_empty())
+                .then(|| encode(&result.adr_references))
+                .transpose()?,
         ),
-        Err(error) => (Status::Errored, None, None, Some(error)),
+        Err(error) => (Status::Errored, None, None, Some(error), None),
     };
     conn.execute(
-        "UPDATE checks SET status = ?2, details = ?3, findings_json = ?4, error = ?5, lease_until = NULL
+        "UPDATE checks SET status = ?2, details = ?3, findings_json = ?4, error = ?5, adr_references_json = ?6, lease_until = NULL
         WHERE id = ?1 AND status = 'running' AND lease_until > unixepoch()",
-        params![id, status.as_str(), details, findings, error],
+        params![id, status.as_str(), details, findings, error, adr_references],
     )?;
     Ok(())
 }
@@ -257,6 +273,7 @@ fn previous_human_feedback(conn: &Connection, owner: &RunOwner) -> rusqlite::Res
 }
 
 async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResult, &'static str> {
+    let adr_review = job.discover_adrs;
     let (profile, git_dir, snapshot) = store
         .run(move |conn| {
             let feedback = previous_human_feedback(conn, &job.owner)?;
@@ -265,8 +282,11 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                     let plan = store::get(conn, id)?;
                     let base = plan.workspace.commit;
                     let previous = previous_plan_review(conn, job.id)?;
-                    snapshot_adrs(&job, &plan.workspace.root, base.as_deref()).map(|adrs| {
+                    snapshot_adrs(&job, &plan.workspace.root, base.as_deref()).map(|(adrs, truncated)| {
                         let mut input = json!({"plan_version": id, "plan": plan.plan, "base": base, "base_adrs": adrs});
+                        if adr_review {
+                            input["base_adrs_truncated"] = json!(truncated);
+                        }
                         if let Some(previous) = previous {
                             input["previous_review"] = previous;
                         }
@@ -278,7 +298,7 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                     let verification = revision.verification();
                     let previous = previous_revision_review(conn, job.id)?;
                     (|| {
-                        let adrs = snapshot_adrs(&job, &revision.root, Some(&revision.target_sha))?;
+                        let (adrs, _) = snapshot_adrs(&job, &revision.root, Some(&revision.target_sha))?;
                         let (paths, truncated) = git::changed_paths(
                             &revision.root,
                             &revision.base_sha,
@@ -329,30 +349,69 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
         .map_err(|_| "Could not load the review snapshot.")?;
     let (Runner::Pi, Output::ReviewFindings) = (&profile.runner, &profile.output);
     let (input, commit) = snapshot?;
-    pi(config, &profile, input, &git_dir, commit.as_deref()).await
+    let mut result = pi(config, &profile, &input, &git_dir, commit.as_deref()).await?;
+    if adr_review {
+        let mut selected = std::mem::take(&mut result.relevant_adrs);
+        for finding in &mut result.findings {
+            if let Some(path) = &finding.adr {
+                if input["base_adrs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|adr| adr["path"] == *path)
+                {
+                    selected.push(path.clone());
+                } else {
+                    finding.adr = None;
+                }
+            }
+        }
+        for adr in input["base_adrs"].as_array().into_iter().flatten() {
+            if let (Some(path), Some(text)) = (adr["path"].as_str(), adr["text"].as_str())
+                && selected.iter().any(|selected| selected == path)
+            {
+                result
+                    .adr_references
+                    .insert(path.to_owned(), text.to_owned());
+            }
+        }
+    }
+    Ok(result)
 }
 
-fn snapshot_adrs(job: &Job, root: &str, commit: Option<&str>) -> Result<Vec<Value>, &'static str> {
-    if matches!(job.owner, RunOwner::Plan(_)) && job.adr_paths.is_empty() {
-        return Ok(Vec::new());
+fn snapshot_adrs(
+    job: &Job,
+    root: &str,
+    commit: Option<&str>,
+) -> Result<(Vec<Value>, bool), &'static str> {
+    if matches!(job.owner, RunOwner::Plan(_)) && job.adr_paths.is_empty() && !job.discover_adrs {
+        return Ok((Vec::new(), false));
     }
     if git::common_dir(Path::new(root)).as_deref() != Some(Path::new(&job.git_dir)) {
         return Err("The recorded Git worktree is no longer in the configured repository.");
     }
     let commit = commit.ok_or("The recorded Git commit is missing.")?;
-    job.adr_paths
-        .iter()
-        .map(|path| {
-            let text = git::snapshot_document(root, commit, path)?;
-            Ok(json!({"path": path, "text": text}))
-        })
-        .collect()
+    let mut adrs = Vec::new();
+    let discover = job.discover_adrs && job.adr_paths.is_empty();
+    let (paths, mut truncated) = if discover {
+        git::snapshot_adr_paths(root, commit)?
+    } else {
+        (job.adr_paths.clone(), false)
+    };
+    for path in paths {
+        match git::snapshot_document(root, commit, &path) {
+            Ok(text) => adrs.push(json!({"path": path, "text": text})),
+            Err(_) if discover => truncated = true,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((adrs, truncated))
 }
 
 async fn pi(
     config: &Config,
     profile: &Profile,
-    input: Value,
+    input: &Value,
     git_dir: &str,
     commit: Option<&str>,
 ) -> Result<ReviewResult, &'static str> {

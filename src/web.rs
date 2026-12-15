@@ -328,9 +328,9 @@ async fn review(
                 .remove(&version.ticket_id)
                 .unwrap_or_default();
             let documents = if query.tab == PlanTab::Overview {
-                attachments::markdown(&tx, id)?
+                plan_attachments::Documents::load(&tx, id)?
             } else {
-                Vec::new()
+                plan_attachments::Documents::default()
             };
             let comparison = if query.tab == PlanTab::Changes {
                 if let Some((previous, text)) = store::previous_plan(&tx, id)? {
@@ -374,7 +374,7 @@ fn render_review(
     history: &[store::VersionEntry],
     revisions: &[crate::revisions::Entry],
     tab: PlanTab,
-    documents: &[(i64, String)],
+    documents: &plan_attachments::Documents,
     plan_diff: Option<PlanDiff>,
     has_reviewer: bool,
 ) -> Response {

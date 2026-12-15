@@ -159,10 +159,11 @@ MCP enqueues runs transactionally for each new plan version or code revision tha
 - `on = "plan.submitted"` reviews the exact submitted plan version. Optional `adr_paths` are read from the plan's recorded base commit. Pi gets the plan as input and starts with an empty working directory and no tools. No diff or source checkout is included. Results appear above the plan on **Overview**.
 - `on = "revision.submitted"` receives the approved plan, the verification note, and a bounded list of changed paths with statuses, and bounded text patches from the pinned base to head. Path filters apply to both. The input flags incomplete patches when files are too large, non-text, or outside the diff budget. Optional `adr_paths` are read from the revision's recorded target commit. Pi runs in a fresh checkout of the exact submitted head commit, not the current branch or live checkout. Results appear on **Overview**.
 
-Built-in checks run on new code revisions in every submitted repository unless disabled or scoped explicitly. Only submit repositories whose source the configured model provider may receive.
+Built-in checks run on new plans or code revisions in every submitted repository unless disabled or scoped explicitly. Only submit repositories whose source the configured model provider may receive.
 
 | Built-in agent | When it runs | What it reviews |
 | --- | --- | --- |
+| `builtin:adr-review` | Every plan in the plan approval stage | Checks the plan against existing architecture decisions and flags decisions the plan should add, update, or supersede. |
 | `builtin:plan-alignment` | Every revision | The pinned implementation against the exact approved plan. |
 | `builtin:language-go` | Changed paths match `**/*.go` | Material Go issues, using [Effective Go](https://go.dev/doc/effective_go/) as a guide. |
 | `builtin:language-rust` | Changed paths match `**/*.rs` | Material Rust issues, using the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/) as a guide. |
@@ -177,13 +178,15 @@ Built-in checks run on new code revisions in every submitted repository unless d
 
 Path globs are repository-relative Git globs. They include tests and deletions and filter the changed-path list before its size limit is applied. A mixed revision can run several checks. Reviewers can still read related files in the pinned checkout. Override `path_globs` under `[builtin_agents.helm]` to cover values files that use a different naming convention.
 
-The built-ins default to `anthropic/claude-sonnet-4-6`, read-only source tools, and a 180-second timeout. Set `review_model` in the top-level config to choose a shared built-in model. Add only the fields you want to override under `[builtin_agents.<name>]`: `model`, `tools`, `timeout_seconds`, `path_globs` (an empty list matches every revision), or `enabled = false`. To restrict a built-in to specific repositories, add explicit `revision.submitted` workflow rules for it; these replace its all-repository default. Remove old built-in workflow rules if you want the new default scope.
+The built-ins default to `anthropic/claude-sonnet-4-6`, read-only source tools for revision reviews, no tools for plan reviews, and a 180-second timeout. Set `review_model` in the top-level config to choose a shared built-in model. Add only the fields you want to override under `[builtin_agents.<name>]`: `model`, `tools`, `timeout_seconds`, `path_globs` (an empty list matches every revision), or `enabled = false`. To restrict a built-in to specific repositories, add explicit workflow rules for its event; these replace its all-repository default. Remove old built-in workflow rules if you want the new default scope.
 
 Revision checks distinguish findings that need action before approval from non-blocking follow-ups. A check with only follow-ups passes and does not trigger an automatic revision. Existing findings without a disposition keep their original behavior.
 
 Follow-up plan and code reviews receive the most recent earlier **Request changes** comment from the same plan or code review history, even if an intervening submission had no human decision. Agents use the comment to interpret the current submission, not to replace the approved plan. A comment doesn’t rerun an existing check.
 
-Omit `adr_paths` if none are needed. A configured ADR that cannot be read is a run error, not a submission or approval error.
+ADR review reads up to 16 Markdown records from the plan’s recorded base commit. By default it looks in `ADR.md`, `adr/`, `adrs/`, `docs/adr/`, `docs/adrs/`, `docs/architecture/decisions/`, and `docs/decisions/`. To use different locations or select a specific set, add a `plan.submitted` workflow rule for `builtin:adr-review` with explicit `adr_paths`. Each readable record is limited to 32 KiB. Relevant records appear as expandable snapshots under **Links**, even when there are no findings. The check does not change the submitted plan or its attachments.
+
+For other checks, omit `adr_paths` if none are needed. An explicitly configured ADR that cannot be read is a run error, not a submission or approval error.
 
 The JavaScript and React checks also enable `read_docs` by default. It fetches fixed public documentation pages by topic, without sending repository contents or following redirects. If documentation is unreachable, the reviewers can continue from the checkout. To disable network lookups for either agent, override its `tools` with just the source tools.
 

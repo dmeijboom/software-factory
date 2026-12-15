@@ -29,6 +29,14 @@ agent = "adr-review"
 repositories = ["github:example/repo"] # Or use an absolute checkout path.
 adr_paths = ["docs/adr/0001-example.md"]
 
+# Optional: select ADRs explicitly for a repository. Without a rule, the built-in
+# plan check looks for ADRs in conventional locations across all repositories.
+# [[workflows]]
+# on = "plan.submitted"
+# agent = "builtin:adr-review"
+# repositories = ["github:example/repo"]
+# adr_paths = ["docs/adr/0001-example.md"]
+
 [agents.plan-review]
 runner = "pi"
 model = "anthropic/claude-sonnet-4-6"
