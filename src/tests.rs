@@ -2477,7 +2477,7 @@ IFS= read -r end || exit 0
         Some("Reviewer".into()),
     );
     for (path, expected) in [
-        ("/".into(), "Adopted from GitHub"),
+        ("/".into(), "<summary>Adopted PRs</summary>"),
         (format!("/revisions/{id}"), "Copy GitHub summary"),
         (format!("/revisions/{id}?tab=plan"), "Checks in progress"),
         (
@@ -2504,6 +2504,12 @@ IFS= read -r end || exit 0
             !path.eq("/") && !path.contains("tab=changes")
         );
         if path == "/" {
+            assert!(body.contains("class=\"review-details directory-group directory-adopted\" open>"));
+            assert!(body.contains(">1 adopted PR</p>"));
+            assert!(body.contains(">PR on GitHub</a>"));
+            assert!(!body.contains("Adopted from GitHub"));
+            assert!(!body.contains("aria-label=\"Plan review\""));
+            assert!(!body.contains("active tickets"));
             assert!(
                 body.contains("class=\"directory-status\" data-state=\"pending\">Checking</span>")
             );

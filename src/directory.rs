@@ -164,7 +164,7 @@ pub async fn home(
         .into_iter()
         .partition(|(_, _, revision)| matches!(revision.state, "approved" | "complete"));
     let completed_count = completed.len() + planless_completed.len();
-    let active_count = plans.len() + adopted.len() + planless.len();
+    let active_count = plans.len() + planless.len();
     let filtered = !query.is_empty()
         || !filters.repo.is_empty()
         || !filters.board.is_empty()
@@ -212,7 +212,7 @@ pub async fn home(
                     (submit_button("Filter", ButtonStyle::Primary, None, false))
                 }
             }
-            @if active_count == 0 && completed_count == 0 {
+            @if active_count == 0 && completed_count == 0 && adopted.is_empty() {
                 (card(Some("notice"), None, html! {
                     @if has_reviews {
                         h2 { "No reviews match these filters" }
@@ -233,6 +233,22 @@ pub async fn home(
                         span { "Code review" }
                     }
                     ul.directory-list aria-label="Tickets" {
+                        @for (ticket, repo, revision) in planless {
+                            (planless_row(&ticket, &repo, revision))
+                        }
+                        @for (plan, repo) in plans {
+                            (plan_row(&plan, &repo, revisions.get(&plan.ticket_id)))
+                        }
+                    }
+                }
+            } @else if adopted.is_empty() { p.directory-count { "No reviews need attention" } }
+            @if !adopted.is_empty() {
+                p.directory-count.review-meta.directory-group-count {
+                    (adopted.len()) " adopted " @if adopted.len() == 1 { "PR" } @else { "PRs" }
+                }
+                details.review-details.directory-group.directory-adopted open {
+                    summary { "Adopted PRs" }
+                    ul.directory-list aria-label="Adopted PRs" {
                         @for (ticket, repo, source, revision) in adopted {
                             li.directory-ticket {
                                 header.directory-ticket-header {
@@ -240,11 +256,8 @@ pub async fn home(
                                     div.review-meta.directory-ticket-context {
                                         span.directory-ticket-key { (source.kaneo.ticket_key.as_deref().unwrap_or(&ticket)) }
                                         (repository_link(&repo))
+                                        a href=(source.pr_url) { "PR on GitHub" }
                                     }
-                                }
-                                section.directory-stage aria-label="GitHub provenance" {
-                                    h3 { "Source" }
-                                    a href=(source.pr_url) { "Adopted from GitHub" }
                                 }
                                 section.directory-stage aria-label="Code review" {
                                     h3 { "Code review" }
@@ -255,20 +268,14 @@ pub async fn home(
                                 }
                             }
                         }
-                        @for (ticket, repo, revision) in planless {
-                            (planless_row(&ticket, &repo, revision))
-                        }
-                        @for (plan, repo) in plans {
-                            (plan_row(&plan, &repo, revisions.get(&plan.ticket_id)))
-                        }
                     }
                 }
-            } @else { p.directory-count { "No reviews need attention" } }
+            }
             @if completed_count > 0 {
-                p.directory-count.review-meta.completed-count {
+                p.directory-count.review-meta.directory-group-count {
                     (completed_count) " completed " @if completed_count == 1 { "ticket" } @else { "tickets" }
                 }
-                details.review-details.directory-completed open[filtered] {
+                details.review-details.directory-group open[filtered] {
                     summary { "Completed" }
                     ul.directory-list aria-label="Completed tickets" {
                         @for (ticket, repo, revision) in planless_completed { (planless_row(&ticket, &repo, revision)) }

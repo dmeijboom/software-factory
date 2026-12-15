@@ -435,6 +435,8 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   .directory-ticket { align-items: center; }
   .directory-ticket-header { grid-column: auto; }
   .directory-stage h3 { display: none; }
+  .directory-adopted .directory-ticket { grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr); }
+  .directory-adopted .directory-stage h3 { display: block; }
 }
 
 .review-code-action { margin-inline-start: auto; }
@@ -870,9 +872,9 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .plan-document > .plan-markdown { padding: .875rem; }
 .check-card + .plan-document { margin-top: 1rem; }
 
-.completed-count { margin-top: 1rem; }
-.directory-completed { margin-top: 0; background: var(--card); }
-.directory-completed[open] > .directory-list { margin: 0; border-top: 1px solid var(--border); }
+.directory-group-count { margin-top: 1rem; }
+.directory-group { margin-top: 0; background: var(--card); }
+.directory-group[open] > .directory-list { margin: 0; border-top: 1px solid var(--border); }
 
 .btn:not(:disabled, [aria-disabled="true"]) { cursor: pointer; }
 .btn { transition-property: background-color, border-color, color; }
