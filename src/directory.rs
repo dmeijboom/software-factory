@@ -9,7 +9,11 @@ use serde::Deserialize;
 
 use crate::{
     store::{self, REVIEW_STATES, Store},
-    web::{WebError, repository_link, review_layout},
+    web::{
+        WebError,
+        components::{ButtonStyle, card, submit_button},
+        repository_link, review_layout,
+    },
 };
 
 #[derive(Default, Deserialize)]
@@ -146,21 +150,19 @@ pub async fn home(
                             }
                         }
                     }
-                    button.btn type="submit" { "Filter" }
+                    (submit_button("Filter", ButtonStyle::Primary, None, false))
                 }
             }
             @if active_count == 0 && completed.is_empty() {
-                section.card.notice {
-                    header {
-                        @if has_reviews {
-                            h2 { "No reviews match these filters" }
-                            p { a href="/" { "Clear filters" } }
-                        } @else {
-                            h2 { "No reviews yet" }
-                            p { "Submit a plan or adopt a GitHub PR from Pi to start a review." }
-                        }
+                (card(Some("notice"), None, html! {
+                    @if has_reviews {
+                        h2 { "No reviews match these filters" }
+                        p { a href="/" { "Clear filters" } }
+                    } @else {
+                        h2 { "No reviews yet" }
+                        p { "Submit a plan or adopt a GitHub PR from Pi to start a review." }
                     }
-                }
+                }, html! {}))
             } @else if active_count > 0 {
                 p.directory-count.review-meta {
                     (active_count) " active " @if active_count == 1 { "ticket" } @else { "tickets" }

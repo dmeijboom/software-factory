@@ -1,4 +1,5 @@
 mod changes;
+pub(crate) mod components;
 mod diff;
 mod plan_attachments;
 mod traceability;
@@ -11,6 +12,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
+use components::{ButtonStyle, badge, button_link, card, review_notice, submit_button};
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 use serde::Deserialize;
 
@@ -218,7 +220,7 @@ pub(crate) fn review_layout(
                                 span.wordmark-icon aria-hidden="true" { "SF" }
                                 "Software Factory"
                             }
-                            span.badge data-variant="outline" { (label) }
+                            (badge(label, "outline", None))
                         }
                     }
                     main.shell { (content) }
@@ -252,7 +254,7 @@ fn review_header(
                 span aria-current="page" { (artifact) }
             }
             h1 { (title) }
-            div.review-context { (repository_link(repo)) span.badge data-state=(status.0) data-variant=(status.2) { (status.1) } (related) }
+            div.review-context { (repository_link(repo)) (badge(status.1, status.2, Some(status.0))) (related) }
         }
     }
 }
@@ -287,7 +289,7 @@ fn review_tab(label: &str, href: &str, selected: bool, count: Option<usize>) -> 
         a href=(href) aria-current=[selected.then_some("page")] {
             (label)
             @if let Some(count) = count {
-                span.badge data-variant="outline" { (count) }
+                (badge(count, "outline", None))
             }
         }
     }
@@ -445,7 +447,7 @@ fn render_review(
         html! {
             (review_header(title, (key, version.kaneo.url.as_deref()), &repo, None, format!("Plan v{}", version.number), status, html! {
                 @if let Some(revision) = revisions.iter().find(|r| r.plan_version_id == Some(version.version)) {
-                    a.btn.review-code-action data-variant="outline" data-size="sm" href=(format!("/revisions/{}", revision.id)) { "Review code" span aria-hidden="true" { "→" } }
+                    (button_link(html! { "Review code" span aria-hidden="true" { "→" } }, &format!("/revisions/{}", revision.id), Some("review-code-action")))
                 }
             }))
             @if !current {
@@ -462,11 +464,10 @@ fn render_review(
                 }
                 div.review-aside.review-sidebar {
                         @if let Decision::Cancelled { by, at, reason } = &version.decision {
-                            section.card aria-labelledby="cancelled" {
-                                header {
-                                    h2 id="cancelled" { "Plan cancelled" }
-                                    p { "Cancelled by " (by) " · " (timestamp(at)) }
-                                }
+                            (card(None, Some("cancelled"), html! {
+                                h2 id="cancelled" { "Plan cancelled" }
+                                p { "Cancelled by " (by) " · " (timestamp(at)) }
+                            }, html! {
                                 @if reason.is_some() || !matches!(review, Decision::Pending) {
                                     div {
                                         @if let Some(reason) = reason { p.plan-text { (reason) } }
@@ -474,7 +475,7 @@ fn render_review(
                                         @if matches!(review, Decision::ChangesRequested { .. }) { p.review-meta { "Changes were previously requested" } }
                                     }
                                 }
-                            }
+                            }))
                         }
                         @let outcome = match review {
                             Decision::Approved => Some("Approved"),
@@ -618,37 +619,21 @@ fn reviewer_identity(reviewer: Option<String>) -> Result<String, Error> {
     reviewer.ok_or(Error::Invalid(MISSING_REVIEWER))
 }
 
-fn review_notice(title: &str, description: Option<&str>, action: Option<(&str, &str)>) -> Markup {
-    html! {
-        aside.review-notice aria-label=(title) {
-            div {
-                h2 { (title) }
-                @if let Some(description) = description { p { (description) } }
-            }
-            @if let Some((url, label)) = action {
-                form method="get" action=(url) {
-                    button.btn type="submit" data-variant="outline" data-size="sm" { (label) }
-                }
-            }
-        }
-    }
-}
-
 fn review_decision(
     label: &str,
     by: Option<&str>,
     at: Option<&str>,
     feedback_url: Option<&str>,
 ) -> Markup {
-    html! {
-        section.card {
-            header {
-                h2 { "Review decision" }
-                p { (label) @if let Some(by) = by { " by " (by) } @if let Some(at) = at { " · " (timestamp(at)) } }
-            }
-            @if let Some(href) = feedback_url { div { a href=(href) { "View feedback →" } } }
-        }
-    }
+    card(
+        None,
+        None,
+        html! {
+            h2 { "Review decision" }
+            p { (label) @if let Some(by) = by { " by " (by) } @if let Some(at) = at { " · " (timestamp(at)) } }
+        },
+        html! { @if let Some(href) = feedback_url { div { a href=(href) { "View feedback →" } } } },
+    )
 }
 
 fn decision_card(
@@ -675,8 +660,8 @@ fn decision_card(
                             textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" placeholder="Required when requesting changes" {}
                         }
                         div.review-buttons {
-                            button.btn type="submit" disabled[!has_reviewer] { "Request changes" }
-                            button.btn type="submit" formaction=(format!("{path}/approve")) data-variant="outline" disabled[!git_bound || !has_reviewer] { "Approve version " (number) }
+                            (submit_button("Request changes", ButtonStyle::Primary, None, !has_reviewer))
+                            (submit_button(format_args!("Approve version {number}"), ButtonStyle::Outline, Some(&format!("{path}/approve")), !git_bound || !has_reviewer))
                         }
                     }
                     details.cancel-panel {
@@ -687,7 +672,7 @@ fn decision_card(
                                 label.label for="cancel-reason" { "Reason (optional)" }
                                 textarea.textarea id="cancel-reason" name="reason" rows="3" maxlength="1024" {}
                             }
-                            button.btn type="submit" formaction=(format!("{path}/cancel")) data-variant="destructive" disabled[!has_reviewer] { "Confirm cancellation" }
+                            (submit_button("Confirm cancellation", ButtonStyle::Destructive, Some(&format!("{path}/cancel")), !has_reviewer))
                         }
                     }
                 }
@@ -716,7 +701,7 @@ fn version_history(version: &Version, history: &[store::VersionEntry]) -> Markup
                                 }
                                 p.review-meta { "Submitted " (timestamp(&entry.submitted_at)) @if latest { " · Latest" } }
                             }
-                            span.badge data-state=(state) data-variant=(variant) { (label) }
+                            (badge(label, variant, Some(state)))
                         }
                     }
                 }
@@ -808,14 +793,12 @@ impl IntoResponse for WebError {
             status,
             layout(
                 "Review unavailable",
-                html! {
-                    section.card.notice {
-                        header {
-                            h1 { "Review unavailable" }
-                            p { (message) }
-                        }
-                    }
-                },
+                card(
+                    Some("notice"),
+                    None,
+                    html! { h1 { "Review unavailable" } p { (message) } },
+                    html! {},
+                ),
                 false,
             ),
         )

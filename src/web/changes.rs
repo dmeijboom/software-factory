@@ -1,8 +1,9 @@
 use axum::{extract::Query, response::Response};
 
 use super::{
-    Extension, Form, MISSING_REVIEWER, Path, Redirect, ReviewForm, RunTrace, State, WebError, html,
-    review_layout, review_tab, reviewer_identity, run_facts,
+    Extension, Form, MISSING_REVIEWER, Path, Redirect, ReviewForm, RunTrace, State, WebError,
+    components::{ButtonStyle, badge, button_link, card, review_notice, submit_button},
+    html, review_layout, review_tab, reviewer_identity, run_facts,
 };
 use crate::{
     checks::{Check, Status},
@@ -196,7 +197,7 @@ fn commit_history(revision: &Revision, selected: i64) -> maud::Markup {
                             (super::commit_chip(&entry.head_sha))
                         }
                     }
-                    span.badge data-state=(state) data-variant=(variant) { (label) }
+                    (badge(label, variant, Some(state)))
                 }
             }
         }
@@ -246,24 +247,26 @@ pub(super) fn check_results(
     } else {
         "Check results"
     };
-    html! {
-        section.card.check-card aria-labelledby="check-results" {
-            header {
-                p.check-eyebrow { "Automated checks" }
-                h2 id="check-results" { (headline) }
-                @if !checks.is_empty() {
-                    div.check-summary {
-                        @for (status, tone) in [(Status::Failed, "failed"), (Status::Passed, "passed"), (Status::Skipped, "skipped"), (Status::Errored, "failed")] {
-                            @let count = total(status);
-                            @if count > 0 { (check_tag(tone, &format!("{count} {}", status.as_str()))) }
-                        }
-                        @if pending > 0 { (check_tag("pending", &format!("{pending} pending"))) }
+    card(
+        Some("check-card"),
+        Some("check-results"),
+        html! {
+            p.check-eyebrow { "Automated checks" }
+            h2 id="check-results" { (headline) }
+            @if !checks.is_empty() {
+                div.check-summary {
+                    @for (status, tone) in [(Status::Failed, "failed"), (Status::Passed, "passed"), (Status::Skipped, "skipped"), (Status::Errored, "failed")] {
+                        @let count = total(status);
+                        @if count > 0 { (check_tag(tone, &format!("{count} {}", status.as_str()))) }
                     }
-                }
-                @if pending > 0 || revising {
-                    a.card-action.btn data-variant="outline" data-size="sm" href=(refresh) { "Refresh status" }
+                    @if pending > 0 { (check_tag("pending", &format!("{pending} pending"))) }
                 }
             }
+            @if pending > 0 || revising {
+                (button_link("Refresh status", refresh, Some("card-action")))
+            }
+        },
+        html! {
             div {
                 @if checks.is_empty() {
                     p.check-empty.review-meta { "No checks for this review." }
@@ -273,8 +276,8 @@ pub(super) fn check_results(
                     }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 enum CommentAuthor<'a> {
@@ -550,19 +553,19 @@ fn render(
             (super::review_header(title, (ticket.and_then(|t| t.ticket_key.as_deref()).unwrap_or(&revision.ticket_id), ticket.and_then(|t| t.url.as_deref())), &crate::git::repository(&revision.repo), plan, format!("Code r{}", entry.number), status, html! {}))
             @if let Some(source) = adoption {
                 div.related-review {
-                    span.badge data-variant="outline" { "Adopted from GitHub" }
-                    a.btn data-variant="outline" data-size="sm" href=(&source.pr_url) { "Open original PR →" }
+                    (badge("Adopted from GitHub", "outline", None))
+                    (button_link("Open original PR →", &source.pr_url, None))
                 }
             }
             @if let Some(plan) = superseded_plan {
-                (super::review_notice(
+                (review_notice(
                     "A newer plan supersedes this review",
                     Some(&format!("This revision is read-only. It was submitted for plan version {}.", plan.number)),
                     Some((&format!("/reviews/{}", plan.current_version), "Open current plan")),
                 ))
             } @else if !latest || (entry.state == "pending" && !revision.can_decide(id)) {
                 @let latest_url = revision.history.first().filter(|_| !latest).map(|current| format!("/revisions/{}", current.id));
-                (super::review_notice("This revision is read-only", None, latest_url.as_deref().map(|url| (url, "Open latest revision"))))
+                (review_notice("This revision is read-only", None, latest_url.as_deref().map(|url| (url, "Open latest revision"))))
             }
             div.review-grid {
                 div.review-content {
@@ -585,7 +588,7 @@ fn render(
                                         option value="previous" selected[incremental] { "Since last revision" }
                                         option value="all" selected[!incremental] { "All changes against " (target) }
                                     }
-                                    noscript { button.btn type="submit" { "Apply" } }
+                                    noscript { (submit_button("Apply", ButtonStyle::Primary, None, false)) }
                                 }
                             } @else { span.review-meta { "Against " (target) } }
                             @if patch.is_some() { a.patch-download href=(download) { "Download patch" } }
@@ -602,7 +605,7 @@ fn render(
 
                     } @else if let (Some(plan), Some((document, _))) = (plan, plan_document) {
                         div.plan-review-source {
-                            a.btn data-variant="outline" data-size="sm" href=(format!("/reviews/{}", plan.version)) { "Open plan v" (plan.number) " review" span aria-hidden="true" { "→" } }
+                            (button_link(html! { "Open plan v" (plan.number) " review" span aria-hidden="true" { "→" } }, &format!("/reviews/{}", plan.version), None))
                         }
                         article.plan-document aria-label="Implementation plan" {
                             div.plan-markdown { (document) }
@@ -638,10 +641,8 @@ fn render(
                                         textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" placeholder="Required when requesting changes" {}
                                     }
                                     div.review-buttons {
-                                        button.btn type="submit" disabled[!has_reviewer] { "Request changes" }
-                                        button.btn type="submit" formaction=(format!("{path}/approve")) data-variant="outline" disabled[!can_approve || !has_reviewer] {
-                                            "Approve revision"
-                                        }
+                                        (submit_button("Request changes", ButtonStyle::Primary, None, !has_reviewer))
+                                        (submit_button("Approve revision", ButtonStyle::Outline, Some(&format!("{path}/approve")), !can_approve || !has_reviewer))
                                     }
                                 }
                             }
@@ -701,12 +702,14 @@ fn adoption_summary(
         markdown.push_str(feedback);
         markdown.push('\n');
     }
-    html! {
-        section.card aria-labelledby="adoption-summary" {
-            header {
-                h2 id="adoption-summary" { "Adopted PR summary" }
-                p { "Reconstructed from the PR and ticket for commit " (super::commit_chip(&revision.head_sha)) ". No Factory plan was created." }
-            }
+    card(
+        None,
+        Some("adoption-summary"),
+        html! {
+            h2 id="adoption-summary" { "Adopted PR summary" }
+            p { "Reconstructed from the PR and ticket for commit " (super::commit_chip(&revision.head_sha)) ". No Factory plan was created." }
+        },
+        html! {
             div {
                 div.verification-note { (crate::markdown::render_note(&source.summary)) }
                 details {
@@ -716,9 +719,8 @@ fn adoption_summary(
                 button.btn type="button" data-copy="github-summary" { "Copy GitHub summary" }
                 span.review-meta role="status" {}
             }
-        }
-
-    }
+        },
+    )
 }
 
 pub(super) async fn approve(
