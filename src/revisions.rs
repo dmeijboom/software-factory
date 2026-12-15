@@ -330,6 +330,60 @@ pub fn decide(
     Ok(())
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct Publication {
+    pub revision_id: i64,
+    pub pr_url: String,
+    /// Exact head SHA verified on the GitHub PR, not the merge commit.
+    pub head_sha: String,
+}
+
+pub fn record_publication(conn: &mut Connection, input: Publication) -> Result<String, Error> {
+    let (slug, number) = crate::adoption::pull(&input.pr_url).ok_or(Error::Invalid(
+        "Use a GitHub pull request URL: https://github.com/owner/repo/pull/123.",
+    ))?;
+    if !crate::git::full_sha(&input.head_sha) {
+        return Err(Error::Invalid("Supply the full GitHub PR head SHA."));
+    }
+    let pr_url = format!("https://github.com/{slug}/pull/{number}");
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let revision = get(&tx, input.revision_id)?;
+    if revision.adoption.is_some()
+        || !revision.reviewable()
+        || !revision
+            .history
+            .first()
+            .is_some_and(|entry| entry.id == input.revision_id && entry.state == "approved")
+    {
+        return Err(Error::Conflict(
+            "Only the current approved Factory revision can record publication.",
+        ));
+    }
+    if !revision.head_sha.eq_ignore_ascii_case(&input.head_sha) {
+        return Err(Error::Conflict(
+            "The GitHub PR head does not match the approved revision.",
+        ));
+    }
+    let repo = crate::git::repository(&revision.repo);
+    if !repo.github_checkout || !repo.name.eq_ignore_ascii_case(&slug) {
+        return Err(Error::Conflict(
+            "The GitHub PR repository does not match the approved revision.",
+        ));
+    }
+    let rows = tx.execute(
+        "UPDATE revisions SET published_pr_url = ?2 WHERE id = ?1
+         AND (published_pr_url IS NULL OR published_pr_url = ?2)",
+        params![input.revision_id, pr_url],
+    )?;
+    if rows == 0 {
+        return Err(Error::Conflict(
+            "This revision already has a different published PR.",
+        ));
+    }
+    tx.commit()?;
+    Ok(pr_url)
+}
+
 #[derive(Clone, Debug, PartialEq, schemars::JsonSchema, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Verification {

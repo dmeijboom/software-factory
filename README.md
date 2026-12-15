@@ -115,6 +115,8 @@ The Pi skill follows check updates and browser decisions for pending code revisi
 
 The Pi skill checks approval and the published head and target before letting the normal PR workflow proceed. Software Factory does not intercept manual Git pushes. Factory stores the Git commit IDs, not the diff. The web server generates previews and temporary patch downloads from those commits on its host. No patch is sent to a review agent. Keep it private: anyone with access to this unauthenticated server can read the diffs and record decisions.
 
+After opening a PR, call `record_publication` with the approved `revision_id` and the verified GitHub `pr_url` and `head_sha`. An approved ticket with a recorded PR appears under **Completed**, even if checks have findings. This also works for an existing merged PR: supply the PR head SHA, not the merge commit. Factory does not query GitHub when recording publication.
+
 ### PR traceability image
 
 `GET /tickets/{ticket_id}/traceability.png` generates a compact, live PNG using the stable ticket ID (not the display key). It shows only the current plan and its latest code revision, with reviewer names, Europe/Amsterdam decision timestamps, the implementation model, and up to eight named code check results for that exact commit. Self-reported checks are labeled separately from Factory agent checks. No feedback text, source, paths, or email addresses are included.

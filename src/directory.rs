@@ -33,11 +33,20 @@ struct CodeReview {
     decision: String,
     state: &'static str,
     label: &'static str,
+    published_pr_url: Option<String>,
 }
 
 impl CodeReview {
     fn badge(&self) -> Markup {
         directory_status(self.state, self.label)
+    }
+
+    fn publication_link(&self) -> Markup {
+        html! {
+            @if let Some(url) = &self.published_pr_url {
+                a href=(url) { "PR on GitHub" }
+            }
+        }
     }
 }
 
@@ -49,16 +58,16 @@ pub async fn home(
         .run(|conn| {
             let tx = conn.transaction()?;
             let mut statement = tx.prepare("SELECT t.id, r.id,
-                CASE WHEN r.workflow_ticket_id = t.id THEN t.repo END
+                CASE WHEN r.workflow_ticket_id = t.id THEN t.repo END, r.published_pr_url
                 FROM tickets t JOIN changes c ON c.ticket_id = t.id
                 JOIN revisions r ON r.id = (SELECT id FROM revisions WHERE change_id = c.id ORDER BY number DESC LIMIT 1)
                 ORDER BY c.id DESC")?;
             let mut revisions = BTreeMap::new();
             let mut planless = Vec::new();
             for row in statement.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?))
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?))
             })? {
-                let (ticket, id, planless_repo) = row?;
+                let (ticket, id, planless_repo, published_pr_url) = row?;
                 let revision = revisions::get(&tx, id)?;
                 let entry = revision.history.first().ok_or(store::Error::NotFound)?;
                 let (state, label, _) = review_status(&revision, entry);
@@ -68,6 +77,7 @@ pub async fn home(
                     decision: entry.state.clone(),
                     state,
                     label,
+                    published_pr_url,
                 };
                 if let Some(repo) = planless_repo {
                     planless.push((ticket.clone(), repo));
@@ -160,9 +170,11 @@ pub async fn home(
     });
     let (completed, plans): (Vec<_>, Vec<_>) =
         plans.into_iter().partition(|(plan, _)| plan.completed);
-    let (planless_completed, planless): (Vec<_>, Vec<_>) = planless
-        .into_iter()
-        .partition(|(_, _, revision)| matches!(revision.state, "approved" | "complete"));
+    let (planless_completed, planless): (Vec<_>, Vec<_>) =
+        planless.into_iter().partition(|(_, _, revision)| {
+            revision.state == "complete"
+                || (revision.state == "approved" && revision.published_pr_url.is_some())
+        });
     let completed_count = completed.len() + planless_completed.len();
     let active_count = plans.len() + planless.len();
     let filtered = !query.is_empty()
@@ -306,6 +318,7 @@ fn planless_row(ticket: &str, repo: &crate::git::Repository, revision: &CodeRevi
                 div.directory-stage-line {
                     a href=(&href) { "Revision " (revision.number) }
                     (revision.badge())
+                    (revision.publication_link())
                 }
             }
         }
@@ -342,6 +355,7 @@ fn plan_row(
                     div.directory-stage-line {
                         a href=(format!("/revisions/{}", revision.id)) aria-label=(format!("Review code: revision {} for {key}", revision.number)) { "Revision " (revision.number) }
                         (revision.badge())
+                        (revision.publication_link())
                     }
                 } @else {
                     p.review-meta { "No revision yet" }

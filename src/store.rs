@@ -342,6 +342,7 @@ impl Store {
             include_str!("migrations/plan_attachments.sql"),
             include_str!("migrations/revision_activity.sql"),
             include_str!("migrations/workflow.sql"),
+            include_str!("migrations/publication.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -909,11 +910,13 @@ pub fn directory(conn: &Connection) -> Result<Vec<PlanSummary>> {
                SELECT 1 FROM revisions r WHERE r.id = (
                    SELECT latest.id FROM changes c JOIN revisions latest ON latest.change_id = c.id
                    WHERE c.ticket_id = t.id ORDER BY latest.number DESC LIMIT 1
-               ) AND r.plan_version_id = v.id AND (r.state = 'approved' OR (r.state = 'pending' AND w.policy IS NOT NULL AND NOT EXISTS (
-                   SELECT 1 FROM json_each(w.policy, '$.stages') WHERE value = 'approve_revision'
-               )))
-               AND NOT EXISTS (SELECT 1 FROM checks k WHERE (k.plan_version_id = v.id OR k.revision_id = r.id)
-                   AND (k.status NOT IN ('passed', 'skipped') OR json_array_length(k.findings_json) > 0))
+               ) AND r.plan_version_id = v.id AND (
+                   (r.state = 'approved' AND r.published_pr_url IS NOT NULL)
+                   OR (r.state = 'pending' AND w.policy IS NOT NULL AND NOT EXISTS (
+                       SELECT 1 FROM json_each(w.policy, '$.stages') WHERE value = 'approve_revision'
+                   ) AND NOT EXISTS (SELECT 1 FROM checks k WHERE (k.plan_version_id = v.id OR k.revision_id = r.id)
+                       AND (k.status NOT IN ('passed', 'skipped') OR json_array_length(k.findings_json) > 0)))
+               )
            )
          FROM tickets t JOIN versions v ON v.id = (
            SELECT id FROM versions WHERE ticket_id = t.id ORDER BY number DESC LIMIT 1

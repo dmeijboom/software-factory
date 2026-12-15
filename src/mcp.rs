@@ -372,6 +372,20 @@ impl Server {
     }
 
     #[tool(
+        description = "Record an existing GitHub PR for the exact current approved Factory revision. First verify the PR URL and head SHA on GitHub (use the PR head even when merged). Makes the approved workflow appear under Completed without changing check results. Does not create, edit, or merge the PR."
+    )]
+    async fn record_publication(
+        &self,
+        Parameters(input): Parameters<revisions::Publication>,
+    ) -> Result<Json<String>, ErrorData> {
+        self.store
+            .run(move |conn| revisions::record_publication(conn, input))
+            .await
+            .map(Json)
+            .map_err(tool_error)
+    }
+
+    #[tool(
         description = "Read the latest code revision for a ticket, including its decision, reviewed head and target, and whether its plan is still current and approved. Null revision means none was submitted."
     )]
     async fn get_revision_status(

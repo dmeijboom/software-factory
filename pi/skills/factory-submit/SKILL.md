@@ -99,3 +99,5 @@ After GitHub uploads the PNG, replace the generated Markdown image with the HTML
 ```
 
 If you cannot download or attach the image, do not create a PR without it. Report the blocker and, for an upload blocker, ask the user to attach the downloaded PNG in the GitHub PR form. Verify in GitHub's rendered preview that the image displays at the smaller width and links to the original, then check the published PR description. Adoption of an existing PR does not authorize editing it.
+
+After the PR exists, verify its URL and head SHA on GitHub, then call `record_publication` with `revision_id`, `pr_url`, and `head_sha`. This moves the approved ticket to **Completed** even if earlier checks have findings. For an existing merged PR, use the PR head SHA, not the merge commit. Recording publication does not authorize creating, updating, or merging a PR.

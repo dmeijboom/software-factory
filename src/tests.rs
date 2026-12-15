@@ -2660,27 +2660,53 @@ async fn adoption_migration_keeps_revision_checks_and_provenance() -> anyhow::Re
 }
 
 #[tokio::test]
-async fn completed_directory_requires_clean_current_plan_and_revision() -> anyhow::Result<()> {
+async fn completed_directory_requires_publication_of_current_approved_revision() -> anyhow::Result<()> {
+    use crate::revisions::{Publication, record_publication};
+
+    const HEAD: &str = "56f741d36a97bb614ac483a171df5202b3cfa3ec";
+    const PR: &str = "https://github.com/example/agents/pull/42";
+    let input = |pr_url: &str, head_sha: &str| Publication {
+        revision_id: 1,
+        pr_url: pr_url.into(),
+        head_sha: head_sha.into(),
+    };
     let dir = tempfile::tempdir()?;
     let db = Store::open(dir.path().join("reviews.db"))?;
-    db.run(|conn| {
+    let plan_version = db.run(move |conn| {
         let plan = submit(conn, submission("first", None, "Plan"))?;
-        let complete = |conn: &rusqlite::Connection| -> Result<bool, Error> { Ok(store::directory(conn)?[0].completed) };
+        let complete = |conn: &rusqlite::Connection| -> Result<bool, Error> {
+            Ok(store::directory(conn)?[0].completed)
+        };
         store::decide(conn, plan.version, Decision::Approved, "Reviewer")?;
         assert!(!complete(conn)?);
         conn.execute("INSERT INTO changes (id,ticket_id) VALUES (1,?1)", [&plan.ticket_id])?;
-        conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha, state, reviewed_by, decided_at) VALUES (1,1,?1,'one','main','t','b','h','approved','Reviewer',CURRENT_TIMESTAMP)", [plan.version])?;
-        assert!(complete(conn)?);
-        for (plan_id, rev_id) in [(Some(plan.version), None), (None,Some(1_i64))] {
-            conn.execute("INSERT INTO checks (plan_version_id,revision_id,kind,name,status,profile_json,git_dir,adr_paths_json) VALUES (?1,?2,'agent','review','queued','{}','repo','[]')", (plan_id,rev_id))?;
-            for (status, findings, expected) in [("queued","[]",false),("running","[]",false),("failed","[]",false),("errored","[]",false),("passed","[{}]",false),("passed","[]",true)] {
-                conn.execute("UPDATE checks SET status=?1,findings_json=?2", (status,findings))?;
-                assert_eq!(complete(conn)?,expected,"{status} {findings}");
-            }
-            conn.execute("DELETE FROM checks", [])?;
-        }
-        conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1,2,?1,'two','main','t','b','h2')", [plan.version])?;
+        conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1,1,?1,'one','main','t','b',?2)", (plan.version, HEAD))?;
+        assert!(matches!(record_publication(conn, input(PR, HEAD)), Err(Error::Conflict(_))));
+        conn.execute("UPDATE revisions SET state='approved', reviewed_by='Reviewer', decided_at=CURRENT_TIMESTAMP WHERE id=1", [])?;
         assert!(!complete(conn)?);
+        for (plan_id, rev_id) in [(Some(plan.version), None), (None, Some(1_i64))] {
+            conn.execute("INSERT INTO checks (plan_version_id,revision_id,kind,name,status,profile_json,git_dir,adr_paths_json) VALUES (?1,?2,'agent','review','failed','{}','repo','[]')", (plan_id, rev_id))?;
+        }
+        for invalid in [input("https://example.test/", HEAD), input("https://github.com/example/other/pull/42", HEAD), input(PR, &"0".repeat(40))] {
+            assert!(record_publication(conn, invalid).is_err());
+        }
+        assert_eq!(record_publication(conn, input(PR, HEAD))?, PR);
+        assert_eq!(record_publication(conn, input(PR, HEAD))?, PR);
+        assert!(record_publication(conn, input("https://github.com/example/agents/pull/43", HEAD)).is_err());
+        assert!(complete(conn)?);
+        assert_eq!(checks::list(conn, store::RunOwner::Revision(1))?[0].status, Status::Failed);
+        Ok(plan.version)
+    }).await?;
+    let response = web::router(db.clone(), vec!["localhost".into()], None)
+        .oneshot(Request::get("/").header("host", "localhost").body(Body::empty())?)
+        .await?;
+    let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+    assert!(body.contains("1 completed ticket"));
+    assert!(body.contains(&format!("href=\"{PR}\">PR on GitHub</a>")));
+    db.run(move |conn| {
+        conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1,2,?1,'two','main','t','b','h2')", [plan_version])?;
+        assert!(!store::directory(conn)?[0].completed);
+        assert!(matches!(record_publication(conn, input(PR, HEAD)), Err(Error::Conflict(_))));
         Ok(())
     }).await?;
     Ok(())
