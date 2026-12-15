@@ -58,6 +58,10 @@ pub(super) fn badge(label: impl Render, variant: &str, state: Option<&str>) -> M
     html! { span.badge data-state=[state] data-variant=(variant) { (label) } }
 }
 
+pub(crate) fn status_pill(state: &str, label: &str) -> Markup {
+    html! { span.status-pill data-state=(state) { (label) } }
+}
+
 pub(super) fn review_notice(
     title: &str,
     description: Option<&str>,

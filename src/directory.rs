@@ -13,7 +13,7 @@ use crate::{
     web::{
         WebError,
         changes::review_status,
-        components::{ButtonStyle, button_link, card, submit_button},
+        components::{ButtonStyle, button_link, card, status_pill, submit_button},
         repository_link, review_layout, review_tab,
     },
 };
@@ -38,7 +38,7 @@ struct CodeReview {
 
 impl CodeReview {
     fn badge(&self) -> Markup {
-        directory_status(self.state, self.label)
+        status_pill(self.state, self.label)
     }
 
     fn publication_link(&self) -> Markup {
@@ -383,9 +383,5 @@ fn status_badge(state: &str) -> Markup {
         .iter()
         .find(|(value, _, _)| *value == state)
         .map_or("Unknown", |(_, label, _)| *label);
-    directory_status(state, label)
-}
-
-fn directory_status(state: &str, label: &str) -> Markup {
-    html! { span.directory-status data-state=(state) { (label) } }
+    status_pill(state, label)
 }

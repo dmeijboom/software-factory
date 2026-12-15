@@ -398,7 +398,7 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .directory-stage h3 { color: var(--muted-foreground); font-size: .75rem; margin-bottom: .125rem; }
 .directory-stage-line { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; font-size: .875rem; }
 .directory-stage-line a { font-weight: 600; }
-.directory-status {
+.status-pill {
   --status-color: var(--muted-foreground);
   --status-bg: var(--muted);
   display: inline-flex;
@@ -411,10 +411,10 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   font-size: .75rem;
   font-weight: 600;
 }
-.directory-status::before { content: ""; flex: none; width: .375rem; height: .375rem; border-radius: 50%; background: currentColor; }
+.status-pill::before { content: ""; flex: none; width: .375rem; height: .375rem; border-radius: 50%; background: currentColor; }
 [data-state="approved"] { --status-color: var(--success-ink); --status-bg: var(--success-tint); }
 [data-state="pending"] { --status-color: var(--warning-ink); --status-bg: var(--warning-tint); }
-:is([data-state="changes_requested"], [data-state="cancelled"]) { --status-color: var(--danger-ink); --status-bg: var(--danger-tint); }
+:is([data-state="changes_requested"], [data-state="cancelled"], [data-state="blocked"]) { --status-color: var(--danger-ink); --status-bg: var(--danger-tint); }
 
 .badge[data-state] { color: var(--status-color, var(--muted-foreground)); background: var(--status-bg, var(--muted)); border-color: var(--border); }
 
@@ -975,7 +975,7 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
   gap: .3rem;
 }
 .command-room-session h3 { font-weight: 650; }
-.command-room-session .badge { justify-self: start; height: auto; white-space: normal; }
+.command-room-session .status-pill { justify-self: start; }
 
 .command-room-top {
   display: grid;
@@ -1013,7 +1013,6 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 }
 .command-room-queue li > div { flex: 1 1 16rem; }
 .command-room-queue h3 { font-weight: 650; }
-.command-room-task { color: var(--warning-ink); font-size: .8125rem; font-weight: 650; }
 .command-room-reason { font-size: .875rem; margin-top: .25rem; }
 .command-room-event {
   display: flex;

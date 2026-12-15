@@ -21,7 +21,7 @@ use crate::{
 
 use super::{
     WebError,
-    components::{badge, button_link, card},
+    components::{badge, button_link, card, status_pill},
     review_layout,
 };
 
@@ -236,7 +236,7 @@ impl Board {
                         @if rows.is_empty() { p.command-room-empty.review-meta { (empty) } }
                         @for row in rows {
                             (card(Some("command-room-session"), None, html! {
-                                (badge(row.status, "outline", Some(lane.color())))
+                                (row.status_pill())
                                 h3 { (&row.title) }
                                 p.review-meta { (&row.context) }
                             }, html! {
@@ -257,7 +257,7 @@ fn queue_rows<'a>(rows: impl Iterator<Item = &'a Session>) -> Markup {
             @for row in rows {
                 li {
                     div {
-                        p.command-room-task { (row.status) }
+                        (row.status_pill())
                         h3 { (&row.title) }
                         p.review-meta { (&row.context) }
                         p.command-room-reason { (row.reason()) }
@@ -278,16 +278,6 @@ enum Lane {
     Waiting,
 }
 
-impl Lane {
-    fn color(self) -> &'static str {
-        match self {
-            Self::Attention => "pending",
-            Self::Active => "checking",
-            Self::Waiting => "superseded",
-        }
-    }
-}
-
 #[derive(PartialEq)]
 struct Session {
     lane: Lane,
@@ -299,6 +289,16 @@ struct Session {
 }
 
 impl Session {
+    fn status_pill(&self) -> Markup {
+        let state = match self.status {
+            "Implementation blocked" | "Code findings need attention" => "blocked",
+            "Ready to publish" => "approved",
+            _ if self.lane != Lane::Waiting => "pending",
+            _ => "waiting",
+        };
+        status_pill(state, self.status)
+    }
+
     fn priority(&self) -> u8 {
         match self.status {
             "Implementation blocked" => 0,

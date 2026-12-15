@@ -1150,8 +1150,8 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         if path == "/" {
             assert!(body.contains("aria-label=\"Plan review\""));
             assert!(body.contains("aria-label=\"Code review\""));
-            assert!(body.contains("class=\"directory-status\" data-state=\"approved\""));
-            assert!(body.contains("class=\"directory-status\" data-state=\"pending\""));
+            assert!(body.contains("class=\"status-pill\" data-state=\"approved\""));
+            assert!(body.contains("class=\"status-pill\" data-state=\"pending\""));
         }
         if path.starts_with("/reviews/") {
             assert!(body.contains(">Review code<span aria-hidden=\"true\">→</span></a>"));
@@ -1802,7 +1802,7 @@ repositories = ["github:example/review-repo"]
         let page = review_page("/".into());
         async move {
             Ok::<_, anyhow::Error>(page.await?.contains(&format!(
-                "class=\"directory-status\" data-state=\"pending\">{label}</span>"
+                "class=\"status-pill\" data-state=\"pending\">{label}</span>"
             )))
         }
     };
@@ -2536,7 +2536,7 @@ IFS= read -r end || exit 0
             assert!(!body.contains("aria-label=\"Plan review\""));
             assert!(!body.contains("active tickets"));
             assert!(
-                body.contains("class=\"directory-status\" data-state=\"pending\">Checking</span>")
+                body.contains("class=\"status-pill\" data-state=\"pending\">Checking</span>")
             );
         } else {
             assert!(body.contains(&expected_head));
@@ -3193,7 +3193,7 @@ async fn configurable_workflows_record_only_the_selected_human_gates() -> anyhow
         .await?;
     let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
     assert!(body.contains("no-gates") && body.contains("final-gate"));
-    assert!(body.contains("class=\"directory-status\" data-state=\"complete\">Complete</span>"));
+    assert!(body.contains("class=\"status-pill\" data-state=\"complete\">Complete</span>"));
     Ok(())
 }
 
@@ -3297,6 +3297,11 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     assert!(event.contains("Implementation blocked") && event.contains("Missing test data"));
     assert!(!event.contains("Review plan"));
     assert!(event.contains("Plan approved"));
+    let blocked_pill = "class=\"status-pill\" data-state=\"blocked\">Implementation blocked</span>";
+    assert!(event.contains(blocked_pill));
+    let board = app.clone().oneshot(request("/workflows")?).await?;
+    let board = String::from_utf8(to_bytes(board.into_body(), 100_000).await?.to_vec())?;
+    assert!(board.contains(blocked_pill));
     let reloaded = app.oneshot(request("/command-room")?).await?;
     let html = String::from_utf8(to_bytes(reloaded.into_body(), 100_000).await?.to_vec())?;
     assert!(html.contains("Do next") && html.contains("Recent activity"));
