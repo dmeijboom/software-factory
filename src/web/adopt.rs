@@ -98,6 +98,8 @@ struct Pull {
 #[derive(Deserialize)]
 struct Head {
     sha: String,
+    #[serde(rename = "ref")]
+    branch: String,
 }
 
 #[derive(Deserialize)]
@@ -208,22 +210,24 @@ async fn adopt(
             && status.target_ref == target_ref
         {
             let id = status.revision_id;
-            if let Some(config) = checks {
-                let root = status.worktree_root.clone();
-                let ticket_id = ticket_id.clone();
-                db.run(move |conn| {
-                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                    if revisions::latest_id(&tx, &ticket_id)? != Some(id) {
-                        return Err(Error::Conflict(
-                            "The review changed while syncing. Try again.",
-                        ));
-                    }
+            let root = status.worktree_root.clone();
+            let ticket_id = ticket_id.clone();
+            db.run(move |conn| {
+                adoption::validate_source_branch(&pull.head.branch)?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                if revisions::latest_id(&tx, &ticket_id)? != Some(id) {
+                    return Err(Error::Conflict("The review changed while syncing. Try again."));
+                }
+                tx.execute(
+                    "UPDATE revisions SET source_branch = ?1 WHERE id = ?2 AND source_branch IS NOT ?1",
+                    rusqlite::params![pull.head.branch, id],
+                )?;
+                if let Some(config) = checks {
                     crate::check_worker::enqueue(&tx, &config, RunOwner::Revision(id), &root)?;
-                    tx.commit()?;
-                    Ok(())
-                })
-                .await?;
-            }
+                }
+                tx.commit()?;
+                Ok(())
+            }).await?;
             return Ok(id);
         }
     }
@@ -350,6 +354,7 @@ async fn adopt(
             pull.base.branch
         ),
         head_sha: pull.head.sha,
+        source_branch: Some(pull.head.branch),
         target_sha: pull.base.sha,
         target_branch: pull.base.branch,
         expected_revision,

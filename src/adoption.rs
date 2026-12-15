@@ -25,6 +25,8 @@ pub struct Submission {
     pub worktree_root: String,
     /// GitHub's exact PR head SHA. Fetch refs/pull/<number>/head to refs/software-factory/pulls/<number>/head.
     pub head_sha: String,
+    /// GitHub's PR head branch name, without the refs/heads/ prefix.
+    pub source_branch: Option<String>,
     /// GitHub's exact PR base-branch tip SHA, available in the checkout.
     pub target_sha: String,
     /// GitHub's PR base branch name, without the refs/heads/ prefix.
@@ -44,6 +46,18 @@ pub(crate) fn pull(url: &str) -> Option<(String, u64)> {
     }
     let number = number.parse().ok().filter(|n| *n > 0)?;
     Some((git::github_slug(repo)?, number))
+}
+
+pub(crate) fn validate_source_branch(branch: &str) -> Result<(), Error> {
+    if branch.len() > 4096
+        || !std::process::Command::new("git")
+            .args(["check-ref-format", &format!("refs/heads/{branch}")])
+            .status()
+            .is_ok_and(|status| status.success())
+    {
+        return Err(Error::Invalid("Invalid PR source branch."));
+    }
+    Ok(())
 }
 
 pub fn submit(
@@ -87,6 +101,9 @@ pub fn submit(
             "Supply valid ticket metadata, a PR title and summary, and full Git head and target SHAs.",
         ));
     }
+    if let Some(branch) = &input.source_branch {
+        validate_source_branch(branch)?;
+    }
     worktree.validate(&input.worktree_root)?;
     let root = &input.worktree_root;
     if git::common_dir(root.as_ref())
@@ -126,15 +143,19 @@ pub fn submit(
     }
     let retry = tx.query_row(
         "SELECT r.id, (r.number = COALESCE((SELECT prior.number + 1 FROM revisions prior
-            WHERE prior.id = ?3 AND prior.change_id = r.change_id), CASE WHEN ?3 IS NULL THEN 1 ELSE 0 END))
+            WHERE prior.id = ?3 AND prior.change_id = r.change_id), CASE WHEN ?3 IS NULL THEN 1 ELSE 0 END)), r.source_branch
          FROM revisions r JOIN changes c ON c.id = r.change_id WHERE c.ticket_id = ?1 AND r.idempotency_key = ?2",
         params![input.ticket_id, input.idempotency_key, input.expected_revision],
-        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?, row.get::<_, Option<String>>(2)?)),
     ).optional()?;
-    if let Some((id, predecessor_matches)) = retry {
+    if let Some((id, predecessor_matches, source_branch)) = retry {
         let saved = revisions::status(&tx, id)?;
         if predecessor_matches
             && saved.adoption.as_ref() == Some(&input.source)
+            && input
+                .source_branch
+                .as_ref()
+                .is_none_or(|branch| source_branch.as_ref() == Some(branch))
             && saved.target_ref == target_ref
             && saved.head_sha == input.head_sha
             && saved.target_sha == input.target_sha
@@ -171,10 +192,10 @@ pub fn submit(
         params![input.ticket_id, input.source.pr_url],
     )?;
     let id = tx.query_row(
-        "INSERT INTO revisions (change_id, number, idempotency_key, target_branch, target_sha, base_sha, head_sha, adoption_json)
+        "INSERT INTO revisions (change_id, number, idempotency_key, target_branch, target_sha, base_sha, head_sha, adoption_json, source_branch)
          SELECT c.id, COALESCE((SELECT MAX(number) FROM revisions WHERE change_id = c.id), 0) + 1,
-                ?2, ?3, ?4, ?5, ?6, ?7 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
-        params![input.ticket_id, input.idempotency_key, target_ref, input.target_sha, base, input.head_sha, checks::encode(&input.source)?],
+                ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
+        params![input.ticket_id, input.idempotency_key, target_ref, input.target_sha, base, input.head_sha, checks::encode(&input.source)?, input.source_branch],
         |row| row.get(0),
     )?;
     git::retain_snapshot(root, &[&input.target_sha, &base, &input.head_sha])?;

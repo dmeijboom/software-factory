@@ -212,7 +212,7 @@ fn snapshot_bar(revision: &Revision) -> maud::Markup {
         .unwrap_or(&revision.target_branch);
     html! {
             dl.run-facts {
-                div { dt { "Source branch" } dd { code { (revision.source_branch.as_deref().unwrap_or("Detached HEAD")) } } }
+                div { dt { "Source branch" } dd { code { (revision.source_branch.as_deref().unwrap_or(if revision.adoption.is_some() { "Not recorded" } else { "Detached HEAD" })) } } }
                 div { dt { "Target branch" } dd { code title=(&revision.target_branch) { (target) } " @ " (super::commit_chip(&revision.target_sha)) } }
                 div { dt { "Reviewed range" } dd { (super::commit_chip(&revision.base_sha)) " → " (super::commit_chip(&revision.head_sha)) } }
             }

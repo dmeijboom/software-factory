@@ -2388,7 +2388,7 @@ IFS= read -r end || exit 0
         let input = |ticket: &str, head: &str, expected_revision: Option<i64>, key: &str| adoption::Submission {
             ticket_id: ticket.into(),
             worktree_root: root.to_string_lossy().into_owned(),
-            head_sha: head.into(), target_sha: target.clone(), target_branch: "main".into(),
+            head_sha: head.into(), source_branch: Some("feature/publish".into()), target_sha: target.clone(), target_branch: "release/pr-checks".into(),
             expected_revision, idempotency_key: key.into(),
             source: adoption::Source {
                 pr_url: "https://github.com/Example/Repo/pull/7".into(), title: "Add the feature".into(),
@@ -2399,6 +2399,10 @@ IFS= read -r end || exit 0
         assert!(matches!(adoption::submit(conn, input("ticket-1", &target, None, "wrong-head"), SubmittedRoot, None), Err(Error::Conflict(_))));
         let first = adoption::submit(conn, input("ticket-1", &head, None, "first"), SubmittedRoot, None)?;
         assert_eq!(first.plan_version_id, None);
+        assert_eq!(first.target_ref, "refs/heads/release/pr-checks");
+        let mut wrong_source = input("ticket-1", &head, None, "first");
+        wrong_source.source_branch = Some("different-branch".into());
+        assert!(matches!(adoption::submit(conn, wrong_source, SubmittedRoot, None), Err(Error::Conflict(_))));
         assert!(matches!(store::latest(conn, "ticket-1"), Err(Error::NotFound)));
         assert!(matches!(submit(conn, submission("plan", None, "Plan")), Err(Error::Conflict(_))));
         assert_eq!(adoption::submit(conn, input("ticket-1", &head, None, "first"), SubmittedRoot, None)?.revision_id, first.revision_id);
@@ -2444,6 +2448,12 @@ IFS= read -r end || exit 0
         if path != "/" {
             assert!(body.contains(&expected_head));
             assert!(body.contains("Sync PR"));
+            assert!(body.contains("<code>feature/publish</code>"));
+            assert!(
+                body.contains(
+                    "<code title=\"refs/heads/release/pr-checks\">release/pr-checks</code>"
+                )
+            );
             assert!(!body.contains("View traceability image"));
             assert!(body.contains("https://kaneo.example/task/7"));
             assert!(body.contains("&lt;example&gt;"));
