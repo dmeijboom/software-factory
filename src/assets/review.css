@@ -844,33 +844,7 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
   background: var(--card);
 }
 .plan-review-source { display: flex; justify-content: flex-end; margin-bottom: .75rem; }
-.plan-document > :is(.plan-preview, .plan-markdown) { padding: .875rem; }
-.plan-preview[data-truncated] > .plan-markdown {
-  max-block-size: 12lh;
-  overflow: clip;
-  mask-image: linear-gradient(black calc(100% - .7lh), transparent);
-}
-@media (min-width: 52rem) {
-  .plan-preview[data-truncated] > .plan-markdown { max-block-size: 16lh; }
-}
-.plan-toggle:not([hidden]) {
-  display: block;
-  width: 100%;
-  padding: .65rem .875rem;
-  border-top: 1px solid var(--border);
-  background: var(--muted);
-  color: var(--interactive);
-  text-align: start;
-  font-size: .875rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-@media (scripting: none) {
-  .plan-preview[data-truncated] > .plan-markdown { max-block-size: none; overflow: visible; mask-image: none; }
-  .plan-toggle:not([hidden]) { display: none; }
-}
-.plan-toggle:hover { background: var(--accent); }
-.plan-toggle:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.plan-document > .plan-markdown { padding: .875rem; }
 .check-card + .plan-document { margin-top: 1rem; }
 
 .completed-count { margin-top: 1rem; }

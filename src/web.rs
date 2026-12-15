@@ -37,10 +37,6 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             get(async || js(include_str!("assets/history.js"))),
         )
         .route(
-            "/assets/plan-preview.js",
-            get(async || js(include_str!("assets/plan-preview.js"))),
-        )
-        .route(
             "/assets/basecoat.css",
             get(async || css(include_str!("assets/basecoat-vega.min.css"))),
         )
@@ -413,12 +409,8 @@ fn render_review(
             (
                 html! {
                     @if !version.checks.is_empty() { (changes::check_results(&version.checks, &path, None, false)) }
-                    script src="/assets/plan-preview.js" defer {}
                     article.plan-document aria-label="Implementation plan" {
-                        div.plan-preview data-truncated {
-                            div.plan-markdown id="plan-content" { (plan) }
-                        }
-                        button.plan-toggle type="button" aria-controls="plan-content" aria-expanded="false" { "Show full plan" }
+                        div.plan-markdown { (plan) }
                     }
                     (attachments)
                     @if let Decision::ChangesRequested { feedback } = review {

@@ -210,9 +210,10 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     let body = to_bytes(response.into_body(), 262_144).await?;
     let body = std::str::from_utf8(&body)?;
     assert!(body.contains("· Software Factory</title>"));
-    assert!(body.contains("/assets/plan-preview.js"));
-    assert!(body.contains("<div class=\"plan-preview\" data-truncated>"));
-    assert!(body.contains("aria-controls=\"plan-content\" aria-expanded=\"false\">Show full plan"));
+    assert!(body.contains(
+        "<article class=\"plan-document\" aria-label=\"Implementation plan\"><div class=\"plan-markdown\">"
+    ));
+    assert!(!body.contains("Show full plan"));
     assert!(body.contains(">Plan review</span>"));
     assert!(body.contains("&lt;script&gt;test&lt;/script&gt;"));
     assert!(body.contains("/assets/mermaid.js"));
