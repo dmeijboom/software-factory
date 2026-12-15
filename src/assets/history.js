@@ -55,10 +55,18 @@ for (const button of document.querySelectorAll('button[data-copy]')) {
       status.textContent = 'Copied.';
     } catch {
       // Private HTTP review hosts may not have the Clipboard API.
-      field.closest('details').open = true;
+      const details = field.closest('details');
+      if (details) details.open = true;
+      const wasHidden = field.hidden;
+      field.hidden = false;
       field.focus();
       field.select();
-      status.textContent = document.execCommand('copy') ? 'Copied.' : 'Press Ctrl+C or ⌘C to copy.';
+      const copied = document.execCommand('copy');
+      if (copied && wasHidden) {
+        field.hidden = true;
+        button.focus();
+      }
+      status.textContent = copied ? 'Copied.' : 'Press Ctrl+C or ⌘C to copy.';
     }
   });
 }

@@ -1901,10 +1901,12 @@ repositories = ["github:example/review-repo"]
             assert!(body.contains(value), "missing {value}");
         }
         assert!(!body.contains("ADR conflict"));
+        assert!(!body.contains("Copy as markdown"));
         assert!(!body.contains("Refresh status"));
     }
     let body = review_page(format!("/revisions/{first}?tab=checks")).await?;
     assert!(!body.contains("Agent · Advisory"));
+    assert!(!body.contains("Copy as markdown"));
     assert!(!body.contains("Reviewed with"));
     assert!(body.contains("<dt>Profile</dt><dd><code>builtin:plan-alignment</code>"));
     for value in [
@@ -2476,6 +2478,10 @@ IFS= read -r end || exit 0
         assert!(body.contains(expected), "{path}");
         assert!(!body.contains("/reviews/"));
         assert!(!body.contains(">Plan</a>"));
+        assert_eq!(
+            body.contains("Copy as markdown"),
+            !path.eq("/") && !path.contains("tab=changes")
+        );
         if path != "/" {
             assert!(body.contains(&expected_head));
             assert!(body.contains("Sync PR"));
@@ -2541,6 +2547,14 @@ IFS= read -r end || exit 0
     let response = get(format!("/revisions/{id}")).await?;
     let html = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
     assert!(html.contains("View traceability image") && html.contains("Download PNG"));
+    let (rows, rest) = html.split_once("class=\"check-rows\"").unwrap();
+    assert!(!rows.contains("Copy as markdown"));
+    let (_, export) = rest.split_once("id=\"github-checks\"").unwrap();
+    let (export, _) = export.split_once("</textarea>").unwrap();
+    assert!(export.contains(&format!("Reviewed commit: `{expected_head}`")));
+    assert!(export.contains("| Check | Result | Findings | Follow-ups |"));
+    assert!(export.contains("| Passed | 0 | 0 |"));
+    assert!(!export.contains("Reviewed the adopted patch."));
     for (path, disposition) in [
         (image, "inline"),
         (

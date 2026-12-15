@@ -229,6 +229,7 @@ pub(super) fn check_results(
     refresh: &str,
     patch: Option<(&str, &super::diff::Patch<'_>)>,
     revising: bool,
+    adopted_head: Option<&str>,
 ) -> maud::Markup {
     let pending = checks.iter().filter(|check| check.status.pending()).count();
     let total = |status| checks.iter().filter(|check| check.status == status).count();
@@ -272,12 +273,102 @@ pub(super) fn check_results(
                     p.check-empty.review-meta { "No checks for this review." }
                 } @else {
                     ul.check-rows {
-                        @for check in ordered { (agent_check(check, patch)) }
+                        @for check in &ordered { (agent_check(check, patch)) }
+                    }
+                }
+                @if let Some(head) = adopted_head {
+                    div.check-copy {
+                        button.btn type="button" data-variant="outline" data-size="sm" data-copy="github-checks" {
+                            svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true" {
+                                rect x="8" y="8" width="12" height="12" rx="2" {}
+                                path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" {}
+                            }
+                            "Copy as markdown"
+                        }
+                        span.review-meta role="status" {}
+                        textarea.textarea id="github-checks" aria-label="GitHub checks Markdown" readonly hidden rows="8" {
+                            (checks_markdown(head, &ordered))
+                        }
                     }
                 }
             }
         },
     )
+}
+
+fn checks_markdown(head: &str, checks: &[&Check]) -> String {
+    let mut markdown = format!("### Software Factory checks\n\nReviewed commit: `{head}`\n");
+    if checks.is_empty() {
+        markdown.push_str("\nNo checks for this review.\n");
+        return markdown;
+    }
+    let mut table = String::from(
+        "\n#### Check results\n\n| Check | Result | Findings | Follow-ups |\n| --- | --- | ---: | ---: |\n",
+    );
+    let mut issues = String::new();
+    let mut followups = String::new();
+    for check in checks {
+        let name = crate::agent_config::builtin_title(&check.name).unwrap_or(&check.name);
+        let (_, status) = check_badge(check.status);
+        let findings = check
+            .findings
+            .iter()
+            .filter(|item| item.disposition.needs_action())
+            .count();
+        let follow_ups = check.findings.len() - findings;
+        let cell = name.replace('\\', "\\\\").replace('|', "\\|");
+        table.push_str(&format!(
+            "| {cell} | {status} | {findings} | {follow_ups} |\n"
+        ));
+
+        if check.findings.is_empty() && matches!(check.status, Status::Failed | Status::Errored) {
+            issues.push_str(&format!("\n- **{name} — {status}**\n"));
+            if let Some(summary) = &check.details {
+                append_list_evidence(&mut issues, summary);
+            }
+        }
+        for finding in &check.findings {
+            let list = if finding.disposition.needs_action() {
+                &mut issues
+            } else {
+                &mut followups
+            };
+            let severity = finding.severity.label();
+            list.push_str(&format!("\n- **{severity}: {}**", finding.title));
+            if let Some(path) = &finding.path {
+                let location = finding
+                    .line
+                    .map_or_else(|| path.clone(), |line| format!("{path}:{line}"));
+                list.push_str(&format!(" — `{location}`"));
+            }
+            if let Some(adr) = &finding.adr {
+                list.push_str(&format!(" (ADR: {adr})"));
+            }
+            list.push('\n');
+            append_list_evidence(list, &finding.evidence);
+        }
+    }
+    for (heading, list) in [("Needs attention", issues), ("Follow-ups", followups)] {
+        if !list.is_empty() {
+            markdown.push_str(&format!("\n#### {heading}\n{list}"));
+        }
+    }
+    markdown.push_str(&table);
+    markdown
+}
+
+fn append_list_evidence(list: &mut String, evidence: &str) {
+    let evidence = evidence.trim();
+    if !evidence.is_empty() {
+        list.push('\n');
+        for line in evidence.lines() {
+            if !line.is_empty() {
+                list.push_str("  ");
+                list.push_str(line);
+            }
+            list.push('\n');
+        }
+    }
 }
 
 enum CommentAuthor<'a> {
@@ -628,7 +719,7 @@ fn render(
                         }
                     } @else {
                         @let changes = ReviewQuery::link(&path, &Tab::Changes, if previous.is_some() { Comparison::All } else { Comparison::Previous });
-                        (check_results(&revision.checks, &link(&Tab::Overview), patch.as_ref().map(|patch| (changes.as_str(), patch)), revision.fixing && revision.can_decide(id)))
+                        (check_results(&revision.checks, &link(&Tab::Overview), patch.as_ref().map(|patch| (changes.as_str(), patch)), revision.fixing && revision.can_decide(id), adoption.map(|_| revision.head_sha.as_str())))
                         (verification(revision))
                         (discussion(revision, comments))
                     }
@@ -768,4 +859,30 @@ async fn record(
     db.run(move |conn| revisions::decide(conn, id, decision, &reviewer))
         .await?;
     Ok(Redirect::to(&format!("/revisions/{id}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_export_leads_with_visible_findings() -> serde_json::Result<()> {
+        let check: Check = serde_json::from_value(serde_json::json!({
+            "name": "review | lint",
+            "status": "failed",
+            "details": "Redundant summary",
+            "findings": [
+                {"severity": "high", "title": "Fix this", "evidence": "**Evidence**\n\n**Fix:** Correct it.", "path": "src/lib.rs", "line": 7},
+                {"disposition": "follow_up", "severity": "low", "title": "Revisit later", "evidence": "More context"}
+            ]
+        }))?;
+        let markdown = checks_markdown("abc", &[&check]);
+        let (findings, table) = markdown.split_once("\n#### Check results\n").unwrap();
+        assert!(table.contains(r"| review \| lint | Failed | 1 | 1 |"));
+        assert!(findings.contains("#### Needs attention\n\n- **High: Fix this** — `src/lib.rs:7`\n\n  **Evidence**\n\n  **Fix:** Correct it."));
+        assert!(findings.contains("#### Follow-ups\n\n- **Low: Revisit later**"));
+        assert!(!markdown.contains("<details>"));
+        assert!(!markdown.contains("Redundant summary"));
+        Ok(())
+    }
 }
