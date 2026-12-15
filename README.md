@@ -100,7 +100,7 @@ Revision status also returns `traceability_image_url` (`/revisions/{revision_id}
 
 ## Adopt an existing GitHub PR
 
-On the web **Overview**, select **Adopt GitHub PR** and paste the PR URL. Factory reads the title, description and commit IDs with the host's authenticated GitHub CLI, and fetches the exact PR head and base into a managed checkout next to the database. Keep those checkouts when backing up the database. Re-entering the URL opens the current review if the snapshot is unchanged or starts a new revision if the head or base changed. After approving the latest revision, use **View traceability image** or **Download PNG** to manually attach it to the original PR. Factory does not post to GitHub.
+On the web **Overview**, select **Adopt GitHub PR** and paste the PR URL. Factory reads the title, description and commit IDs with the host's authenticated GitHub CLI, and fetches the exact PR head and base into a managed checkout next to the database. Keep those checkouts when backing up the database. Use **Sync PR** on the latest review to fetch again. If the head or base changed, Factory opens a new revision and keeps the previous decision on its pinned snapshot. If unchanged, it keeps the current revision and queues any applicable checks that have not yet been recorded. After approving the latest revision, use **View traceability image** or **Download PNG** to manually attach it to the original PR. Factory does not post to GitHub.
 
 Enable private and internal repositories in the trusted `factory.toml` (`~/.config/software-factory/factory.toml` by default), then restart the web server:
 
@@ -113,7 +113,7 @@ Anyone who can reach the unauthenticated review server can adopt and read PRs fr
 
 To attach Kaneo context, ask the `factory-submit` skill in Pi to adopt a GitHub PR URL for a Kaneo ticket. Pi reads the ticket, PR discussion, and diff and submits a source-linked summary via `adopt_pull_request`. Use a checkout of the PR’s base repository on the MCP host. The server verifies the locally fetched PR head and pins the supplied target and head commits. It never writes to GitHub or changes the checkout’s current branch.
 
-Adopted revisions are labeled **Adopted from GitHub** in the overview and code review. They have no plan and use human review rather than plan-backed agent checks. Review the pinned diff, approve or request changes locally, and use **Copy GitHub summary** to paste Markdown into the existing PR. If the PR changes, adopt a fresh snapshot for the same ticket to keep the previous review intact and review the new commit separately. Tickets already using the plan workflow can’t be adopted.
+Adopted revisions are labeled **Adopted from GitHub** in the overview and code review. They have no plan. Factory queues the configured code-review checks for their pinned diff, skipping the built-in plan-alignment check. These are Factory checks, not imported GitHub CI results. Review the pinned diff, approve or request changes locally, and use **Copy GitHub summary** to paste Markdown into the existing PR. Tickets already using the plan workflow can’t be adopted.
 
 ## Continue an implementation from your harness
 

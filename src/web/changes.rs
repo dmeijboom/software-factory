@@ -570,7 +570,15 @@ fn render(
                                 (button_link("View traceability image", &format!("{path}/traceability.png"), None))
                                 (button_link("Download PNG", &format!("{path}/traceability-download"), None))
                             }
-                            (button_link("Open original PR →", &source.pr_url, Some("original-pr-link")))
+                            div.related-review-actions {
+                                (button_link("Open original PR →", &source.pr_url, None))
+                                @if latest {
+                                    form method="post" action="/adopt" {
+                                        input type="hidden" name="pr_url" value=(&source.pr_url);
+                                        (submit_button("Sync PR", ButtonStyle::CompactOutline, None, false))
+                                    }
+                                }
+                            }
                         }
                     }
                     nav.review-tabs.revision-tabs aria-label="Revision content" {

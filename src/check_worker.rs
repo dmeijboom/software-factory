@@ -32,10 +32,19 @@ pub fn enqueue(
         RunOwner::Plan(_) => Event::PlanSubmitted,
         RunOwner::Revision(_) => Event::RevisionSubmitted,
     };
-    let workflows = config
-        .workflows
-        .iter()
-        .filter(|workflow| workflow.event == event);
+    let (plan, revision) = owner.ids();
+    let adopted = if let Some(id) = revision {
+        conn.query_row(
+            "SELECT adoption_json IS NOT NULL FROM revisions WHERE id = ?1",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )?
+    } else {
+        false
+    };
+    let workflows = config.workflows.iter().filter(|workflow| {
+        workflow.event == event && !(adopted && workflow.agent == "builtin:plan-alignment")
+    });
     if workflows.clone().next().is_none() {
         return Ok(());
     }
@@ -48,7 +57,6 @@ pub fn enqueue(
         .any(|repo| matches!(repo, Repository::Github(_)))
         .then(|| git::github_origin(&git_dir))
         .flatten();
-    let (plan, revision) = owner.ids();
     let mut matched = BTreeSet::new();
     for workflow in workflows {
         let applies = workflow.repositories.is_empty()
@@ -71,7 +79,7 @@ pub fn enqueue(
                 continue;
             }
         }
-        conn.execute("INSERT INTO checks (plan_version_id, revision_id, kind, name, status, profile_json, git_dir, adr_paths_json) VALUES (?1, ?2, 'agent', ?3, 'queued', ?4, ?5, ?6)", params![plan, revision, workflow.agent, encode(&workflow.profile)?, git_dir.to_str(), encode(&workflow.adr_paths)?])?;
+        conn.execute("INSERT INTO checks (plan_version_id, revision_id, kind, name, status, profile_json, git_dir, adr_paths_json) SELECT ?1, ?2, 'agent', ?3, 'queued', ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM checks WHERE kind = 'agent' AND name = ?3 AND (plan_version_id = ?1 OR revision_id = ?2))", params![plan, revision, workflow.agent, encode(&workflow.profile)?, git_dir.to_str(), encode(&workflow.adr_paths)?])?;
     }
     Ok(())
 }
@@ -268,7 +276,9 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                 RunOwner::Revision(id) => {
                     let revision = revisions::get(conn, id)?;
                     let verification = revision.verification();
-                    let plan = revision.plan.ok_or(Error::Conflict("This review has no plan."))?;
+                    if revision.plan.is_none() && revision.adoption.is_none() {
+                        return Err(Error::Conflict("This review has no plan or adopted pull request."));
+                    }
                     let previous = previous_revision_review(conn, job.id)?;
                     (|| {
                         let adrs = snapshot_adrs(&job, &revision.root, Some(&revision.target_sha))?;
@@ -284,9 +294,14 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                             &revision.head_sha,
                             &job.profile.path_globs,
                         )?;
-                        let mut input = json!({"plan_version": plan.version, "plan": plan.plan,
-                            "base": revision.base_sha, "head": revision.head_sha, "target": revision.target_sha,
+                        let mut input = json!({"base": revision.base_sha, "head": revision.head_sha, "target": revision.target_sha,
                             "changed_paths": paths, "changed_paths_truncated": truncated, "diff": diff, "diff_incomplete": diff_incomplete, "target_adrs": adrs, "verification": verification});
+                        if let Some(plan) = &revision.plan {
+                            input["plan_version"] = json!(plan.version);
+                            input["plan"] = json!(plan.plan);
+                        } else {
+                            input["review_kind"] = json!("adopted_pr");
+                        }
                         if let Some((id, head, mut findings)) = previous {
                             findings.retain(|finding| finding.disposition.needs_action());
                             let mut review = json!({"revision_id": id, "head": head, "findings": findings});

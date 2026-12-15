@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     checks, git, revisions,
-    store::{self, Error, Kaneo},
+    store::{self, Error, Kaneo, RunOwner},
 };
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
@@ -50,6 +50,7 @@ pub fn submit(
     conn: &mut Connection,
     mut input: Submission,
     worktree: git::RequesterWorktree,
+    config: Option<&crate::agent_config::Config>,
 ) -> Result<revisions::Status, Error> {
     let (slug, number) = pull(&input.source.pr_url).ok_or(Error::Invalid(
         "Use a GitHub pull request URL: https://github.com/owner/repo/pull/123.",
@@ -177,6 +178,9 @@ pub fn submit(
         |row| row.get(0),
     )?;
     git::retain_snapshot(root, &[&input.target_sha, &base, &input.head_sha])?;
+    if let Some(config) = config {
+        crate::check_worker::enqueue(&tx, config, RunOwner::Revision(id), root)?;
+    }
     let status = revisions::status(&tx, id)?;
     tx.commit()?;
     Ok(status)

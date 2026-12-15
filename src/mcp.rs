@@ -312,9 +312,10 @@ impl Server {
         Parameters(input): Parameters<crate::adoption::Submission>,
     ) -> Result<Json<RevisionStatus>, ErrorData> {
         let worktree = self.requester_worktree;
+        let config = self.config.clone();
         let revision = self
             .store
-            .run(move |conn| crate::adoption::submit(conn, input, worktree))
+            .run(move |conn| crate::adoption::submit(conn, input, worktree, config.as_deref()))
             .await
             .map_err(tool_error)?;
         Ok(Json(self.revision_status(revision)))

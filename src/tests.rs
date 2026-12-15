@@ -2332,7 +2332,11 @@ async fn web_adoption_form_validates_url_and_origin() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn adopt_and_review_a_pinned_pr_without_a_plan() -> anyhow::Result<()> {
-    use crate::{adoption, git::RequesterWorktree::SubmittedRoot, revisions};
+    use crate::{
+        adoption, agent_config::FactoryConfig, check_worker, git::RequesterWorktree::SubmittedRoot,
+        revisions,
+    };
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
     let dir = tempfile::tempdir()?;
     let root = dir.path().canonicalize()?;
     let db = Store::open(root.join("factory.db"))?;
@@ -2354,6 +2358,31 @@ async fn adopt_and_review_a_pinned_pr_without_a_plan() -> anyhow::Result<()> {
     let head = git(&root, &["rev-parse", "HEAD"])?;
     let pr_ref = "refs/software-factory/pulls/7/head";
     git(&root, &["update-ref", pr_ref, &head])?;
+    let pi = root.join("fake-pi");
+    std::fs::write(
+        &pi,
+        r#"#!/bin/sh
+IFS= read -r model || exit 1
+printf '%s\n' '{"type":"response","id":"model","success":true}'
+IFS= read -r input || exit 1
+case "$input" in *'\"review_kind\":\"adopted_pr\"'*) ;; *) exit 1 ;; esac
+case "$input" in *'\"plan_version\"'*|*'\"plan\"'*) exit 1 ;; esac
+[ "$(cat file.txt)" = feature ] || exit 1
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"Reviewed the adopted patch.\",\"findings\":[]}"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+IFS= read -r end || exit 0
+"#,
+    )?;
+    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o700))?;
+    let config_file = root.join("factory.toml");
+    std::fs::write(
+        &config_file,
+        format!("pi = {pi:?}\npi_agent_dir = {root:?}\nreview_model = \"fixture/review\"\n"),
+    )?;
+    let config = FactoryConfig::discover(Some(&config_file), None)?
+        .agents
+        .ok_or_else(|| anyhow::anyhow!("missing runner"))?;
+    let submit_config = config.clone();
     let expected_head = head.clone();
     let id = db.run(move |conn| {
         let input = |ticket: &str, head: &str, expected_revision: Option<i64>, key: &str| adoption::Submission {
@@ -2367,14 +2396,19 @@ async fn adopt_and_review_a_pinned_pr_without_a_plan() -> anyhow::Result<()> {
                 summary: "Adds a feature. [Open question](https://github.com/example/repo/pull/7#issuecomment-1). <example>".into(),
             },
         };
-        assert!(matches!(adoption::submit(conn, input("ticket-1", &target, None, "wrong-head"), SubmittedRoot), Err(Error::Conflict(_))));
-        let first = adoption::submit(conn, input("ticket-1", &head, None, "first"), SubmittedRoot)?;
+        assert!(matches!(adoption::submit(conn, input("ticket-1", &target, None, "wrong-head"), SubmittedRoot, None), Err(Error::Conflict(_))));
+        let first = adoption::submit(conn, input("ticket-1", &head, None, "first"), SubmittedRoot, None)?;
         assert_eq!(first.plan_version_id, None);
         assert!(matches!(store::latest(conn, "ticket-1"), Err(Error::NotFound)));
         assert!(matches!(submit(conn, submission("plan", None, "Plan")), Err(Error::Conflict(_))));
-        assert_eq!(adoption::submit(conn, input("ticket-1", &head, None, "first"), SubmittedRoot)?.revision_id, first.revision_id);
-        assert!(matches!(adoption::submit(conn, input("ticket-2", &head, None, "other"), SubmittedRoot), Err(Error::Conflict(_))));
-        let latest = adoption::submit(conn, input("ticket-1", &head, Some(first.revision_id), "second"), SubmittedRoot)?;
+        assert_eq!(adoption::submit(conn, input("ticket-1", &head, None, "first"), SubmittedRoot, None)?.revision_id, first.revision_id);
+        assert!(matches!(adoption::submit(conn, input("ticket-2", &head, None, "other"), SubmittedRoot, None), Err(Error::Conflict(_))));
+        let latest = adoption::submit(conn, input("ticket-1", &head, Some(first.revision_id), "second"), SubmittedRoot, Some(&submit_config))?;
+        let owner = store::RunOwner::Revision(latest.revision_id);
+        assert_eq!(latest.checks.len(), 3);
+        assert!(latest.checks.iter().all(|check| check.name != "builtin:plan-alignment" && check.status == Status::Queued));
+        check_worker::enqueue(conn, &submit_config, owner, root.to_str().ok_or(Error::NotFound)?)?;
+        assert_eq!(checks::list(conn, store::RunOwner::Revision(latest.revision_id))?.len(), 3);
         assert!(matches!(revisions::decide(conn, first.revision_id, Decision::Approved, "Reviewer"), Err(Error::Conflict(_))));
         assert!(revisions::get(conn, latest.revision_id)?.can_decide(latest.revision_id));
         Ok(latest.revision_id)
@@ -2387,7 +2421,7 @@ async fn adopt_and_review_a_pinned_pr_without_a_plan() -> anyhow::Result<()> {
     for (path, expected) in [
         ("/".into(), "Adopted from GitHub"),
         (format!("/revisions/{id}"), "Copy GitHub summary"),
-        (format!("/revisions/{id}?tab=plan"), "Check results"),
+        (format!("/revisions/{id}?tab=plan"), "Checks in progress"),
         (
             format!("/revisions/{id}?tab=changes&comparison=all"),
             "file.txt",
@@ -2409,9 +2443,32 @@ async fn adopt_and_review_a_pinned_pr_without_a_plan() -> anyhow::Result<()> {
         assert!(!body.contains(">Plan</a>"));
         if path != "/" {
             assert!(body.contains(&expected_head));
+            assert!(body.contains("Sync PR"));
+            assert!(!body.contains("View traceability image"));
             assert!(body.contains("https://kaneo.example/task/7"));
             assert!(body.contains("&lt;example&gt;"));
         }
+    }
+    let worker = tokio::spawn(check_worker::work(db.clone(), config));
+    let completed = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let checks = db
+                .run(move |conn| Ok(checks::list(conn, store::RunOwner::Revision(id))?))
+                .await?;
+            if checks.iter().all(|check| !check.status.pending()) {
+                break Ok::<_, Error>(checks);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    for check in completed?? {
+        assert_eq!(check.status, Status::Passed, "{check:?}");
+        assert_eq!(
+            check.details.as_deref(),
+            Some("Reviewed the adopted patch.")
+        );
     }
     let get = |path: String| {
         app.clone().oneshot(

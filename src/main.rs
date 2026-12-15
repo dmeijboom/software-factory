@@ -114,15 +114,16 @@ async fn main() -> anyhow::Result<()> {
                 "Software Factory listening on {}:{}; review URL: {base_url}",
                 args.bind, args.port
             );
+            let review_checks = config.clone().map(std::sync::Arc::new);
             let worker = config
                 .filter(|_| !no_worker)
                 .map(|config| tokio::spawn(check_worker::work(store.clone(), config)));
-            let served = axum::serve(
-                listener,
-                web::router(store, allowed_hosts, git::reviewer_name())
-                    .layer(axum::Extension(web_config)),
-            )
-            .await;
+            let mut router = web::router(store, allowed_hosts, git::reviewer_name())
+                .layer(axum::Extension(web_config));
+            if let Some(config) = review_checks {
+                router = router.layer(axum::Extension(config));
+            }
+            let served = axum::serve(listener, router).await;
             if let Some(worker) = worker {
                 worker.abort();
             }

@@ -1,4 +1,4 @@
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 
 use axum::{
     Form,
@@ -6,15 +6,15 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 use maud::html;
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
 use tokio::process::Command;
 
 use crate::{
     adoption,
-    agent_config::WebConfig,
+    agent_config::{Config, WebConfig},
     git, revisions,
-    store::{Error, Store},
+    store::{Error, RunOwner, Store},
 };
 
 use super::{
@@ -63,11 +63,13 @@ fn page(url: &str, error: Option<&str>) -> Html<String> {
 pub(super) async fn submit(
     State(db): State<Store>,
     config: Option<Extension<WebConfig>>,
+    checks: Option<Extension<Arc<Config>>>,
     Form(input): Form<Input>,
 ) -> Response {
     match adopt(
         db,
         config.map(|Extension(config)| config).unwrap_or_default(),
+        checks.map(|Extension(checks)| checks),
         input.pr_url.trim(),
     )
     .await
@@ -131,7 +133,12 @@ async fn run(command: &mut Command, failure: &'static str) -> Result<Vec<u8>, Er
     Ok(output.stdout)
 }
 
-async fn adopt(db: Store, config: WebConfig, url: &str) -> Result<i64, Error> {
+async fn adopt(
+    db: Store,
+    config: WebConfig,
+    checks: Option<Arc<Config>>,
+    url: &str,
+) -> Result<i64, Error> {
     let (slug, number) = adoption::pull(url)
         .filter(|_| url.len() <= 512)
         .ok_or(Error::Invalid(
@@ -195,12 +202,29 @@ async fn adopt(db: Store, config: WebConfig, url: &str) -> Result<i64, Error> {
                 .map(Option::flatten)
         })
         .await?;
-    if let Some((_, status)) = &previous {
+    if let Some((ticket_id, status)) = &previous {
         if status.head_sha == pull.head.sha
             && status.target_sha == pull.base.sha
             && status.target_ref == target_ref
         {
-            return Ok(status.revision_id);
+            let id = status.revision_id;
+            if let Some(config) = checks {
+                let root = status.worktree_root.clone();
+                let ticket_id = ticket_id.clone();
+                db.run(move |conn| {
+                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    if revisions::latest_id(&tx, &ticket_id)? != Some(id) {
+                        return Err(Error::Conflict(
+                            "The review changed while syncing. Try again.",
+                        ));
+                    }
+                    crate::check_worker::enqueue(&tx, &config, RunOwner::Revision(id), &root)?;
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await?;
+            }
+            return Ok(id);
         }
     }
     let root = match &previous {
@@ -330,7 +354,14 @@ async fn adopt(db: Store, config: WebConfig, url: &str) -> Result<i64, Error> {
         target_branch: pull.base.branch,
         expected_revision,
     };
-    db.run(move |conn| adoption::submit(conn, input, git::RequesterWorktree::SubmittedRoot))
-        .await
-        .map(|status| status.revision_id)
+    db.run(move |conn| {
+        adoption::submit(
+            conn,
+            input,
+            git::RequesterWorktree::SubmittedRoot,
+            checks.as_deref(),
+        )
+    })
+    .await
+    .map(|status| status.revision_id)
 }
