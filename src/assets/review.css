@@ -51,6 +51,13 @@ body {
   gap: .75rem;
 }
 
+.site-nav .site-command-room {
+  flex: none;
+  margin-inline-start: auto;
+  width: 2rem;
+  padding-inline: 0;
+}
+
 .wordmark {
   display: inline-flex;
   align-items: center;
@@ -61,6 +68,7 @@ body {
 }
 
 .wordmark-icon {
+  flex: none;
   display: grid;
   place-items: center;
   width: 1.75rem;

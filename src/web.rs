@@ -231,6 +231,14 @@ pub(crate) fn review_layout(
                                 "Software Factory"
                             }
                             (badge(label, "outline", None))
+                            (button_link(html! {
+                                svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {
+                                    title { "Command Room" }
+                                    rect x="1.5" y="2.5" width="13" height="11" rx="2" {}
+                                    path d="M3.5 8h2.25L7 5.75l2 4.5L10.25 8h2.25" {}
+                                }
+                                span.visually-hidden { "Command Room" }
+                            }, "/command-room", Some("site-command-room")))
                         }
                     }
                     main.shell { (content) }

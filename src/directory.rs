@@ -302,10 +302,7 @@ pub(crate) fn overview_header(board: bool) -> Markup {
     html! {
         header.review-title.directory-heading {
             h1 { "Reviews" }
-            div.related-review {
-                (button_link("Command Room", "/command-room", None))
-                (button_link("Adopt GitHub PR", "/adopt", None))
-            }
+            (button_link("Adopt GitHub PR", "/adopt", None))
         }
         nav.review-tabs.overview-tabs aria-label="Review views" {
             (review_tab("List", "/", !board, None))

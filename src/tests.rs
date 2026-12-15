@@ -3236,6 +3236,8 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     let list = app.clone().oneshot(request("/")?).await?;
     let list = String::from_utf8(to_bytes(list.into_body(), 100_000).await?.to_vec())?;
     assert!(list.contains("href=\"/\" aria-current=\"page\">List</a>"));
+    assert!(list.contains("class=\"btn site-command-room\""));
+    assert_eq!(list.matches("href=\"/command-room\"").count(), 1);
     let board = app.clone().oneshot(request("/workflows")?).await?;
     assert_eq!(board.status(), StatusCode::OK);
     let board = String::from_utf8(to_bytes(board.into_body(), 100_000).await?.to_vec())?;
