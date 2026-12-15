@@ -84,4 +84,10 @@ Use `submit_revision` and `get_revision_status` on the same Software Factory MCP
 
 When creating a GitHub PR in this workflow, you **must** include the Factory traceability PNG in the PR description. After the publication checks above, download `traceability_image_url` from `get_revision_status` for the exact approved revision. Save it as a temporary PNG, not a file in the worktree. Upload it as a native GitHub attachment in the PR description, under **Factory review**, with alt text such as “Software Factory review trace”. Keep the normal PR template and exact ticket ID. Do not embed the private Factory URL, use an external image host, or commit the image. Reviewer names, decision timestamps, the implementation model, and check names and results in the image will be visible to the PR audience; if that disclosure is not authorized, stop and ask.
 
-If you cannot download or attach the image, do not create a PR without it. Report the blocker and, for an upload blocker, ask the user to attach the downloaded PNG in the GitHub PR form. Verify that the published PR description shows the attachment. Adoption of an existing PR does not authorize editing it.
+After GitHub uploads the PNG, replace the generated Markdown image with the HTML below, using the exact GitHub attachment URL for both `href` and `src`. The PR shows a 560 px preview that links to the original full-size PNG. Do not resize the PNG or change its size in Factory.
+
+```html
+<a href="GITHUB_ATTACHMENT_URL"><img src="GITHUB_ATTACHMENT_URL" alt="Software Factory review trace" width="560"></a>
+```
+
+If you cannot download or attach the image, do not create a PR without it. Report the blocker and, for an upload blocker, ask the user to attach the downloaded PNG in the GitHub PR form. Verify in GitHub's rendered preview that the image displays at the smaller width and links to the original, then check the published PR description. Adoption of an existing PR does not authorize editing it.
