@@ -81,3 +81,37 @@ pub(super) fn review_notice(
         }
     }
 }
+
+pub(super) fn follow_ups(items: &[crate::follow_ups::FollowUp]) -> Markup {
+    use crate::workflow::Stage;
+
+    html! {
+        @if !items.is_empty() {
+            details.review-details.revision-details {
+                summary { "Follow-ups (" (items.len()) ")" }
+                div { dl.run-facts {
+                    @for item in items {
+                        @let key = item.ticket_key.as_deref().unwrap_or(&item.follow_up_ticket_id);
+                        @let stage = match item.stage {
+                            Stage::Plan => "Planning",
+                            Stage::ApprovePlan => "Plan approval",
+                            Stage::Implement => "Implementation",
+                            Stage::AgentReview => "Agent review",
+                            Stage::ApproveRevision => "Revision approval",
+                        };
+                        div {
+                            dt { "Deferred during " (stage) }
+                            dd {
+                                p.review-meta.plan-text {
+                                    @if let Some(url) = &item.url { a href=(url) { (key) } }
+                                    @else { (key) }
+                                }
+                                p.plan-text { (item.reason) }
+                            }
+                        }
+                    }
+                } }
+            }
+        }
+    }
+}

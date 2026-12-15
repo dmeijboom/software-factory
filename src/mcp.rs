@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     agent_config::Config,
     attachments::MAX_REQUEST_BYTES,
+    follow_ups,
     git::RequesterWorktree,
     implementation, revisions,
     store::{self, Attribution, ClientIdentity, Error, Store, Submission, Version},
@@ -38,6 +39,11 @@ struct Server {
 struct Ticket {
     /// Stable Kaneo ticket ID.
     ticket_id: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct FollowUps {
+    follow_ups: Vec<follow_ups::FollowUp>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -175,7 +181,7 @@ struct Comments {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Start the saved Factory workflow for authorized work. Follow its configured stages and recorded Git worktree. Submit an exact committed revision before publication. A workflow without human approval does not grant permission to publish. For an existing GitHub PR, use adopt_pull_request.")
+            .with_instructions("Start the saved Factory workflow for authorized work. Follow its configured stages and recorded Git worktree. Submit an exact committed revision before publication. A workflow without human approval does not grant permission to publish. Use record_follow_up to link a separately created Kaneo ticket for deferred work at any stage. For an existing GitHub PR, use adopt_pull_request.")
     }
 }
 
@@ -192,6 +198,39 @@ impl Server {
         let worktree = self.requester_worktree;
         self.store
             .run(move |conn| crate::workflow::start(conn, input, worktree, &workflow))
+            .await
+            .map(Json)
+            .map_err(tool_error)
+    }
+
+    #[tool(
+        description = "Link a separately created Kaneo ticket to an existing Factory work item at any workflow stage. Records what will not be fixed in this stage and why. Does not create the Kaneo ticket, change checks, record approval, or change the workflow stage. Retry with the same details to avoid duplicates."
+    )]
+    async fn record_follow_up(
+        &self,
+        Parameters(input): Parameters<follow_ups::Record>,
+    ) -> Result<Json<follow_ups::FollowUp>, ErrorData> {
+        self.store
+            .run(move |conn| follow_ups::record(conn, input))
+            .await
+            .map(Json)
+            .map_err(tool_error)
+    }
+
+    #[tool(
+        description = "List the deferred work linked to a Factory ticket, even before a plan or code revision exists."
+    )]
+    async fn list_follow_ups(
+        &self,
+        Parameters(input): Parameters<Ticket>,
+    ) -> Result<Json<FollowUps>, ErrorData> {
+        self.store
+            .run(move |conn| {
+                follow_ups::require_ticket(conn, &input.ticket_id)?;
+                Ok(FollowUps {
+                    follow_ups: follow_ups::list(conn, &input.ticket_id)?,
+                })
+            })
             .await
             .map(Json)
             .map_err(tool_error)

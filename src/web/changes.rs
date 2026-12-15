@@ -787,6 +787,7 @@ fn render(
                     }
                 }
                 div.review-aside.review-sidebar {
+                    (super::components::follow_ups(&revision.follow_ups))
                     @if let Some(by) = &revision.reviewed_by {
                         @let feedback_url = (revision.feedback.is_some() && query.tab != Tab::Overview).then(|| format!("{path}#reviewer-feedback"));
                         (super::review_decision(label, Some(by), revision.decided_at.as_deref(), feedback_url.as_deref()))

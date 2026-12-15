@@ -1,7 +1,7 @@
 mod adopt;
 pub(crate) mod changes;
-pub(crate) mod components;
 mod command_room;
+pub(crate) mod components;
 mod diff;
 mod plan_attachments;
 mod traceability;
@@ -481,6 +481,7 @@ fn render_review(
                     (content)
                 }
                 div.review-aside.review-sidebar {
+                        (components::follow_ups(&version.follow_ups))
                         @if let Decision::Cancelled { by, at, reason } = &version.decision {
                             (card(None, Some("cancelled"), html! {
                                 h2 id="cancelled" { "Plan cancelled" }

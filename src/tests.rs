@@ -3381,3 +3381,79 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     assert!(html.contains("Europe/Amsterdam"));
     Ok(())
 }
+
+#[tokio::test]
+async fn follow_ups_persist_across_reviews_without_changing_decisions() -> anyhow::Result<()> {
+    use crate::{
+        follow_ups::{self, FollowUp, Record},
+        workflow::{self, Stage},
+    };
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("plans.db");
+    let db = Store::open(path.clone())?;
+    let version = db.run(|conn| {
+        let input = |number, stage| Record {
+            ticket_id: "ticket-1".into(),
+            follow_up: FollowUp {
+                follow_up_ticket_id: format!("follow-up-{number}"),
+                stage,
+                ticket_key: Some(format!("ENG-{number}")),
+                url: Some(format!("https://kaneo.example/eng/{number}")),
+                reason: "Defer <cleanup> to a separate change.".into(),
+            },
+        };
+        assert!(matches!(follow_ups::record(conn, input(100, Stage::Plan)), Err(Error::Invalid(_))));
+        conn.execute("INSERT INTO tickets (id, repo, root) VALUES ('ticket-1', 'git@github.com:example/agents.git', '/work/agents')", [])?;
+        let draft = submission("first", None, "Initial plan");
+        let policy = workflow::Policy::default();
+        workflow::record(conn, "ticket-1", draft.workspace.commit.as_deref().unwrap(), &policy)?;
+        let recorded = follow_ups::record(conn, input(100, Stage::Plan))?;
+        assert_eq!(follow_ups::record(conn, input(100, Stage::Plan))?, recorded);
+        assert_eq!(follow_ups::list(conn, "ticket-1")?, vec![recorded]);
+        assert!(matches!(follow_ups::record(conn, input(100, Stage::Implement)), Err(Error::Conflict(_))));
+        let mut invalid = input(101, Stage::Plan);
+        invalid.follow_up.url = Some("javascript:alert(1)".into());
+        assert!(matches!(follow_ups::record(conn, invalid), Err(Error::Invalid(_))));
+        let mut self_link = input(101, Stage::Plan);
+        self_link.follow_up.follow_up_ticket_id = self_link.ticket_id.clone();
+        assert!(matches!(follow_ups::record(conn, self_link), Err(Error::Invalid(_))));
+
+        let plan = submit(conn, draft)?;
+        assert_eq!(plan.follow_ups.len(), 1);
+        for (number, stage) in (101..).zip(policy.stages.into_iter().skip(1)) {
+            follow_ups::record(conn, input(number, stage))?;
+        }
+        assert_eq!(store::get(conn, plan.version)?.decision, Decision::Pending);
+        let revised = submit(conn, submission("second", Some(plan.version), "Revised plan"))?;
+        assert_eq!(revised.follow_ups.len(), 5);
+        store::decide(conn, revised.version, Decision::Approved, "Reviewer")?;
+        conn.execute("INSERT INTO changes (id, ticket_id) VALUES (1, 'ticket-1')", [])?;
+        conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1, 1, ?1, 'revision', 'main', 'target', 'base', 'head')", [revised.version])?;
+        let revision = crate::revisions::status(conn, 1)?;
+        assert_eq!(revision.decision, Decision::Pending);
+        assert_eq!(revision.follow_ups, revised.follow_ups);
+        assert!(follow_ups::list(conn, "other-ticket")?.is_empty());
+        Ok(revised.version)
+    }).await?;
+
+    let app = web::router(Store::open(path)?, vec!["localhost".into()], None);
+    for path in [format!("/reviews/{version}"), "/revisions/1".into()] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header("host", "localhost")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+        assert!(page.contains("Follow-ups (5)"));
+        assert!(page.contains("Deferred during Planning"));
+        assert!(page.contains("https://kaneo.example/eng/100"));
+        assert!(page.contains("Defer &lt;cleanup&gt; to a separate change."));
+    }
+    Ok(())
+}

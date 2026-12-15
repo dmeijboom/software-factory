@@ -60,6 +60,7 @@ pub struct Entry {
 }
 
 pub struct Revision {
+    pub follow_ups: Vec<crate::follow_ups::FollowUp>,
     pub plan: Option<Version>,
     pub workflow: crate::workflow::Policy,
     pub planless: bool,
@@ -227,7 +228,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                     } else {
                         Some(checks::decode(r, 11)?)
                     },
-                    r.get(12)?,
+                    r.get::<_, String>(12)?,
                     r.get(13)?,
                     r.get(14)?,
                     if matches!(r.get_ref(15)?, rusqlite::types::ValueRef::Null) {
@@ -264,6 +265,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         .into_iter()
         .partition(|check| check.kind == Kind::Agent);
     Ok(Revision {
+        follow_ups: crate::follow_ups::list(conn, &ticket_id)?,
         workflow: policy,
         planless,
         automatic_revisions_used,
@@ -437,6 +439,7 @@ pub struct Submission {
 
 #[derive(schemars::JsonSchema, serde::Serialize)]
 pub struct Status {
+    pub follow_ups: Vec<crate::follow_ups::FollowUp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub revision_id: i64,
@@ -564,6 +567,7 @@ fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
         decision,
         reviewed_by: revision.reviewed_by,
         checks: revision.checks,
+        follow_ups: revision.follow_ups,
         verification,
     })
 }

@@ -28,6 +28,12 @@ Before drafting a new plan or starting planless work, check `get_revision_status
 - If `plan` is present, submit it normally. If `approve_plan` is absent, `implementation_ready: true` means implementation can start without a browser decision. Fetch `get_plan_status` with `resume_implementation: true` to arm continuation; do not describe the plan as human-approved.
 - If `approve_revision` is absent, submit the committed snapshot anyway. Run and address configured checks if `agent_review` is present. `stage: "complete"` means the workflow is finished without human approval. `stage: "attention"` means checks need attention; try eligible automated rework or report the blocker. Neither status authorizes publication. Do not start a PR or push as a fallback.
 
+## Defer work to a follow-up
+
+At any stage, if useful work is outside the current ticket's scope and ticket creation is authorized, check `list_follow_ups` before creating a duplicate. Create a separate Kaneo ticket (or reuse the existing one) with enough context to pick it up independently. Call `record_follow_up` with the current `ticket_id` and `follow_up: {follow_up_ticket_id, stage, ticket_key, url, reason}`. Use Kaneo's stable IDs, include the key and URL when known, and explain what will not be fixed in this stage and why. Tell the user which ticket tracks the deferred work.
+
+This records a deferral, not a fix or an approval. Do not defer required acceptance criteria or unresolved blockers without an explicit scope decision. Linking a ticket does not dismiss a finding or advance the workflow. If nothing actionable remains within scope, stop automatic edits and follow the current stage's normal wait or reporting instructions.
+
 ## Watch a pending review
 
 After posting the review link and assessing checks, call Pi's `factory_watch_review` directly, not through a codemode wait loop. Pass `kind: "plan"` or `"revision"`, the stable `ticket_id`, exact version/revision ID as `id`, and `check_cursor`. Set `continue_workflow: true` only for full authorized work. Set `wake_on_findings: true` while automatic rework can still occur (including checks still running if there is remaining budget). Pass `max_automatic_revisions` from the saved `workflow` and `revision_limit_reached: true` with `wake_on_findings: false` when the budget is exhausted. For other reasons to wait without acting, set only `wake_on_findings: false`.

@@ -265,6 +265,7 @@ impl Decision {
 
 #[derive(Debug, JsonSchema, Serialize)]
 pub struct Version {
+    pub follow_ups: Vec<crate::follow_ups::FollowUp>,
     pub workflow: crate::workflow::Policy,
     pub automatic_revisions_used: u32,
     #[serde(skip)]
@@ -346,6 +347,7 @@ impl Store {
             include_str!("migrations/adr_references.sql"),
             include_str!("migrations/command_room.sql"),
             include_str!("migrations/publication_reports.sql"),
+            include_str!("migrations/follow_ups.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -830,6 +832,7 @@ fn version_from_row(conn: &Connection, row: &Row<'_>) -> rusqlite::Result<Versio
     };
     let provenance = RunProvenance::from_row(row, 23)?;
     Ok(Version {
+        follow_ups: crate::follow_ups::list(conn, row.get_ref(3)?.as_str()?)?,
         workflow: if matches!(row.get_ref(32)?, rusqlite::types::ValueRef::Null) {
             Default::default()
         } else {
