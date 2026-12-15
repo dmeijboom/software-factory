@@ -26,6 +26,7 @@ use crate::{
 pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>) -> Router {
     Router::new()
         .route("/", get(crate::directory::home))
+        .route("/workflows", get(command_room::workflow_page))
         .route("/command-room", get(command_room::page))
         .route("/command-room/events", get(command_room::events))
         .route(
@@ -293,7 +294,7 @@ pub fn repository_link(repo: &crate::git::Repository) -> Markup {
     }
 }
 
-fn review_tab(label: &str, href: &str, selected: bool, count: Option<usize>) -> Markup {
+pub(crate) fn review_tab(label: &str, href: &str, selected: bool, count: Option<usize>) -> Markup {
     html! {
         a href=(href) aria-current=[selected.then_some("page")] {
             (label)

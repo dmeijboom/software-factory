@@ -3232,6 +3232,19 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     let html = String::from_utf8(to_bytes(page.into_body(), 100_000).await?.to_vec())?;
     assert!(html.contains("Review &lt;this&gt;"));
     assert!(html.contains(&format!("href=\"/reviews/{version}\"")));
+    assert!(!html.contains("Awaiting submission"));
+    let list = app.clone().oneshot(request("/")?).await?;
+    let list = String::from_utf8(to_bytes(list.into_body(), 100_000).await?.to_vec())?;
+    assert!(list.contains("href=\"/\" aria-current=\"page\">List</a>"));
+    let board = app.clone().oneshot(request("/workflows")?).await?;
+    assert_eq!(board.status(), StatusCode::OK);
+    let board = String::from_utf8(to_bytes(board.into_body(), 100_000).await?.to_vec())?;
+    assert!(board.contains("href=\"/workflows\" aria-current=\"page\">Board</a>"));
+    assert!(board.contains("Awaiting submission") && !board.contains("Recent activity"));
+    let live_board = app
+        .clone()
+        .oneshot(request("/command-room/events?board=true")?)
+        .await?;
     let response = app
         .clone()
         .oneshot(request("/command-room/events")?)
@@ -3246,7 +3259,9 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     };
     let (incoming, event) = next(stream).await?;
     stream = incoming;
-    assert!(event.contains("event: board") && event.contains("Plan checks"));
+    assert!(event.contains("event: board") && !event.contains("Agent activity"));
+    let (board_stream, board_event) = next(live_board.into_body().into_data_stream()).await?;
+    assert!(board_event.contains("Plan checks") && !board_event.contains("Recent activity"));
     assert!(event.contains("Plan submitted") && !event.contains("Review plan"));
     db.run(move |conn| {
         conn.execute(
@@ -3260,6 +3275,8 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     stream = incoming;
     assert!(event.contains("Review plan"));
     assert_eq!(event.matches("Plan checks finished").count(), 1);
+    let (_, board_event) = next(board_stream).await?;
+    assert!(board_event.contains("Review plan") && !board_event.contains("Plan checks finished"));
     db.run(move |conn| {
         store::decide(conn, version, Decision::Approved, "Reviewer")?;
         crate::implementation::report(

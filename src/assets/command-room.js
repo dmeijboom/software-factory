@@ -1,6 +1,6 @@
 const board = document.querySelector('#command-room-board');
 const connection = document.querySelector('#command-room-connection');
-const events = new EventSource('/command-room/events');
+const events = new EventSource(board.dataset.events);
 const relativeTime = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
 const units = [['year', 31536000], ['month', 2592000], ['day', 86400], ['hour', 3600], ['minute', 60], ['second', 1]];
 let previous;
@@ -24,7 +24,15 @@ events.addEventListener('board', ({ data }) => {
   const focused = board.contains(active) && active.href;
   const panel = focused && active.closest('[data-room-panel]')?.dataset.roomPanel;
   const label = focused && active.textContent;
+  const more = board.querySelector('#command-room-more');
+  const summaryFocused = active === more?.querySelector('summary');
+  const expanded = more?.open;
   board.innerHTML = data;
+  const updatedMore = board.querySelector('#command-room-more');
+  if (updatedMore) {
+    updatedMore.open = Boolean(expanded);
+    if (summaryFocused) updatedMore.querySelector('summary').focus({ preventScroll: true });
+  }
   if (panel) {
     const region = board.querySelector(`[data-room-panel="${panel}"]`);
     const links = Array.from(region?.querySelectorAll('a') ?? []);

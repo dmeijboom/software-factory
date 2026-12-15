@@ -14,7 +14,7 @@ use crate::{
         WebError,
         changes::review_status,
         components::{ButtonStyle, button_link, card, submit_button},
-        repository_link, review_layout,
+        repository_link, review_layout, review_tab,
     },
 };
 
@@ -184,13 +184,7 @@ pub async fn home(
     Ok(review_layout(
         "Reviews",
         html! {
-            header.review-title.directory-heading {
-                h1 { "Reviews" }
-                div.related-review {
-                    (button_link("Command Room", "/command-room", None))
-                    (button_link("Adopt GitHub PR", "/adopt", None))
-                }
-            }
+            (overview_header(false))
             @if has_reviews {
                 form.directory-filters method="get" action="/" aria-label="Filter reviews" {
                     div.field.directory-search {
@@ -302,6 +296,22 @@ pub async fn home(
         false,
         "Overview",
     ))
+}
+
+pub(crate) fn overview_header(board: bool) -> Markup {
+    html! {
+        header.review-title.directory-heading {
+            h1 { "Reviews" }
+            div.related-review {
+                (button_link("Command Room", "/command-room", None))
+                (button_link("Adopt GitHub PR", "/adopt", None))
+            }
+        }
+        nav.review-tabs.overview-tabs aria-label="Review views" {
+            (review_tab("List", "/", !board, None))
+            (review_tab("Board", "/workflows", board, None))
+        }
+    }
 }
 
 fn planless_row(ticket: &str, repo: &crate::git::Repository, revision: &CodeReview) -> Markup {

@@ -1,7 +1,7 @@
 use std::{convert::Infallible, time::Duration};
 
 use axum::{
-    extract::State,
+    extract::{Query, State},
     response::{
         Html, Sse,
         sse::{Event, KeepAlive},
@@ -10,6 +10,7 @@ use axum::{
 use futures_util::{Stream, stream};
 use maud::{Markup, html};
 use rusqlite::Connection;
+use serde::Deserialize;
 
 use crate::{
     checks::{Check, Status},
@@ -25,7 +26,7 @@ use super::{
 };
 
 pub(super) async fn page(State(db): State<Store>) -> Result<Html<String>, WebError> {
-    let board = snapshot(&db).await?.render();
+    let command_room = snapshot(&db, false).await?.render();
     Ok(review_layout(
         "Command Room",
         html! {
@@ -34,27 +35,53 @@ pub(super) async fn page(State(db): State<Store>) -> Result<Html<String>, WebErr
                 h1 { "Command Room" }
                 p.review-meta { "Open Factory workflows and reviews, with your next actions first." }
             }
-            p.command-room-connection.review-meta id="command-room-connection" role="status" { "Snapshot · connecting for live updates…" }
-            noscript { p.review-meta { "Live updates require JavaScript. Reload for the latest snapshot." } }
-            div id="command-room-board" { (board) }
-            script src="/assets/command-room.js" defer {}
+            (live_view(command_room, "/command-room/events"))
         },
         false,
         "Command Room",
     ))
 }
 
+pub(super) async fn workflow_page(State(db): State<Store>) -> Result<Html<String>, WebError> {
+    let board = snapshot(&db, true).await?.render_workflows();
+    Ok(review_layout(
+        "Reviews · Board",
+        html! {
+            (crate::directory::overview_header(true))
+            (live_view(board, "/command-room/events?board=true"))
+        },
+        false,
+        "Overview",
+    ))
+}
+
+fn live_view(content: Markup, events: &str) -> Markup {
+    html! {
+        p.command-room-connection.review-meta id="command-room-connection" role="status" { "Snapshot · connecting for live updates…" }
+        noscript { p.review-meta { "Live updates require JavaScript. Reload for the latest snapshot." } }
+        div id="command-room-board" data-events=(events) { (content) }
+        script src="/assets/command-room.js" defer {}
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct LiveView {
+    #[serde(default)]
+    board: bool,
+}
+
 pub(super) async fn events(
     State(db): State<Store>,
+    Query(view): Query<LiveView>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let mut timer = tokio::time::interval(Duration::from_secs(3));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     Sse::new(stream::unfold(
         (db, timer, None),
-        |(db, mut timer, mut previous)| async move {
+        move |(db, mut timer, mut previous)| async move {
             loop {
                 timer.tick().await;
-                let board = match snapshot(&db).await {
+                let board = match snapshot(&db, view.board).await {
                     Ok(board) => board,
                     Err(error) => {
                         eprintln!("Command Room update failed: {error}");
@@ -62,9 +89,12 @@ pub(super) async fn events(
                     }
                 };
                 if previous.as_ref() != Some(&board) {
-                    let event = Event::default()
-                        .event("board")
-                        .data(board.render().into_string());
+                    let content = if view.board {
+                        board.render_workflows()
+                    } else {
+                        board.render()
+                    };
+                    let event = Event::default().event("board").data(content.into_string());
                     previous = Some(board);
                     return Some((Ok(event), (db, timer, previous)));
                 }
@@ -89,12 +119,12 @@ struct Activity {
     number: Option<i64>,
 }
 
-async fn snapshot(db: &Store) -> Result<Board, Error> {
-    db.run(|conn| {
+async fn snapshot(db: &Store, board: bool) -> Result<Board, Error> {
+    db.run(move |conn| {
         let tx = conn.transaction()?;
         Ok(Board {
             sessions: sessions(&tx)?,
-            activity: activity(&tx)?,
+            activity: if board { Vec::new() } else { activity(&tx)? },
         })
     })
     .await
@@ -144,24 +174,14 @@ impl Board {
                         @if next.is_empty() {
                             p.command-room-panel-empty.review-meta { "Nothing needs your attention right now." }
                         } @else {
-                            ol.command-room-queue {
-                                @for row in next.iter().take(3) {
-                                    li {
-                                        div {
-                                            p.command-room-task { (row.status) }
-                                            h3 { (&row.title) }
-                                            p.review-meta { (&row.context) }
-                                            p.command-room-reason { (row.reason()) }
-                                        }
-                                        @if let Some((href, _)) = &row.link {
-                                            (button_link(row.action(), href, None))
-                                        }
-                                    }
-                                }
-                            }
+                            (queue_rows(next.iter().take(3).copied()))
                             @if next.len() > 3 {
-                                p.command-room-panel-empty.review-meta {
-                                    a href="#command-room-workflows" { (next.len() - 3) " more under Needs you ↓" }
+                                details.command-room-more id="command-room-more" {
+                                    summary {
+                                        span.command-room-more-closed { "Show " (next.len() - 3) " more" }
+                                        span.command-room-more-open { "Show fewer" }
+                                    }
+                                    (queue_rows(next.iter().skip(3).copied()))
                                 }
                             }
                         }
@@ -199,7 +219,11 @@ impl Board {
                     }))
                 }
             }
-            h2.command-room-workflows id="command-room-workflows" { "All open workflows" }
+        }
+    }
+
+    fn render_workflows(&self) -> Markup {
+        html! {
             div.command-room-grid data-room-panel="workflows" {
                 @for (lane, heading, empty) in [
                     (Lane::Attention, "Needs you", "No decisions or blockers right now."),
@@ -220,6 +244,26 @@ impl Board {
                                 @if let Some((href, label)) = &row.link { (button_link(label, href, None)) }
                             }))
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn queue_rows<'a>(rows: impl Iterator<Item = &'a Session>) -> Markup {
+    html! {
+        ol.command-room-queue {
+            @for row in rows {
+                li {
+                    div {
+                        p.command-room-task { (row.status) }
+                        h3 { (&row.title) }
+                        p.review-meta { (&row.context) }
+                        p.command-room-reason { (row.reason()) }
+                    }
+                    @if let Some((href, _)) = &row.link {
+                        (button_link(row.action(), href, None))
                     }
                 }
             }
@@ -432,10 +476,12 @@ mod tests {
         .render()
         .into_string();
         let (_, queue) = board.split_once("class=\"command-room-queue\"").unwrap();
-        let (queue, _) = queue.split_once("</ol>").unwrap();
+        let (queue, remainder) = queue.split_once("</ol>").unwrap();
         let positions = ["Unblock this", "Older approval", "Newer approval"]
             .map(|title| queue.find(title).unwrap());
         assert!(positions[0] < positions[1] && positions[1] < positions[2]);
         assert!(!queue.contains("Publish this") && !queue.contains("Still running"));
+        assert!(remainder.contains("<details") && remainder.contains("Show 1 more"));
+        assert!(remainder.contains("Publish this") && !remainder.contains("Still running"));
     }
 }
