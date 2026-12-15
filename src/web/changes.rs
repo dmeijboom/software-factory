@@ -555,16 +555,14 @@ fn render(
                 }
             }
             @if let Some(plan) = superseded_plan {
-                section.card.notice aria-label="Superseded plan" {
-                    header {
-                        h2 { "A newer plan supersedes this review" }
-                        p { "This revision is read-only. It was submitted for plan version " (plan.number) "." }
-                        a.card-action.btn data-variant="outline" data-size="sm" href=(format!("/reviews/{}", plan.current_version)) { "Open current plan" }
-                    }
-                }
+                (super::review_notice(
+                    "A newer plan supersedes this review",
+                    Some(&format!("This revision is read-only. It was submitted for plan version {}.", plan.number)),
+                    Some((&format!("/reviews/{}", plan.current_version), "Open current plan")),
+                ))
             } @else if !latest || (entry.state == "pending" && !revision.can_decide(id)) {
                 @let latest_url = revision.history.first().filter(|_| !latest).map(|current| format!("/revisions/{}", current.id));
-                (super::read_only_notice("This revision is read-only", latest_url.as_deref().map(|url| (url, "Open latest revision"))))
+                (super::review_notice("This revision is read-only", None, latest_url.as_deref().map(|url| (url, "Open latest revision"))))
             }
             div.review-grid {
                 div.review-content {

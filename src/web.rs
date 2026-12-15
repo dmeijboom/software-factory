@@ -449,7 +449,7 @@ fn render_review(
                 }
             }))
             @if !current {
-                (read_only_notice("This version is read-only", Some((&format!("/reviews/{}", version.current_version), "Open current version"))))
+                (review_notice("This version is read-only", None, Some((&format!("/reviews/{}", version.current_version), "Open current version"))))
             }
             div.review-grid {
                 div.review-content {
@@ -618,11 +618,18 @@ fn reviewer_identity(reviewer: Option<String>) -> Result<String, Error> {
     reviewer.ok_or(Error::Invalid(MISSING_REVIEWER))
 }
 
-fn read_only_notice(message: &str, action: Option<(&str, &str)>) -> Markup {
+fn review_notice(title: &str, description: Option<&str>, action: Option<(&str, &str)>) -> Markup {
     html! {
-        aside.review-notice {
-            span { (message) }
-            @if let Some((href, label)) = action { a href=(href) { (label) " →" } }
+        aside.review-notice aria-label=(title) {
+            div {
+                h2 { (title) }
+                @if let Some(description) = description { p { (description) } }
+            }
+            @if let Some((url, label)) = action {
+                form method="get" action=(url) {
+                    button.btn type="submit" data-variant="outline" data-size="sm" { (label) }
+                }
+            }
         }
     }
 }

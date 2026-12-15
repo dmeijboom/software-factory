@@ -158,11 +158,6 @@ main.shell {
   line-height: 1.75;
 }
 
-.notice .card-action {
-  position: static;
-  justify-self: start;
-}
-
 .plan-markdown {
   overflow-wrap: anywhere;
   line-height: 1.65;
@@ -781,8 +776,20 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .review-details section > h2 { font-weight: 600; margin-bottom: .5rem; }
 
 main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
-.review-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; margin-block: -.5rem 1rem; padding: .5rem .75rem; border-inline-start: 2px solid var(--border); background: var(--muted); font-size: .875rem; }
-.review-notice a { text-decoration: underline; text-underline-offset: .15em; }
+.review-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem 1rem;
+  margin-block: 0 1rem;
+  padding: .5rem .75rem;
+  border-inline-start: 2px solid var(--border);
+  background: var(--muted);
+  font-size: .875rem;
+}
+.review-notice h2 { font-weight: 600; }
+.review-notice p { margin-block-start: .25rem; color: var(--muted-foreground); }
 .check-card header .check-eyebrow { font-size: .75rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 .check-card header h2 { font-size: 1.25rem; font-weight: 650; }
 .check-description strong { display: block; }

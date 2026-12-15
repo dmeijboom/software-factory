@@ -332,8 +332,11 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     let body = to_bytes(old_page.into_body(), 262_144).await?;
     let body = std::str::from_utf8(&body)?;
     assert!(!body.contains("Approve version 1"));
-    assert!(body.contains("<aside class=\"review-notice\"><span>This version is read-only</span>"));
-    assert!(body.contains("Open current version →"));
+    assert!(body.contains("<aside class=\"review-notice\" aria-label=\"This version is read-only\"><div><h2>This version is read-only</h2>"));
+    assert!(body.contains(&format!(
+        "<form method=\"get\" action=\"/reviews/{}\"><button class=\"btn\" type=\"submit\" data-variant=\"outline\" data-size=\"sm\">Open current version</button>",
+        second.version
+    )));
     assert!(body.contains("<h2>Review decision</h2><p>Changes requested by Configured Git Name"));
     assert!(matches!(
         (body.find("plan-markdown"), body.find("Add tests")),
@@ -1156,7 +1159,9 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         }
         assert!(!body.contains(excluded), "{path}: {excluded}");
         assert!(
-            !body.contains("A newer plan supersedes this review"),
+            !body.contains(
+                "<aside class=\"review-notice\" aria-label=\"A newer plan supersedes this review\">"
+            ),
             "{path}"
         );
     }
@@ -1236,12 +1241,14 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         let body = to_bytes(response.into_body(), 262_144).await?;
         let body = std::str::from_utf8(&body)?;
         assert!(
-            body.contains("A newer plan supersedes this review"),
+            body.contains(
+                "<aside class=\"review-notice\" aria-label=\"A newer plan supersedes this review\">"
+            ),
             "{path}"
         );
         assert!(body.contains("This revision is read-only. It was submitted for plan version 1."));
         assert!(body.contains(&format!(
-            "href=\"/reviews/{}\">Open current plan",
+            "<form method=\"get\" action=\"/reviews/{}\"><button class=\"btn\" type=\"submit\" data-variant=\"outline\" data-size=\"sm\">Open current plan</button>",
             newer.version
         )));
         assert!(!body.contains("id=\"decision\""));
