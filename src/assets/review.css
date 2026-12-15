@@ -732,8 +732,8 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .check-empty { padding: .875rem; border: 1px dashed var(--border); border-radius: var(--radius); }
 
 .check-copy { margin-top: .75rem; }
+.check-copy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .check-copy .btn { gap: .375rem; cursor: pointer; }
-.check-copy .review-meta { margin-inline-start: .5rem; }
 .check-copy textarea[hidden] { display: none; }
 
 .check-source { display: block; margin-top: .125rem; }

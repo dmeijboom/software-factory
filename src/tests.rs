@@ -2591,6 +2591,32 @@ IFS= read -r end || exit 0
     assert!(export.contains("| Check | Result | Findings | Follow-ups |"));
     assert!(export.contains("| Passed | 0 | 0 |"));
     assert!(!export.contains("Reviewed the adopted patch."));
+    assert!(!html.contains("Copy Pi review prompt"));
+    db.run(move |conn| {
+        let findings = serde_json::json!([{
+            "severity": "medium",
+            "title": "Check the feature",
+            "evidence": "Repro: <example>",
+            "path": "file.txt",
+            "line": 1,
+        }]);
+        conn.execute(
+            "UPDATE checks SET findings_json = ?1 WHERE id = (SELECT min(id) FROM checks WHERE revision_id = ?2)",
+            rusqlite::params![findings.to_string(), id],
+        )?;
+        Ok(())
+    }).await?;
+    let response = get(format!("/revisions/{id}")).await?;
+    let html = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
+    assert!(html.contains("data-copy=\"github-review-prompt\">Copy Pi review prompt"));
+    let (_, prompt) = html.split_once("id=\"github-review-prompt\"").unwrap();
+    let (prompt, _) = prompt.split_once("</textarea>").unwrap();
+    assert!(prompt.contains("https://github.com/example/repo/pull/7"));
+    assert!(prompt.contains(&expected_head));
+    assert!(prompt.contains("file.txt"));
+    assert!(prompt.contains("Repro: &lt;example&gt;"));
+    assert!(prompt.contains("until I explicitly approve"));
+    assert!(prompt.contains("event COMMENT"));
     for (path, disposition) in [
         (image, "inline"),
         (

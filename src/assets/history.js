@@ -49,7 +49,7 @@ for (const list of document.querySelectorAll('[data-history]')) {
 for (const button of document.querySelectorAll('button[data-copy]')) {
   button.addEventListener('click', async () => {
     const field = document.getElementById(button.dataset.copy);
-    const status = button.nextElementSibling;
+    const status = button.parentElement.querySelector(':scope > [role="status"]');
     try {
       await navigator.clipboard.writeText(field.value);
       status.textContent = 'Copied.';
