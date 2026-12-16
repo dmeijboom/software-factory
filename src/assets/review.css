@@ -750,10 +750,10 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .check-copy textarea[hidden] { display: none; }
 
 .check-source { display: block; margin-top: .125rem; }
-.agent-check > summary { cursor: pointer; list-style: none; }
-.agent-check > summary::-webkit-details-marker { display: none; }
-.agent-check > summary:hover, .agent-check[open] > summary { background: var(--muted); }
-.agent-check > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+:is(.agent-check, .duplicate-finding) > summary { cursor: pointer; list-style: none; }
+:is(.agent-check, .duplicate-finding) > summary::-webkit-details-marker { display: none; }
+:is(.agent-check, .duplicate-finding) > summary:hover, :is(.agent-check, .duplicate-finding)[open] > summary { background: var(--muted); }
+:is(.agent-check, .duplicate-finding) > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .check-chevron { display: grid; place-items: center; height: 1.125rem; }
 .check-chevron::before {
   content: "";
@@ -763,7 +763,7 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   border-top: 1px solid var(--muted-foreground);
   transform: rotate(45deg);
 }
-.agent-check[open] .check-chevron::before { transform: rotate(135deg); }
+:is(.agent-check, .duplicate-finding)[open] > summary .check-chevron::before { transform: rotate(135deg); }
 .agent-check-details { padding: .75rem; border-top: 1px solid var(--border); font-size: .875rem; overflow-wrap: anywhere; }
 .agent-findings { display: grid; gap: .75rem; }
 .agent-findings a { text-decoration: underline; }
@@ -790,7 +790,10 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 
 .check-outcome { display: block; margin-top: .375rem; }
 .agent-findings > li { padding: .75rem; border: 1px solid var(--border); border-radius: var(--radius); }
-.agent-findings > li > p, .finding-evidence { margin-top: .375rem; }
+.agent-findings > li.duplicate-finding-row { padding: 0; overflow: clip; }
+.duplicate-finding-body { padding: .75rem; border-top: 1px solid var(--border); }
+.duplicate-finding-body > :first-child { margin-top: 0; }
+.agent-findings > li > p, .duplicate-finding-body > p + p, .finding-evidence { margin-top: .375rem; }
 :is(.finding-evidence, .verification-note) > * + * { margin-top: .5rem; }
 :is(.finding-evidence, .verification-note) :is(ul, ol) { padding-inline-start: 1.25rem; }
 :is(.finding-evidence, .verification-note) ul { list-style: disc; }

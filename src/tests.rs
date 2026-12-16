@@ -1386,6 +1386,31 @@ async fn submits_and_retains_git_revisions_for_browser_review() -> anyhow::Resul
             "#!{}\n{}",
             String::from_utf8(shell.stdout)?.trim(),
             r#"
+case "$*" in
+  *'Flag duplicates in the findings'*)
+    case " $* " in *' --no-tools '*) ;; *) exit 1 ;; esac
+    [ -z "$(ls -A)" ] || exit 1
+    IFS= read -r model || exit 1
+    case "$model" in *'"modelId":"gpt-6-luna"'*) ;; *) exit 1 ;; esac
+    printf '%s\n' '{"type":"response","id":"model","success":true}'
+    IFS= read -r prompt || exit 1
+    printf '%s' "$prompt" | python3 -c '
+import json, sys
+input = json.loads(json.load(sys.stdin)["message"])
+assert list(input) == ["findings"]
+ids = {row["finding"]["title"]: row["id"] for row in input["findings"]}
+pairs = []
+if "Helm finding" in ids:
+    assert len(ids) == 13
+    pairs = [[ids["OWASP finding"], ids["ADR conflict"]], [ids["Helm follow-up"], ids["Helm finding"]]]
+    assert all(kept < duplicate for duplicate, kept in pairs)
+text = json.dumps({"duplicates": pairs})
+print(json.dumps({"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":text}]}}))
+' || exit 1
+    printf '%s\n' '{"type":"agent_settled","aborted":false}'
+    IFS= read -r end || exit 0
+    exit 0 ;;
+esac
 case " $* " in
   *' --no-tools '*) [ -z "$(ls -A)" ] || exit 1 ;;
   *' --no-builtin-tools --tools read,grep,find,ls --extension '*|*' --no-builtin-tools --tools read,grep,find,ls,read_docs --extension '*' --extension '*'/docs-tool.ts '*)
@@ -1407,7 +1432,7 @@ IFS= read -r prompt || exit 1
 if [ -e feature.txt ]; then
   case "$prompt" in *'\"diff\":['*'diff --git '*) ;; *) exit 1 ;; esac
 else
-  case "$prompt" in *'\"diff\"'*|*'diff --git'*) exit 1 ;; esac
+  case "$prompt" in *'\"diff\"'*|*'diff --git'*|*'\"peer_reviews\"'*) exit 1 ;; esac
 fi
 case "$*" in
   *'Review the submitted plan against the architecture decision records'*)
@@ -1511,6 +1536,28 @@ case "$prompt" in
   *) exit 1 ;;
 esac ;;
 esac
+if [ -e feature.txt ]; then
+  case "$*" in *'does not assign exclusive ownership'*) ;; *) exit 1 ;; esac
+  printf '%s' "$prompt" | python3 -c '
+import json, sys
+input = json.loads(json.load(sys.stdin)["message"])
+peers = {peer["check"]: peer["focus"] for peer in input["peer_reviews"]}
+assert all(set(peer) == {"check", "focus"} for peer in input["peer_reviews"])
+assert "builtin:flag-duplicates" not in peers and "builtin:adr-review" not in peers
+if sys.argv[1] == "ADR conflict":
+    assert "adr-review" not in peers
+    assert peers["builtin:security-by-design"].startswith("Trust boundaries")
+if sys.argv[1] == "Rust finding":
+    assert "builtin:language-rust" not in peers
+    assert peers["adr-review"] == "Checks revised code against repository ADRs"
+    assert peers["builtin:helm"].startswith("Helm templates")
+if "previous_human_feedback" not in input:
+    assert len(peers) == 4
+    assert "builtin:helm" not in peers and "builtin:language-rust" not in peers
+else:
+    assert len(peers) == 11
+' "$title" || exit 1
+fi
 if [ -e package-lock.json ]; then
   : > "$PI_CODING_AGENT_DIR/started-$title"
   while [ ! -e "$PI_CODING_AGENT_DIR/release-checks" ]; do sleep 0.05; done
@@ -1545,6 +1592,7 @@ review_model = "fixture/review-model"
 runner = "pi"
 model = "fixture/review-model"
 prompt_file = "review.md"
+review_focus = "Checks revised code against repository ADRs"
 tools = ["read", "grep", "find", "ls"]
 output = "review-findings"
 timeout_seconds = 5
@@ -1713,13 +1761,13 @@ repositories = ["github:example/review-repo"]
                 )?;
                 assert_eq!(first.revision_id, retry.revision_id);
                 let runs = checks::list(conn, store::RunOwner::Revision(first.revision_id))?;
-                assert_eq!(runs.len(), 5);
+                assert_eq!(runs.len(), 6);
                 assert!(
                     !runs
                         .iter()
                         .any(|check| check.name == "builtin:github-workflows")
                 );
-                assert_eq!(first.checks.len(), 5);
+                assert_eq!(first.checks.len(), 6);
                 for name in [
                     "builtin:plan-alignment",
                     "builtin:owasp",
@@ -2097,15 +2145,20 @@ repositories = ["github:example/review-repo"]
             .iter()
             .filter(|check| check.status == Status::Queued)
             .count(),
-        7
+        8
     );
+    assert_eq!(slots.last().map(|check| check.status), Some(Status::Queued));
     fs::write(dir.path().join("release-checks"), "")?;
     let result = completed_checks(second).await;
 
     worker.abort();
     other_worker.abort();
     let runs = result??;
-    assert_eq!(runs.len(), 12);
+    assert_eq!(runs.len(), 13);
+    assert_eq!(
+        runs.last().and_then(|check| check.details.as_deref()),
+        Some("Duplicate findings flagged: 2.")
+    );
     for (name, finding) in [
         ("adr-review", "ADR conflict"),
         ("builtin:plan-alignment", "Plan mismatch"),
@@ -2124,10 +2177,10 @@ repositories = ["github:example/review-repo"]
             .iter()
             .find(|check| check.name == name)
             .ok_or_else(|| anyhow::anyhow!("missing {name} check"))?;
-        let status = if name == "builtin:privacy-by-design" {
-            Status::Passed
-        } else {
-            Status::Failed
+        let status = match name {
+            "builtin:privacy-by-design" => Status::Passed,
+            "builtin:owasp" => Status::Duplicate,
+            _ => Status::Failed,
         };
         assert_eq!(check.status, status, "{:?}", check.error);
         assert_eq!(
@@ -2201,7 +2254,17 @@ repositories = ["github:example/review-repo"]
     assert!(!checks.contains("<h1>Fix the forwarding regression</h1>"));
     assert!(checks.contains("?tab=changes&amp;comparison=all#file-4"));
     assert!(checks.contains("Passed · 1 follow-up"));
-    assert!(checks.contains("data-check-state=\"failed\">1 finding / 1 follow-up</span>"));
+    assert!(checks.contains("data-check-state=\"skipped\">Duplicate</span>"));
+    assert!(checks.contains("Duplicate findings flagged: 2."));
+    let (summary, evidence) = checks
+        .split_once("<details class=\"duplicate-finding\"><summary")
+        .unwrap()
+        .1
+        .split_once("</summary>")
+        .unwrap();
+    assert!(summary.contains("Duplicate"));
+    assert!(!summary.contains("finding-evidence"));
+    assert!(evidence.starts_with("<div class=\"duplicate-finding-body\">"));
     assert!(checks.contains("Follow-up · Medium"));
 
     let large_revision = review_page(format!("/revisions/{second}?tab=changes")).await?;
@@ -2455,7 +2518,8 @@ IFS= read -r model || exit 1
 printf '%s\n' '{"type":"response","id":"model","success":true}'
 IFS= read -r input || exit 1
 case "$input" in *'\"review_kind\":\"adopted_pr\"'*) ;; *) exit 1 ;; esac
-case "$input" in *'\"plan_version\"'*|*'\"plan\"'*) exit 1 ;; esac
+case "$input" in *'\"plan_version\"'*|*'\"plan\"'*|*'builtin:plan-alignment'*) exit 1 ;; esac
+case "$input" in *'\"peer_reviews\"'*) ;; *) exit 1 ;; esac
 [ "$(cat file.txt)" = feature ] || exit 1
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"Reviewed the adopted patch.\",\"findings\":[]}"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
@@ -2505,10 +2569,10 @@ IFS= read -r end || exit 0
         next.source.author_login = Some("octocat".into());
         let latest = adoption::submit(conn, next, SubmittedRoot, Some(&submit_config))?;
         let owner = store::RunOwner::Revision(latest.revision_id);
-        assert_eq!(latest.checks.len(), 3);
+        assert_eq!(latest.checks.len(), 4);
         assert!(latest.checks.iter().all(|check| check.name != "builtin:plan-alignment" && check.status == Status::Queued));
         check_worker::enqueue(conn, &submit_config, owner, root.to_str().ok_or(Error::NotFound)?)?;
-        assert_eq!(checks::list(conn, store::RunOwner::Revision(latest.revision_id))?.len(), 3);
+        assert_eq!(checks::list(conn, store::RunOwner::Revision(latest.revision_id))?.len(), 4);
         assert!(matches!(revisions::decide(conn, first.revision_id, Decision::Approved, "Reviewer"), Err(Error::Conflict(_))));
         assert!(revisions::get(conn, latest.revision_id)?.can_decide(latest.revision_id));
         Ok(latest.revision_id)
@@ -2545,10 +2609,7 @@ IFS= read -r end || exit 0
         );
         assert!(!body.contains("/reviews/"));
         assert!(!body.contains(">Plan</a>"));
-        assert_eq!(
-            body.contains("Copy as markdown"),
-            !path.eq("/") && !path.contains("tab=changes")
-        );
+        assert!(!body.contains("Copy as markdown"));
         if path == "/" {
             assert!(
                 body.contains("class=\"review-details directory-group directory-adopted\" open>")
@@ -2591,10 +2652,12 @@ IFS= read -r end || exit 0
     worker.abort();
     for check in completed?? {
         assert_eq!(check.status, Status::Passed, "{check:?}");
-        assert_eq!(
-            check.details.as_deref(),
-            Some("Reviewed the adopted patch.")
-        );
+        let expected = if check.name == crate::agent_config::DUPLICATE_REVIEW {
+            "Duplicate findings flagged: 0."
+        } else {
+            "Reviewed the adopted patch."
+        };
+        assert_eq!(check.details.as_deref(), Some(expected));
     }
     let get = |path: String| {
         app.clone().oneshot(

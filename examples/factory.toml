@@ -19,6 +19,7 @@ private_repos = [] # Exact GitHub owner/repo names; only list repositories all w
 runner = "pi"
 model = "anthropic/claude-sonnet-4-6"
 prompt_file = "prompts/adr-review.md"
+review_focus = "Whether code changes comply with applicable architecture decisions"
 tools = ["read", "grep", "find", "ls"]
 output = "review-findings"
 timeout_seconds = 180

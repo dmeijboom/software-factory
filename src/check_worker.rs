@@ -15,7 +15,8 @@ use tokio::{
 
 use crate::{
     agent_config::{
-        ADR_REVIEW, Config, Event, MAX_TIMEOUT, Output, Profile, Repository, Runner, Tool,
+        ADR_REVIEW, Config, DUPLICATE_REVIEW, Event, MAX_TIMEOUT, Output, Profile, Repository,
+        Runner, Tool,
     },
     checks::{Disposition, Finding, Severity, Status, decode, encode},
     git, publication_reports, revisions,
@@ -92,6 +93,14 @@ pub fn enqueue(
         }
         conn.execute("INSERT INTO checks (plan_version_id, revision_id, kind, name, status, profile_json, git_dir, adr_paths_json) SELECT ?1, ?2, 'agent', ?3, 'queued', ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM checks WHERE kind = 'agent' AND name = ?3 AND (plan_version_id = ?1 OR revision_id = ?2))", params![plan, revision, workflow.agent, encode(&workflow.profile)?, git_dir.to_str(), encode(&workflow.adr_paths)?])?;
     }
+    if let Some(revision) = revision {
+        conn.execute(
+            "INSERT OR IGNORE INTO checks (revision_id, kind, name, status, profile_json, git_dir, adr_paths_json)
+             SELECT ?1, 'agent', ?2, 'queued', ?3, ?4, '[]'
+             WHERE EXISTS (SELECT 1 FROM checks WHERE revision_id = ?1 AND kind = 'agent' AND name <> ?2)",
+            params![revision, DUPLICATE_REVIEW, encode(&config.duplicate_review)?, git_dir.to_str()],
+        )?;
+    }
     Ok(())
 }
 
@@ -102,6 +111,7 @@ struct Job {
     git_dir: String,
     adr_paths: Vec<String>,
     discover_adrs: bool,
+    flag_duplicates: bool,
 }
 
 enum Work {
@@ -126,16 +136,21 @@ fn claim(conn: &mut Connection, limit: u32) -> Result<Option<Work>, Error> {
             LEFT JOIN revisions prior_revision ON prior_revision.change_id = revision.change_id
                                               AND prior_revision.number = revision.number - 1
             WHERE queued.kind = 'agent' AND queued.status = 'queued'
+            AND (queued.name <> ?3 OR NOT EXISTS (
+                SELECT 1 FROM checks sibling
+                WHERE sibling.revision_id = queued.revision_id AND sibling.id <> queued.id
+                AND sibling.status IN ('queued', 'running')
+            ))
             AND NOT EXISTS (
                 SELECT 1 FROM checks prior
-                WHERE prior.kind = 'agent' AND prior.name = queued.name
+                WHERE prior.kind = 'agent' AND (prior.name = queued.name OR prior.name = ?3)
                 AND prior.status IN ('queued', 'running')
                 AND (prior.plan_version_id = plan.previous_version OR prior.revision_id = prior_revision.id)
             )
             ORDER BY queued.id LIMIT 1
         )
         RETURNING id, plan_version_id, revision_id, profile_json, git_dir, adr_paths_json, name",
-            params![MAX_TIMEOUT + 60, limit],
+            params![MAX_TIMEOUT + 60, limit, DUPLICATE_REVIEW],
             |row| {
                 Ok(Job {
                     id: row.get(0)?,
@@ -147,6 +162,7 @@ fn claim(conn: &mut Connection, limit: u32) -> Result<Option<Work>, Error> {
                     git_dir: row.get(4)?,
                     adr_paths: decode(row, 5)?,
                     discover_adrs: row.get_ref(6)?.as_str()? == ADR_REVIEW,
+                    flag_duplicates: row.get_ref(6)?.as_str()? == DUPLICATE_REVIEW,
                 })
             },
         )
@@ -225,6 +241,12 @@ pub async fn work(store: Store, config: Config) {
 }
 
 async fn run_job(store: Store, config: Arc<Config>, job: Job) {
+    if job.flag_duplicates
+        && let RunOwner::Revision(revision) = job.owner
+    {
+        run_duplicates(&store, &config, job, revision).await;
+        return;
+    }
     let id = job.id;
     let result = tokio::time::timeout(
         Duration::from_secs(job.profile.timeout_seconds.into()),
@@ -234,6 +256,132 @@ async fn run_job(store: Store, config: Arc<Config>, job: Job) {
     .unwrap_or(Err("Agent run timed out."));
     if let Err(error) = store.run(move |conn| finish(conn, id, result)).await {
         eprintln!("Could not record agent run {id}: {error}");
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DuplicateResult {
+    duplicates: Vec<(usize, usize)>,
+}
+
+fn duplicate_ids(text: &str, count: usize) -> Result<BTreeSet<usize>, &'static str> {
+    let invalid = "Pi returned invalid duplicate references.";
+    let result: DuplicateResult = serde_json::from_str(text).map_err(|_| invalid)?;
+    let mut duplicates = BTreeSet::new();
+    for &(duplicate, kept) in &result.duplicates {
+        if duplicate >= count || kept >= duplicate || !duplicates.insert(duplicate) {
+            return Err(invalid);
+        }
+    }
+    if result
+        .duplicates
+        .iter()
+        .any(|(_, kept)| duplicates.contains(kept))
+    {
+        return Err(invalid);
+    }
+    Ok(duplicates)
+}
+
+async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64) {
+    let id = job.id;
+    let result = async {
+        let mut reviews = store
+            .run(move |conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT id, name, findings_json FROM checks WHERE revision_id = ?1
+                 AND status IN ('failed', 'passed') AND findings_json IS NOT NULL ORDER BY id",
+                    )?
+                    .query_map([revision], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, String>(1)?,
+                            decode::<Vec<Finding>>(row, 2)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .await
+            .map_err(|_| "Could not load findings for duplicate review.")?;
+        let mut positions = Vec::new();
+        for (review, (_, _, findings)) in reviews.iter().enumerate() {
+            positions.extend((0..findings.len()).map(|finding| (review, finding)));
+        }
+        positions.sort_by_key(|&(review, finding)| {
+            !reviews[review].2[finding].disposition.needs_action()
+        });
+        let duplicates = if positions.len() < 2 {
+            BTreeSet::new()
+        } else {
+            let findings: Vec<_> = positions
+                .iter()
+                .enumerate()
+                .map(|(id, &(review, finding))| {
+                    let (_, name, findings) = &reviews[review];
+                    json!({"id": id, "check": name, "finding": findings[finding]})
+                })
+                .collect();
+            let text = pi_answer(
+                config,
+                &job.profile,
+                &json!({"findings": findings}),
+                None,
+                &job.profile.prompt,
+            )
+            .await?;
+            duplicate_ids(&text, positions.len())?
+        };
+        let summary = format!("Duplicate findings flagged: {}.", duplicates.len());
+        let mut changed = BTreeSet::new();
+        for duplicate in duplicates {
+            let (review, finding) = positions[duplicate];
+            reviews[review].2[finding].disposition = Disposition::Duplicate;
+            changed.insert(review);
+        }
+        let updates: Vec<_> = reviews
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (id, _, findings))| {
+                changed.contains(&index).then_some((id, findings))
+            })
+            .collect();
+        Ok::<_, &'static str>((summary, updates))
+    };
+    let result = tokio::time::timeout(
+        Duration::from_secs(job.profile.timeout_seconds.into()),
+        result,
+    )
+    .await
+    .unwrap_or(Err("Duplicate review timed out."));
+    if let Err(error) = store.run(move |conn| {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (status, summary, updates, error) = match result {
+            Ok((summary, updates)) => (Status::Passed, Some(summary), updates, None),
+            Err(error) => (Status::Errored, None, Vec::new(), Some(error)),
+        };
+        if tx.execute(
+            "UPDATE checks SET status = ?2, details = ?3, error = ?4, lease_until = NULL
+             WHERE id = ?1 AND status = 'running' AND lease_until > unixepoch()",
+            params![id, status.as_str(), summary, error],
+        )? == 1 {
+            for (review, findings) in updates {
+                let status = if findings.iter().all(|finding| finding.disposition == Disposition::Duplicate) {
+                    Status::Duplicate
+                } else if findings.iter().any(|finding| finding.disposition.needs_action()) {
+                    Status::Failed
+                } else {
+                    Status::Passed
+                };
+                tx.execute("UPDATE checks SET status = ?2, findings_json = ?3, details = NULL WHERE id = ?1",
+                    params![review, status.as_str(), encode(&findings)?])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }).await {
+        eprintln!("Could not record duplicate review {id}: {error}");
     }
 }
 
@@ -297,6 +445,27 @@ fn previous_revision_review(
     ).optional()
 }
 
+fn peer_reviews(
+    conn: &Connection,
+    revision: i64,
+    current_check: i64,
+) -> rusqlite::Result<Vec<Value>> {
+    conn.prepare(
+        "SELECT name, json_extract(profile_json, '$.review_focus') FROM checks
+         WHERE revision_id = ?1 AND id <> ?2 AND kind = 'agent' AND name <> ?3
+         ORDER BY id",
+    )?
+    .query_map(params![revision, current_check, DUPLICATE_REVIEW], |row| {
+        let name: String = row.get(0)?;
+        let focus: Option<String> = row.get(1)?;
+        Ok(match focus {
+            Some(focus) => json!({"check": name, "focus": focus}),
+            None => json!({"check": name}),
+        })
+    })?
+    .collect()
+}
+
 fn previous_human_feedback(conn: &Connection, owner: &RunOwner) -> rusqlite::Result<Option<Value>> {
     let (id, sql, kind) = match owner {
         RunOwner::Plan(id) => (id,
@@ -343,6 +512,7 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                     let revision = revisions::get(conn, id)?;
                     let verification = revision.verification();
                     let previous = previous_revision_review(conn, job.id)?;
+                    let peers = peer_reviews(conn, id, job.id)?;
                     (|| {
                         let (adrs, _) = snapshot_adrs(&job, &revision.root, Some(&revision.target_sha))?;
                         let (paths, truncated) = git::changed_paths(
@@ -359,6 +529,9 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                         )?;
                         let mut input = json!({"base": revision.base_sha, "head": revision.head_sha, "target": revision.target_sha,
                             "changed_paths": paths, "changed_paths_truncated": truncated, "diff": diff, "diff_incomplete": diff_incomplete, "target_adrs": adrs, "verification": verification});
+                        if !peers.is_empty() {
+                            input["peer_reviews"] = json!(peers);
+                        }
                         if let Some(plan) = &revision.plan {
                             input["plan_version"] = json!(plan.version);
                             input["plan"] = json!(plan.plan);
@@ -679,7 +852,8 @@ fn parse_findings(text: &str) -> Result<ReviewResult, &'static str> {
         .is_some_and(|summary| !valid(summary, 512))
         || result.findings.len() > 32
         || result.findings.iter().any(|finding| {
-            !valid(&finding.title, 256)
+            finding.disposition == Disposition::Duplicate
+                || !valid(&finding.title, 256)
                 || !valid(&finding.evidence, 4096)
                 || finding.adr.as_ref().is_some_and(|s| !valid(s, 512))
                 || finding.path.as_ref().is_some_and(|s| !valid(s, 512))
@@ -695,7 +869,25 @@ fn parse_findings(text: &str) -> Result<ReviewResult, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{material_code_findings, parse_findings};
+    use super::{duplicate_ids, material_code_findings, parse_findings};
+
+    #[test]
+    fn duplicate_references_must_point_directly_to_kept_findings() {
+        assert_eq!(
+            duplicate_ids(r#"{"duplicates":[[1,0],[2,0]]}"#, 3),
+            Ok([1, 2].into())
+        );
+        for pairs in [
+            "[[1,0],[2,1]]",
+            "[[0,1]]",
+            "[[1,1]]",
+            "[[3,0]]",
+            "[[1,0],[1,0]]",
+        ] {
+            assert!(duplicate_ids(&format!(r#"{{"duplicates":{pairs}}}"#), 3).is_err());
+        }
+        assert!(parse_findings(r#"{"findings":[{"disposition":"duplicate","severity":"high","title":"Issue","evidence":"Evidence"}]}"#).is_err());
+    }
 
     #[test]
     fn migrates_existing_revision_runs() -> rusqlite::Result<()> {

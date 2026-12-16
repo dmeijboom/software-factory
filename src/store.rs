@@ -348,6 +348,7 @@ impl Store {
             include_str!("migrations/command_room.sql"),
             include_str!("migrations/publication_reports.sql"),
             include_str!("migrations/follow_ups.sql"),
+            include_str!("migrations/duplicate_checks.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");

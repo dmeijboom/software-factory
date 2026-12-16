@@ -15,6 +15,7 @@ pub struct Config {
     pub max_concurrent_checks: u32,
     pub workflows: Vec<Workflow>,
     pub publication_report: Profile,
+    pub duplicate_review: Profile,
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +107,8 @@ pub struct Profile {
     pub output: Output,
     pub timeout_seconds: u32,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_focus: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path_globs: Vec<String>,
 }
@@ -116,6 +119,7 @@ struct Agent {
     runner: Runner,
     model: String,
     prompt_file: PathBuf,
+    review_focus: Option<String>,
     tools: Vec<Tool>,
     output: Output,
     timeout_seconds: u32,
@@ -141,11 +145,13 @@ enum Builtin {
 struct BuiltinDefinition {
     name: &'static str,
     title: &'static str,
+    focus: &'static str,
     event: Event,
     prompt: &'static str,
     path_globs: &'static [&'static str],
 }
 
+pub const DUPLICATE_REVIEW: &str = "builtin:flag-duplicates";
 pub const ADR_REVIEW: &str = "builtin:adr-review";
 
 impl Builtin {
@@ -174,6 +180,7 @@ impl Builtin {
             Self::AdrReview => BuiltinDefinition {
                 name: ADR_REVIEW,
                 title: "ADR review",
+                focus: "Alignment with existing architecture decisions",
                 event: Event::PlanSubmitted,
                 prompt: include_str!("prompts/adr-review.md"),
                 path_globs: &[],
@@ -181,6 +188,7 @@ impl Builtin {
             Self::PlanAlignment => BuiltinDefinition {
                 name: "builtin:plan-alignment",
                 title: "Plan alignment",
+                focus: "Whether the implementation meets the submitted plan’s requirements",
                 event: Event::RevisionSubmitted,
                 prompt: include_str!("prompts/plan-alignment.md"),
                 path_globs: &[],
@@ -188,6 +196,7 @@ impl Builtin {
             Self::LanguageGo => BuiltinDefinition {
                 name: "builtin:language-go",
                 title: "Go review",
+                focus: "Go correctness, concurrency, error handling, and resource lifecycle",
                 event: Event::RevisionSubmitted,
                 prompt: include_str!("prompts/language-go.md"),
                 path_globs: &["**/*.go"],
@@ -195,6 +204,7 @@ impl Builtin {
             Self::LanguageRust => BuiltinDefinition {
                 name: "builtin:language-rust",
                 title: "Rust review",
+                focus: "Rust correctness, ownership, error handling, and API contracts",
                 event: Event::RevisionSubmitted,
                 prompt: include_str!("prompts/language-rust.md"),
                 path_globs: &["**/*.rs"],
@@ -202,6 +212,7 @@ impl Builtin {
             Self::LanguageJavascript => BuiltinDefinition {
                 name: "builtin:language-javascript",
                 title: "JavaScript review",
+                focus: "JavaScript and TypeScript correctness, runtime behavior, and async control flow",
                 event: Event::RevisionSubmitted,
                 prompt: include_str!("prompts/language-javascript.md"),
                 path_globs: Self::JAVASCRIPT_PATHS,
@@ -209,6 +220,7 @@ impl Builtin {
             Self::LanguagePython => BuiltinDefinition {
                 name: "builtin:language-python",
                 title: "Python review",
+                focus: "Python runtime behavior, async and resource management, and stub accuracy",
                 event: Event::RevisionSubmitted,
                 prompt: include_str!("prompts/language-python.md"),
                 path_globs: &["**/*.py", "**/*.pyi"],
@@ -216,6 +228,7 @@ impl Builtin {
             Self::Owasp => BuiltinDefinition {
                 name: "builtin:owasp",
                 title: "OWASP review",
+                focus: "Applicable OWASP web and API controls",
                 event: Event::RevisionSubmitted,
                 prompt: include_str!("prompts/owasp.md"),
                 path_globs: &[],
@@ -223,6 +236,7 @@ impl Builtin {
             Self::SecurityByDesign => BuiltinDefinition {
                 name: "builtin:security-by-design",
                 title: "Security by design",
+                focus: "Trust boundaries, least privilege, isolation, secure defaults, and failure behavior",
                 event: Event::RevisionSubmitted,
                 prompt: include_str!("prompts/security-by-design.md"),
                 path_globs: &[],
@@ -230,6 +244,7 @@ impl Builtin {
             Self::PrivacyByDesign => BuiltinDefinition {
                 name: "builtin:privacy-by-design",
                 title: "Privacy by design",
+                focus: "Personal data minimization, purpose, disclosure, retention, and deletion",
                 event: Event::RevisionSubmitted,
                 prompt: include_str!("prompts/privacy-by-design.md"),
                 path_globs: &[],
@@ -237,6 +252,7 @@ impl Builtin {
             Self::FrameworkReact => BuiltinDefinition {
                 name: "builtin:framework-react",
                 title: "React review",
+                focus: "React components, hooks, state, rendering, and effects",
                 event: Event::RevisionSubmitted,
                 prompt: include_str!("prompts/framework-react.md"),
                 path_globs: Self::JAVASCRIPT_PATHS,
@@ -244,6 +260,7 @@ impl Builtin {
             Self::GithubWorkflows => BuiltinDefinition {
                 name: "builtin:github-workflows",
                 title: "GitHub Actions workflow review",
+                focus: "GitHub Actions triggers, job behavior, permissions, and deployment safety",
                 event: Event::RevisionSubmitted,
                 prompt: include_str!("prompts/github-workflows.md"),
                 path_globs: &[".github/workflows/**"],
@@ -251,6 +268,7 @@ impl Builtin {
             Self::Helm => BuiltinDefinition {
                 name: "builtin:helm",
                 title: "Helm review",
+                focus: "Helm templates, values, rendered manifests, and workload lifecycle",
                 event: Event::RevisionSubmitted,
                 prompt: include_str!("prompts/helm.md"),
                 path_globs: &[
@@ -269,6 +287,9 @@ impl Builtin {
 }
 
 pub fn builtin_title(name: &str) -> Option<&'static str> {
+    if name == DUPLICATE_REVIEW {
+        return Some("Flag duplicates");
+    }
     Builtin::ALL
         .into_iter()
         .map(Builtin::definition)
@@ -306,6 +327,7 @@ struct File {
     pi: Option<PathBuf>,
     pi_agent_dir: Option<PathBuf>,
     review_model: Option<String>,
+    duplicate_review_model: Option<String>,
     max_concurrent_checks: Option<u32>,
     #[serde(default)]
     credential_env: Vec<String>,
@@ -441,6 +463,14 @@ impl Config {
                 "invalid agent name: {name}"
             );
             validate_settings(&name, &agent.model, agent.timeout_seconds)?;
+            ensure!(
+                agent.review_focus.as_ref().is_none_or(|focus| {
+                    !focus.trim().is_empty()
+                        && focus.len() <= 256
+                        && !focus.chars().any(char::is_control)
+                }),
+                "review_focus for {name} must be a nonempty single line of at most 256 bytes"
+            );
             let prompt_path = dir
                 .join(&agent.prompt_file)
                 .canonicalize()
@@ -465,6 +495,7 @@ impl Config {
                     output: agent.output,
                     timeout_seconds: agent.timeout_seconds,
                     prompt,
+                    review_focus: agent.review_focus,
                     path_globs: Vec::new(),
                 },
             );
@@ -479,6 +510,7 @@ impl Config {
                 name,
                 event,
                 prompt,
+                focus,
                 path_globs: globs,
                 ..
             } = builtin.definition();
@@ -528,6 +560,7 @@ impl Config {
                     output: Output::ReviewFindings,
                     timeout_seconds,
                     prompt: prompt.to_owned(),
+                    review_focus: Some(focus.to_owned()),
                     path_globs,
                 },
             );
@@ -608,8 +641,22 @@ impl Config {
             output: Output::ReviewFindings,
             timeout_seconds: 180,
             prompt: include_str!("prompts/publication-report.md").into(),
+            review_focus: None,
             path_globs: Vec::new(),
         };
+        let duplicate_review = Profile {
+            model: file
+                .duplicate_review_model
+                .unwrap_or_else(|| "openai-codex/gpt-6-luna".into()),
+            timeout_seconds: 90,
+            prompt: include_str!("prompts/flag-duplicates.md").into(),
+            ..publication_report.clone()
+        };
+        validate_settings(
+            DUPLICATE_REVIEW,
+            &duplicate_review.model,
+            duplicate_review.timeout_seconds,
+        )?;
         Ok(Some(Self {
             pi,
             pi_agent_dir,
@@ -617,6 +664,7 @@ impl Config {
             max_concurrent_checks,
             workflows,
             publication_report,
+            duplicate_review,
         }))
     }
 }

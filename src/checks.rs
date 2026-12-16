@@ -32,6 +32,7 @@ pub enum Disposition {
     #[default]
     NeedsAction,
     FollowUp,
+    Duplicate,
 }
 
 impl Disposition {
@@ -71,6 +72,7 @@ pub enum Status {
     Passed,
     Failed,
     Skipped,
+    Duplicate,
     Errored,
 }
 
@@ -82,6 +84,7 @@ impl Status {
             Self::Passed => "passed",
             Self::Failed => "failed",
             Self::Skipped => "skipped",
+            Self::Duplicate => "duplicate",
             Self::Errored => "errored",
         }
     }
@@ -171,6 +174,7 @@ pub fn list(conn: &Connection, owner: RunOwner) -> rusqlite::Result<Vec<Check>> 
                 "passed" => Status::Passed,
                 "failed" => Status::Failed,
                 "skipped" => Status::Skipped,
+                "duplicate" => Status::Duplicate,
                 "errored" => Status::Errored,
                 _ => return Err(rusqlite::Error::InvalidQuery),
             };

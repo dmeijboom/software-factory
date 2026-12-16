@@ -6,7 +6,7 @@ use super::{
     html, review_layout, review_tab, reviewer_identity, run_facts,
 };
 use crate::{
-    checks::{Check, Status},
+    checks::{Check, Disposition, Status},
     revisions::{self, Revision},
     store::{Decision, Error, REVIEW_STATES, Store},
 };
@@ -256,12 +256,14 @@ pub(super) fn check_results(
         Status::Failed | Status::Errored => 0,
         Status::Running | Status::Queued => 1,
         Status::Passed | Status::Skipped => 2,
+        Status::Duplicate => 3,
     });
     let headline = if total(Status::Failed) + total(Status::Errored) > 0 {
         "Checks need attention"
     } else if pending > 0 {
         "Checks in progress"
-    } else if !checks.is_empty() && total(Status::Passed) == checks.len() {
+    } else if !checks.is_empty() && total(Status::Passed) + total(Status::Duplicate) == checks.len()
+    {
         "All checks passed"
     } else {
         "Check results"
@@ -294,7 +296,7 @@ pub(super) fn check_results(
                         @for check in &ordered { (agent_check(check, patch)) }
                     }
                 }
-                @if let Some((pr_url, head)) = adopted_pr {
+                @if let Some((pr_url, head)) = adopted_pr.filter(|_| !checks.iter().any(|check| check.name == crate::agent_config::DUPLICATE_REVIEW && check.status.pending())) {
                     @let prompt = github_review_prompt(pr_url, head, &ordered);
                     div.check-copy {
                         div.check-copy-actions {
@@ -332,6 +334,7 @@ fn github_review_prompt(pr_url: &str, head: &str, checks: &[&Check]) -> Option<S
             check
                 .findings
                 .iter()
+                .filter(|finding| finding.disposition != Disposition::Duplicate)
                 .map(|finding| serde_json::json!({"check": check.name, "finding": finding}))
         })
         .collect();
@@ -361,7 +364,10 @@ fn checks_markdown(head: &str, checks: &[&Check]) -> String {
     );
     let mut issues = String::new();
     let mut followups = String::new();
-    for check in checks {
+    for check in checks
+        .iter()
+        .filter(|check| check.status != Status::Duplicate)
+    {
         let name = crate::agent_config::builtin_title(&check.name).unwrap_or(&check.name);
         let (_, status) = check_badge(check.status);
         let findings = check
@@ -369,7 +375,11 @@ fn checks_markdown(head: &str, checks: &[&Check]) -> String {
             .iter()
             .filter(|item| item.disposition.needs_action())
             .count();
-        let follow_ups = check.findings.len() - findings;
+        let follow_ups = check
+            .findings
+            .iter()
+            .filter(|item| item.disposition == Disposition::FollowUp)
+            .count();
         let cell = name.replace('\\', "\\\\").replace('|', "\\|");
         table.push_str(&format!(
             "| {cell} | {status} | {findings} | {follow_ups} |\n"
@@ -381,7 +391,11 @@ fn checks_markdown(head: &str, checks: &[&Check]) -> String {
                 append_list_evidence(&mut issues, summary);
             }
         }
-        for finding in &check.findings {
+        for finding in check
+            .findings
+            .iter()
+            .filter(|finding| finding.disposition != Disposition::Duplicate)
+        {
             let list = if finding.disposition.needs_action() {
                 &mut issues
             } else {
@@ -536,7 +550,9 @@ fn finding_breakdown(findings: &[crate::checks::Finding]) -> String {
     .filter_map(|severity| {
         let count = findings
             .iter()
-            .filter(|finding| &finding.severity == severity)
+            .filter(|finding| {
+                &finding.severity == severity && finding.disposition != Disposition::Duplicate
+            })
             .count();
         (count > 0).then(|| format!("{count} {}", severity.label().to_ascii_lowercase()))
     })
@@ -551,6 +567,7 @@ fn check_badge(status: Status) -> (&'static str, &'static str) {
         Status::Passed => ("passed", "Passed"),
         Status::Failed => ("failed", "Failed"),
         Status::Skipped => ("skipped", "Skipped"),
+        Status::Duplicate => ("skipped", "Duplicate"),
         Status::Errored => ("failed", "Errored"),
     }
 }
@@ -561,7 +578,12 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
     let (needs_action, follow_ups): (Vec<_>, Vec<_>) = check
         .findings
         .iter()
+        .filter(|finding| finding.disposition != Disposition::Duplicate)
         .partition(|finding| finding.disposition.needs_action());
+    let duplicates = check
+        .findings
+        .iter()
+        .filter(|finding| finding.disposition == Disposition::Duplicate);
     let follow_up_count = match follow_ups.len() {
         0 => None,
         1 => Some("1 follow-up".to_owned()),
@@ -593,7 +615,7 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                     div.check-excerpt {
                         @if let Some(summary) = &check.details {
                             span.check-outcome { (summary) }
-                        } @else if !check.findings.is_empty() {
+                        } @else if !needs_action.is_empty() || !follow_ups.is_empty() {
                             span.check-outcome { (finding_breakdown(&check.findings)) }
                         }
                     }
@@ -603,16 +625,9 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                     @if check.status == Status::Passed && check.findings.is_empty() { p { "The reviewer reported no findings." } }
                     @if !check.findings.is_empty() {
                         ul.agent-findings {
-                            @for finding in needs_action.into_iter().chain(follow_ups) {
-                                li {
-                                    div.agent-finding-heading {
-                                        strong { (finding.title) }
-                                        @if finding.disposition.needs_action() {
-                                            (check_tag("advisory", finding.severity.label()))
-                                        } @else {
-                                            (check_tag("advisory", &format!("Follow-up · {}", finding.severity.label())))
-                                        }
-                                    }
+                            @for finding in needs_action.into_iter().chain(follow_ups).chain(duplicates) {
+                                @let duplicate = finding.disposition == Disposition::Duplicate;
+                                @let body = html! {
                                     @if let Some(path) = &finding.path {
                                         @let location = finding.line.map_or_else(|| path.clone(), |line| format!("{path}:{line}"));
                                         p.review-meta {
@@ -623,6 +638,28 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                                     }
                                     @if let Some(adr) = &finding.adr { p.review-meta { "ADR: " (adr) } }
                                     div.finding-evidence { (crate::markdown::render_note(&finding.evidence)) }
+                                };
+                                li.duplicate-finding-row[duplicate] {
+                                    @if duplicate {
+                                        details.duplicate-finding {
+                                            summary.check-row {
+                                                span.check-chevron aria-hidden="true" {}
+                                                strong { (finding.title) }
+                                                (check_tag("skipped", "Duplicate"))
+                                            }
+                                            div.duplicate-finding-body { (body) }
+                                        }
+                                    } @else {
+                                        div.agent-finding-heading {
+                                            strong { (finding.title) }
+                                            @if finding.disposition.needs_action() {
+                                                (check_tag("advisory", finding.severity.label()))
+                                            } @else {
+                                                (check_tag("advisory", &format!("Follow-up · {}", finding.severity.label())))
+                                            }
+                                        }
+                                        (body)
+                                    }
                                 }
                             }
                         }
@@ -939,10 +976,23 @@ mod tests {
             "details": "Redundant summary",
             "findings": [
                 {"severity": "high", "title": "Fix this", "evidence": "**Evidence**\n\n**Fix:** Correct it.", "path": "src/lib.rs", "line": 7},
-                {"disposition": "follow_up", "severity": "low", "title": "Revisit later", "evidence": "More context"}
+                {"disposition": "follow_up", "severity": "low", "title": "Revisit later", "evidence": "More context"},
+                {"disposition": "duplicate", "severity": "high", "title": "Repeated finding", "evidence": "Repeated evidence"}
             ]
         }))?;
-        let markdown = checks_markdown("abc", &[&check]);
+        let duplicate: Check = serde_json::from_value(serde_json::json!({
+            "name": "Redundant reviewer",
+            "status": "duplicate",
+            "findings": [{"disposition": "duplicate", "severity": "medium", "title": "Repeated finding", "evidence": "Repeated evidence"}]
+        }))?;
+        let checks = [&check, &duplicate];
+        let markdown = checks_markdown("abc", &checks);
+        assert!(!markdown.contains("Redundant reviewer"));
+        assert!(!markdown.contains("Repeated finding"));
+        let prompt =
+            github_review_prompt("https://github.com/example/repo/pull/1", "abc", &checks).unwrap();
+        assert!(!prompt.contains("Repeated finding"));
+        assert!(prompt.contains("Fix this"));
         let (findings, table) = markdown.split_once("\n#### Check results\n").unwrap();
         assert!(table.contains(r"| review \| lint | Failed | 1 | 1 |"));
         assert!(findings.contains("#### Needs attention\n\n- **High: Fix this** — `src/lib.rs:7`\n\n  **Evidence**\n\n  **Fix:** Correct it."));

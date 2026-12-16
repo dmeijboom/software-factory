@@ -185,7 +185,7 @@ fn load(conn: &Connection, ticket: Option<&str>, revision: Option<i64>) -> Resul
     ).optional()?;
     let (revision, model, checks) = if let Some((id, revision, model)) = implementation {
         let checks = conn.prepare(
-            "SELECT name, status, kind = 'submitted', COUNT(*) OVER () FROM checks WHERE revision_id = ?1
+            "SELECT name, status, kind = 'submitted', COUNT(*) OVER () FROM checks WHERE revision_id = ?1 AND status <> 'duplicate'
              ORDER BY CASE status WHEN 'failed' THEN 0 WHEN 'errored' THEN 1 WHEN 'passed' THEN 3 ELSE 2 END, id
              LIMIT 8",
         )?.query_map([id], |row| Ok(CheckResult {
