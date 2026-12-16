@@ -4,7 +4,7 @@ const events = new EventSource(checks.dataset.events);
 
 function update({ data, type }) {
   const { html, approval_ready } = JSON.parse(data);
-  status.textContent = type === 'complete' ? 'Checks finished' : 'Live · check updates only';
+  status.textContent = '';
   if (checks.innerHTML !== html) {
     const expanded = new Set([...checks.querySelectorAll('details[data-check-name][open]')].map(detail => detail.dataset.checkName));
     const active = document.activeElement;

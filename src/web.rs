@@ -472,7 +472,7 @@ fn render_review(
             let (attachments, attachment_diagrams) = plan_attachments::overview(version, documents);
             (
                 html! {
-                    @if !version.checks.is_empty() { (live_checks::view(&path, &version.checks, changes::check_results(&version.checks, &path, None, false, None))) }
+                    @if !version.checks.is_empty() { (live_checks::view(&path, &version.checks, changes::check_results(&version.checks, &path, None, None))) }
                     article.plan-document aria-label="Implementation plan" {
                         div.plan-markdown { (plan) }
                     }

@@ -1860,15 +1860,15 @@ repositories = ["github:example/review-repo"]
         }
     };
     assert!(overview_has("Checking").await?);
-    assert!(
-        revision_page()
-            .await?
-            .contains("data-state=\"pending\" data-variant=\"secondary\">Checking</span>")
-    );
+    let body = revision_page().await?;
+    assert!(body.contains("data-state=\"pending\" data-variant=\"secondary\">Checking</span>"));
+    assert!(body.contains(&format!("data-events=\"/revisions/{first}/check-events\"")));
+    assert!(!body.contains("Refresh status"));
     let checks_url = format!("/reviews/{plan}?tab=checks");
     let body = review_page(checks_url.clone()).await?;
     assert!(body.contains("Queued"));
-    assert!(body.contains(&format!("href=\"/reviews/{plan}\">Refresh status")));
+    assert!(body.contains(&format!("data-events=\"/reviews/{plan}/check-events\"")));
+    assert!(!body.contains("Refresh status"));
     git(&root, &["switch", "-c", "after-submit"])?;
     fs::write(root.join("feature.txt"), "not the submitted content\n")?;
     git(
@@ -3720,6 +3720,7 @@ async fn review_stream_updates_only_checks_and_closes_when_finished() -> anyhow:
     let queued = std::str::from_utf8(&queued)?;
     assert!(queued.contains("event: checks") && queued.contains("check-only"));
     assert!(!queued.contains("PLAN_BODY_NOT_FOR_EVENTS"));
+    assert!(!queued.contains("Refresh status"));
     db.run(move |conn| {
         conn.execute(
             "UPDATE checks SET status = 'passed' WHERE plan_version_id = ?1",

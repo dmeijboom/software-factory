@@ -863,7 +863,7 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .check-description strong { display: block; }
 .check-card + #verification,
 #live-checks + #verification { margin-top: 1rem; }
-#live-checks-status { margin-block-end: .5rem; }
+#live-checks-status:not(:empty) { margin-block-end: .5rem; }
 .check-excerpt { grid-column: 2 / -1; overflow-wrap: anywhere; }
 .check-excerpt:empty { display: none; }
 .check-excerpt .check-outcome { margin: 0; }

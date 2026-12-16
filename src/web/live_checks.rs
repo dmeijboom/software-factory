@@ -21,7 +21,7 @@ pub(super) fn view(path: &str, checks: &[Check], content: Markup) -> Markup {
         return content;
     }
     html! {
-        p.review-meta id="live-checks-status" role="status" { "Connecting for live check updates…" }
+        p.review-meta id="live-checks-status" role="status" {}
         div id="live-checks" data-events=(format!("{path}/check-events")) { (content) }
         script src="/assets/live-checks.js" defer {}
     }
@@ -99,7 +99,6 @@ async fn events(
                                     &checks,
                                     &format!("/reviews/{id}"),
                                     None,
-                                    false,
                                     None,
                                 ),
                                 done,

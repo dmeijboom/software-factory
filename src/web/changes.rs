@@ -267,9 +267,8 @@ fn check_tag(tone: &str, label: &str) -> maud::Markup {
 
 pub(super) fn check_results(
     checks: &[Check],
-    refresh: &str,
+    path: &str,
     patch: Option<(&str, &super::diff::Patch<'_>)>,
-    revising: bool,
     adopted_pr: Option<(&str, &str)>,
 ) -> maud::Markup {
     let pending = checks.iter().filter(|check| check.status.pending()).count();
@@ -306,9 +305,6 @@ pub(super) fn check_results(
                     @if pending > 0 { (check_tag("pending", &format!("{pending} pending"))) }
                 }
             }
-            @if pending > 0 || revising {
-                (button_link("Refresh status", refresh, Some("card-action")))
-            }
         },
         html! {
             div {
@@ -317,7 +313,7 @@ pub(super) fn check_results(
                     p.check-empty.review-meta { "No checks for this review." }
                 } @else {
                     ul.check-rows {
-                        @for check in &ordered { (agent_check(check, patch, (pending == 0).then_some(refresh))) }
+                        @for check in &ordered { (agent_check(check, patch, (pending == 0).then_some(path))) }
                     }
                 }
                 @if let Some((pr_url, head)) = adopted_pr.filter(|_| !checks.iter().any(|check| check.name == crate::agent_config::DUPLICATE_REVIEW && check.status.pending())) {
@@ -374,7 +370,6 @@ pub(super) fn review_checks(
         &revision.checks,
         &path,
         patch.map(|p| (changes.as_str(), p)),
-        revision.fixing && revision.history.first().is_some_and(|entry| entry.id == id),
         adoption,
     )
 }
