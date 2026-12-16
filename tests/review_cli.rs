@@ -92,19 +92,30 @@ sys.stdin.read()
     let config = dir.path().join("factory.toml");
     fs::write(&config, &settings)?;
     let summary = dir.path().join("summary.md");
-    let review = |format: &str| {
-        Command::new(env!("CARGO_BIN_EXE_software-factory"))
+    let review = |format: &str, standalone: bool| {
+        let mut command = if standalone {
+            Command::new(env!("CARGO_BIN_EXE_factory-review"))
+        } else {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_software-factory"));
+            command.arg("review");
+            command
+        };
+        command
             .current_dir(dir.path())
             .env("AGENTS_DB", config.join("cannot-open.sqlite3"))
+            .env("AGENTS_PORT", "not-a-port")
             .env("GITHUB_STEP_SUMMARY", &summary)
             .arg("--config")
             .arg(&config)
-            .args(["review", "--base", "target", "--head", "feature", "--repo"])
+            .args(["--base", "target", "--head", "feature", "--repo"])
             .arg(&root)
-            .args(["--format", format])
-            .output()
+            .args(["--format", format]);
+        if !standalone {
+            command.env_remove("AGENTS_PORT");
+        }
+        command.output()
     };
-    let json = review("json")?;
+    let json = review("json", true)?;
     ensure!(
         json.status.success(),
         "{}",
@@ -130,7 +141,11 @@ sys.stdin.read()
                 && check["name"] != "builtin:language-go")
     );
 
-    let actions = review("github-actions")?;
+    let legacy = review("json", false)?;
+    assert!(legacy.status.success());
+    assert_eq!(json.stdout, legacy.stdout);
+
+    let actions = review("github-actions", true)?;
     ensure!(
         actions.status.success(),
         "{}",
@@ -147,7 +162,7 @@ sys.stdin.read()
     assert!(markdown.contains("**passed**"));
 
     fs::write(&config, settings.replace("fixture/group", "fixture/broken"))?;
-    let failed = review("json")?;
+    let failed = review("json", true)?;
     assert!(!failed.status.success());
     let report: Value = serde_json::from_slice(&failed.stdout)?;
     assert!(

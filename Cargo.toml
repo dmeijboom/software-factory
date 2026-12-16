@@ -2,6 +2,7 @@
 name = "software-factory"
 version = "0.1.0"
 edition = "2024"
+default-run = "software-factory"
 
 [dependencies]
 anyhow = "1"

@@ -137,12 +137,17 @@ Revision status also returns `traceability_image_url` (`/revisions/{revision_id}
 
 ## Review a commit or GitHub PR from the CLI
 
+Install just the review CLI with Nix from this checkout:
+
 ```sh
-software-factory --config /trusted/factory.toml review \
+nix profile install .#factory-review
+factory-review --config /trusted/factory.toml \
   --repo /path/to/checkout --base origin/main --head HEAD --format markdown
 ```
 
-`review` runs Pi directly with the configured reviewers, concurrency limit, and final grouping agent. It needs Git, Pi, and model credentials, but does not open SQLite, start a service, or use a shared worker. The command resolves both revisions and reviews the merge-base-to-head diff from a temporary checkout of the exact head, ignoring working-tree changes. No plan is required; the plan-alignment reviewer is not scheduled.
+You can also run it without installing with `nix run .#factory-review -- --base origin/main --head HEAD`. If you already have the full Factory CLI, `software-factory review` still works.
+
+`factory-review` runs Pi directly with the configured reviewers, concurrency limit, and final grouping agent. It needs Git, Pi, and model credentials, but does not open SQLite, start a service, or use a shared worker. The command resolves both revisions and reviews the merge-base-to-head diff from a temporary checkout of the exact head, ignoring working-tree changes. No plan is required; the plan-alignment reviewer is not scheduled.
 
 Use `--format json` for the pinned commit IDs, per-check results, and grouped findings. `--format github-actions` appends Markdown to `GITHUB_STEP_SUMMARY` when set (otherwise it prints it), and emits one warning or notice per group when a source report points to a verified added line. Other groups still appear in the summary. Findings are advisory and do not fail the command. Agent errors, including a failed grouping run, produce a partial report and a nonzero exit status.
 
@@ -154,7 +159,7 @@ For GitHub Actions, install the binary and Pi from trusted sources, supply the r
     BASE_SHA: ${{ github.event.pull_request.base.sha }}
     HEAD_SHA: ${{ github.event.pull_request.head.sha }}
   run: |
-    software-factory --config "$RUNNER_TEMP/factory.toml" review \
+    factory-review --config "$RUNNER_TEMP/factory.toml" \
       --base "$BASE_SHA" --head "$HEAD_SHA" --format github-actions
 ```
 

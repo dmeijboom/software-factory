@@ -4,11 +4,29 @@ use anyhow::{Context, ensure};
 use serde::Serialize;
 
 use crate::{
-    agent_config::Config,
+    agent_config::{Config, FactoryConfig},
     check_worker,
     checks::{self, Check, FindingGroup, Severity, Status},
     git,
 };
+
+#[derive(clap::Parser)]
+#[command(about = "Review a Git revision locally with Pi agents; no server or database required")]
+struct StandaloneArgs {
+    /// Override the trusted config at ~/.config/software-factory/factory.toml.
+    #[arg(long, env = "AGENTS_CONFIG")]
+    config: Option<PathBuf>,
+    #[command(flatten)]
+    review: Args,
+}
+
+pub async fn run_standalone() -> anyhow::Result<()> {
+    use clap::Parser as _;
+    let args = StandaloneArgs::parse();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let config = FactoryConfig::discover(args.config.as_deref(), home.as_deref())?;
+    run(args.review, config.agents).await
+}
 
 #[derive(clap::Args)]
 pub struct Args {

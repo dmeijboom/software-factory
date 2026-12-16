@@ -36,11 +36,8 @@
             cargo = toolchain;
             rustc = toolchain;
           };
-        in
-        rec {
-          default = software-factory;
-          software-factory = rustPlatform.buildRustPackage {
-            pname = manifest.package.name;
+          buildCli = name: attrs: rustPlatform.buildRustPackage ({
+            pname = name;
             inherit (manifest.package) version;
             src = pkgs.lib.fileset.toSource {
               root = ./.;
@@ -52,23 +49,37 @@
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
+            cargoBuildFlags = [ "--bin" name ];
             nativeBuildInputs = [ pkgs.pkg-config pkgs.makeBinaryWrapper ];
+            buildInputs = [ pkgs.sqlite ];
+            meta.mainProgram = name;
+          } // attrs);
+        in
+        rec {
+          default = software-factory;
+          software-factory = buildCli "software-factory" {
             TZDIR = "${pkgs.tzdata}/share/zoneinfo";
             nativeCheckInputs = [ pkgs.git pkgs.difftastic pkgs.python3 ];
             FACTORY_TRACE_RENDERER = "${pkgs.librsvg}/bin/rsvg-convert";
             FACTORY_TRACE_FONTCONFIG = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
-            buildInputs = [ pkgs.sqlite ];
             postFixup = ''
               wrapProgram "$out/bin/${manifest.package.name}" --set-default TZDIR "$TZDIR" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.gh pkgs.ripgrep pkgs.fd pkgs.difftastic ]}
               ln -s ${manifest.package.name} "$out/bin/agents"
             '';
-            meta.mainProgram = manifest.package.name;
+          };
+          factory-review = buildCli "factory-review" {
+            cargoTestFlags = [ "--test" "review_cli" ];
+            nativeCheckInputs = [ pkgs.git pkgs.python3 ];
+            postFixup = ''
+              wrapProgram "$out/bin/factory-review" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.ripgrep pkgs.fd ]}
+            '';
           };
         }
       );
 
       checks = forAllSystems (system: {
         default = self.packages.${system}.default;
+        factory-review = self.packages.${system}.factory-review;
       });
 
       devShells = forAllSystems (
