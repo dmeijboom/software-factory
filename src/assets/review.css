@@ -544,6 +544,8 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   font-weight: 500;
 }
 
+.retro-summary { display: grid; gap: .875rem; }
+.retro-summary h3 { font-weight: 650; }
 .retro-metrics { padding-inline: 0; }
 
 .run-harness dd { display: flex; align-items: center; gap: .625rem; }

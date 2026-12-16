@@ -121,7 +121,7 @@ After opening a PR, call `record_publication` with the approved `revision_id` an
 
 Recording publication starts a separate, non-blocking retrospective once per PR. Open **Retro** on a published item under **Completed** to see its report status, summary, and metrics. Use `list_publication_reports` in MCP to read saved reports across workflows (25 at a time). Each includes plan submissions, code submissions and rework rounds, automatic rework, elapsed wall time, and recorded human approvals, change requests, and cancellations. Elapsed time ends when Factory records publication; backfilled reports without a publication timestamp end at approval and are labeled accordingly. Older workflows without a start timestamp are measured from their first saved submission. Unrecorded human work is not counted.
 
-The report agent uses `review_model` and sees only these aggregate metrics, not plans, diffs, or reviewer feedback. Without an agent runner, Factory saves the metrics and skips the narrative. Look for recurring patterns across reports before changing agents; a single report does not establish a trend. The phase does not change approvals or post anything to GitHub.
+The report agent uses `review_model` and receives the metrics plus a bounded selection of revision titles, check summaries and findings, and reviewer feedback from the run through the published revision. It does not receive plans, code diffs, or raw transcripts. The retro describes what happened, what the evidence taught us, and one concrete improvement to try. Without an agent runner, Factory saves the metrics and skips the narrative. The phase does not change approvals or post anything to GitHub.
 
 ### PR traceability image
 

@@ -2871,10 +2871,10 @@ IFS= read -r model || exit 1
 case "$model" in *'"modelId":"report"'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{"type":"response","id":"model","success":true}'
 IFS= read -r prompt || exit 1
-case "$prompt" in *'human_interventions'*'plan_submissions'*) ;; *) exit 1 ;; esac
-case "$prompt" in *'github.com'*|*'ticket-1'*|*'Reviewer'*) exit 1 ;; esac
+case "$prompt" in *'human_interventions'*'plan_submissions'*'review_evidence'*'Break retry loop before publication'*) ;; *) exit 1 ;; esac
+case "$prompt" in *'github.com'*|*'ticket-1'*|*'Reviewer'*|*'private.rs'*|*'FULL_PLAN_BODY'*) exit 1 ;; esac
 printf '%s\n' '{"type":"response","id":"review","success":true,"data":{"disposition":"started"}}'
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"Track approval wait across runs.\",\"findings\":[]}"}]}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"Review found a retry loop.\",\"learned\":\"The code r1 check found an unbounded retry.\",\"improve\":\"Add a retry-cap test before review.\"}"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
 IFS= read -r end || exit 0
 "##,
@@ -2895,7 +2895,7 @@ IFS= read -r end || exit 0
     let profile = config.publication_report.clone();
     let db = Store::open(dir.path().join("reviews.db"))?;
     let plan_version = db.run(move |conn| {
-        let plan = submit(conn, submission("first", None, "Plan"))?;
+        let plan = submit(conn, submission("first", None, "FULL_PLAN_BODY"))?;
         let complete = |conn: &rusqlite::Connection| -> Result<bool, Error> {
             Ok(store::directory(conn)?[0].completed)
         };
@@ -2909,6 +2909,7 @@ IFS= read -r end || exit 0
         for (plan_id, rev_id) in [(Some(plan.version), None), (None, Some(1_i64))] {
             conn.execute("INSERT INTO checks (plan_version_id,revision_id,kind,name,status,profile_json,git_dir,adr_paths_json) VALUES (?1,?2,'agent','review','failed','{}','repo','[]')", (plan_id, rev_id))?;
         }
+        conn.execute("UPDATE checks SET findings_json = ?1 WHERE revision_id = 1", [r#"[{"title":"Break retry loop before publication","evidence":"Transient failures retry indefinitely.","severity":"high","path":"private.rs"}]"#])?;
         for invalid in [input("https://example.test/", HEAD), input("https://github.com/example/other/pull/42", HEAD), input(PR, &"0".repeat(40))] {
             assert!(record_publication(conn, invalid, None).is_err());
         }
@@ -2946,7 +2947,9 @@ IFS= read -r end || exit 0
     assert_eq!(report.status, "passed", "{:?}", report.error);
     assert_eq!(
         report.report.as_deref(),
-        Some("Track approval wait across runs.")
+        Some(
+            "What happened\nReview found a retry loop.\n\nWhat we learned\nThe code r1 check found an unbounded retry.\n\nWhat to improve\nAdd a retry-cap test before review."
+        )
     );
     let app = web::router(db.clone(), vec!["localhost".into()], None);
     for path in [
@@ -2976,7 +2979,7 @@ IFS= read -r end || exit 0
         );
     }
     for (status, label, expected) in [
-        ("passed", "Ready", "Track approval wait across runs."),
+        ("passed", "Ready", "Add a retry-cap test before review."),
         ("queued", "Queued", "The summary is waiting for an agent."),
         ("running", "Running", "An agent is writing the summary."),
         ("skipped", "Skipped", "The summary was skipped."),
@@ -3005,6 +3008,10 @@ IFS= read -r end || exit 0
         assert!(body.contains(r#"href="/revisions/1?tab=retro" aria-current="page">Retro</a>"#));
         assert!(body.contains(&format!(">{label}</span>")), "{status}");
         assert!(body.contains(expected), "{status}");
+        if status == "passed" {
+            assert!(body.contains("<h3>What we learned</h3>"));
+            assert!(body.contains("<h3>What to improve</h3>"));
+        }
         assert!(body.contains("<dt>Code rework rounds</dt><dd>0</dd>"));
         assert!(body.contains("<dt>Human approvals</dt><dd>2</dd>"));
         assert_eq!(

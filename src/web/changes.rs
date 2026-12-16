@@ -904,6 +904,32 @@ fn render(
     Ok(super::document_response(page, diagrams, false))
 }
 
+fn retro_summary(summary: &str) -> maud::Markup {
+    let sections = summary.strip_prefix("What happened\n").and_then(|text| {
+        let (happened, rest) = text.split_once("\n\nWhat we learned\n")?;
+        let (learned, improve) = rest.split_once("\n\nWhat to improve\n")?;
+        Some([
+            ("What happened", happened),
+            ("What we learned", learned),
+            ("What to improve", improve),
+        ])
+    });
+    html! {
+        @if let Some(sections) = sections {
+            div.retro-summary {
+                @for (heading, body) in sections {
+                    div {
+                        h3 { (heading) }
+                        p.plan-text { (body) }
+                    }
+                }
+            }
+        } @else {
+            p.plan-text { (summary) }
+        }
+    }
+}
+
 fn publication_report(report: Option<&Report>, refresh: &str) -> maud::Markup {
     let (tone, label, detail) = match report.map(|report| report.status.as_str()) {
         Some("queued") => ("pending", "Queued", "The summary is waiting for an agent."),
@@ -930,7 +956,7 @@ fn publication_report(report: Option<&Report>, refresh: &str) -> maud::Markup {
         html! {
             div {
                 @if let Some(summary) = report.and_then(|report| report.report.as_deref()) {
-                    p.plan-text { (summary) }
+                    (retro_summary(summary))
                 } @else {
                     p.review-meta { (report.and_then(|report| report.error.as_deref()).unwrap_or(detail)) }
                 }
@@ -960,9 +986,14 @@ fn publication_report(report: Option<&Report>, refresh: &str) -> maud::Markup {
                     }
                     p.review-meta {
                         @if metrics.elapsed_from_first_submission {
-                            "Measured from the first saved submission to recorded publication; earlier work is excluded."
+                            "Measured from the first saved submission; earlier work is excluded. "
                         } @else {
-                            "Measured from workflow start to recorded publication, including wait time."
+                            "Measured from workflow start, including wait time. "
+                        }
+                        @if metrics.elapsed_through_approval {
+                            "Publication time wasn’t recorded, so timing ends at approval."
+                        } @else {
+                            "Timing ends at recorded publication."
                         }
                     }
                 }

@@ -145,31 +145,88 @@ pub fn list(conn: &Connection, before: Option<i64>) -> Result<Vec<Report>, Error
         .collect::<rusqlite::Result<_>>()?)
 }
 
+#[derive(Serialize)]
+struct Evidence {
+    stage: String,
+    round: u32,
+    kind: String,
+    text: String,
+}
+
+fn evidence(conn: &Connection, revision: i64) -> Result<Vec<Evidence>, Error> {
+    let mut statement = conn.prepare(
+        "WITH scope AS (
+            SELECT r.number AS revision_number, r.change_id, p.number AS plan_number, p.ticket_id
+            FROM revisions r LEFT JOIN versions p ON p.id = r.plan_version_id WHERE r.id = ?1
+        ), rounds AS (
+            SELECT 'plan' AS stage, v.id, v.number, v.feedback, NULL AS title
+            FROM versions v JOIN scope s ON v.ticket_id = s.ticket_id AND v.number <= s.plan_number
+            UNION ALL
+            SELECT 'code', r.id, r.number, r.feedback, r.title
+            FROM revisions r JOIN scope s ON r.change_id = s.change_id AND r.number <= s.revision_number
+        ), review_checks AS (
+            SELECT rounds.stage, rounds.number, c.details, c.findings_json
+            FROM rounds JOIN checks c ON (rounds.stage = 'plan' AND c.plan_version_id = rounds.id)
+                                       OR (rounds.stage = 'code' AND c.revision_id = rounds.id)
+            WHERE c.kind = 'agent' AND c.status IN ('passed', 'failed')
+        ), evidence AS (
+            SELECT stage, number, 'reviewer feedback' AS kind, feedback AS text, 0 AS priority FROM rounds
+            UNION ALL SELECT stage, number, 'revision title', title, 2 FROM rounds
+            UNION ALL SELECT stage, number, 'check finding',
+                json_extract(f.value, '$.title') || ': ' || json_extract(f.value, '$.evidence'), 1
+                FROM review_checks, json_each(findings_json) f
+                WHERE json_extract(f.value, '$.disposition') IS NOT 'duplicate'
+            UNION ALL SELECT stage, number, 'check summary', details, 2 FROM review_checks
+        )
+        SELECT stage, number, kind, substr(text, 1, 900) FROM evidence
+        WHERE trim(text) <> '' ORDER BY priority, number DESC, stage, kind, text LIMIT 40",
+    )?;
+    Ok(statement
+        .query_map([revision], |row| {
+            Ok(Evidence {
+                stage: row.get(0)?,
+                round: row.get(1)?,
+                kind: row.get(2)?,
+                text: row.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub struct Job {
     pub id: i64,
-    pub metrics: Metrics,
     pub profile: Profile,
+    pub input: serde_json::Value,
 }
 
 // Called inside the same immediate transaction as the review queue claim.
 pub fn claim(conn: &Connection, limit: u32) -> Result<Option<Job>, Error> {
-    Ok(conn
+    let claimed = conn
         .query_row(
             "UPDATE publication_reports SET status = 'running', lease_until = unixepoch() + ?1
          WHERE id = (SELECT id FROM publication_reports WHERE status = 'queued' ORDER BY id LIMIT 1)
          AND (SELECT COUNT(*) FROM checks WHERE kind = 'agent' AND status = 'running')
            + (SELECT COUNT(*) FROM publication_reports WHERE status = 'running') < ?2
-         RETURNING id, metrics_json, profile_json",
+         RETURNING id, revision_id, metrics_json, profile_json",
             params![MAX_TIMEOUT + 60, limit],
             |row| {
-                Ok(Job {
-                    id: row.get(0)?,
-                    metrics: decode(row, 1)?,
-                    profile: decode(row, 2)?,
-                })
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    decode::<Metrics>(row, 2)?,
+                    decode(row, 3)?,
+                ))
             },
         )
-        .optional()?)
+        .optional()?;
+    let Some((id, revision, metrics, profile)) = claimed else {
+        return Ok(None);
+    };
+    Ok(Some(Job {
+        id,
+        profile,
+        input: serde_json::json!({"metrics": metrics, "review_evidence": evidence(conn, revision)?}),
+    }))
 }
 
 pub fn finish(
@@ -213,6 +270,10 @@ mod tests {
                         (1, 3, 'ticket', 'three', 'main', 't', 'b', 'h3', datetime('now', '-100 seconds'),
                         'approved', NULL, 'Reviewer', CURRENT_TIMESTAMP, 0);",
             )?;
+            let trail = evidence(conn, 2)?;
+            assert_eq!(trail.len(), 1);
+            assert_eq!((&*trail[0].kind, &*trail[0].text), ("reviewer feedback", "Rework"));
+            assert!(evidence(conn, 1)?.is_empty(), "exclude later review rounds");
             let url = "https://github.com/example/agents/pull/42";
             enqueue(conn, 3, url, None)?;
             conn.execute("UPDATE revisions SET submitted_at = CURRENT_TIMESTAMP WHERE id = 1", [])?;

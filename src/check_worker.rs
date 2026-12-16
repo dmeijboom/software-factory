@@ -386,10 +386,15 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64)
 }
 
 async fn run_report(store: Store, config: Arc<Config>, job: publication_reports::Job) {
-    let input = json!(job.metrics);
     let result = tokio::time::timeout(
         Duration::from_secs(job.profile.timeout_seconds.into()),
-        pi_answer(&config, &job.profile, &input, None, &job.profile.prompt),
+        pi_answer(
+            &config,
+            &job.profile,
+            &job.input,
+            None,
+            include_str!("prompts/publication-report.md"),
+        ),
     )
     .await
     .unwrap_or(Err("Publication report timed out."))
@@ -831,14 +836,14 @@ fn material_code_findings(result: &mut ReviewResult) {
 fn parse_publication_report(text: &str) -> Result<String, &'static str> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Report {
+    struct Retro {
         summary: String,
-        #[serde(default)]
-        findings: Vec<String>,
+        learned: String,
+        improve: String,
     }
 
     let invalid = "Pi returned an invalid publication report.";
-    if text.len() > 4096 {
+    if text.len() > 8192 {
         return Err(invalid);
     }
     let text = text.trim();
@@ -847,18 +852,21 @@ fn parse_publication_report(text: &str) -> Result<String, &'static str> {
         .or_else(|| text.strip_prefix("```\n"))
         .and_then(|text| text.strip_suffix("\n```"))
         .unwrap_or(text);
-    let Report { summary, findings } = serde_json::from_str(json).map_err(|_| invalid)?;
-    let summary = summary.trim();
-    if summary.is_empty() || summary.len() > 1024 {
+    let Retro {
+        summary,
+        learned,
+        improve,
+    } = serde_json::from_str(json).map_err(|_| invalid)?;
+    let (summary, learned, improve) = (summary.trim(), learned.trim(), improve.trim());
+    if [summary, learned, improve]
+        .iter()
+        .any(|text| text.is_empty() || text.len() > 1536)
+    {
         return Err(invalid);
     }
-    match findings.as_slice() {
-        [] => Ok(summary.to_owned()),
-        [signal] if !signal.trim().is_empty() && signal.len() <= 512 => {
-            Ok(format!("{summary}\n\n{}", signal.trim()))
-        }
-        _ => Err(invalid),
-    }
+    Ok(format!(
+        "What happened\n{summary}\n\nWhat we learned\n{learned}\n\nWhat to improve\n{improve}"
+    ))
 }
 
 fn parse_findings(text: &str) -> Result<ReviewResult, &'static str> {
@@ -894,22 +902,16 @@ mod tests {
     use super::{duplicate_ids, material_code_findings, parse_findings, parse_publication_report};
 
     #[test]
-    fn publication_report_accepts_fenced_json_and_one_tracking_signal() {
-        assert_eq!(
-            parse_publication_report("```json\n{\"summary\":\"Finished.\",\"findings\":[]}\n```"),
-            Ok("Finished.".into())
-        );
-        assert_eq!(
-            parse_publication_report(
-                r#"{"summary":"Finished.","findings":["Track rework rounds."]}"#
-            ),
-            Ok("Finished.\n\nTrack rework rounds.".into())
-        );
+    fn publication_report_requires_a_lesson_and_improvement() {
+        assert_eq!(parse_publication_report("```json\n{\"summary\":\"Finished.\",\"learned\":\"Review caught a missing edge case.\",\"improve\":\"Add edge cases to the plan checklist.\"}\n```"),
+            Ok("What happened\nFinished.\n\nWhat we learned\nReview caught a missing edge case.\n\nWhat to improve\nAdd edge cases to the plan checklist.".into()));
         assert!(
-            parse_publication_report(r#"{"summary":"Finished.","findings":["One","Two"]}"#)
-                .is_err()
+            parse_publication_report(
+                r#"{"summary":"Finished.","learned":" ","improve":"Track rework."}"#
+            )
+            .is_err()
         );
-        assert!(parse_publication_report(r#"{"summary":" "}"#).is_err());
+        assert!(parse_publication_report(r#"{"summary":"Finished.","findings":[]}"#).is_err());
     }
 
     #[test]
