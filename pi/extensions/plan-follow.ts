@@ -107,7 +107,7 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
     const subject = { kind: review.kind, ticket_id: review.ticket_id,
       ...(review.kind === "plan" ? { version: review.id } : { revision_id: review.id }) };
     const authorization = review.continue_workflow
-      ? "Continue the already authorized factory-submit workflow; recheck the exact review and worktree before acting. If the current decision is changes requested, address the human feedback without counting that submission toward the automatic limit. Start its replacement at zero automatic revisions and omit revision_limit_reached; allow findings to wake Pi again when checks can be acted on. An approved plan also starts code review with a separate budget."
+      ? "Continue the already authorized factory-submit workflow; recheck the exact review and worktree before acting. If the current decision is changes requested, address the human feedback without counting that submission toward the automatic limit. Code review keeps the cumulative ticket budget even after human feedback or a new plan. Plan review retains its separate round budget."
       : "This is a status-only watch. Report the decision without editing or publishing.";
     const { code } = current;
     let cursor = code ? "" : review.check_cursor;
@@ -170,8 +170,8 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
           if (code && !review.revision_limit_reached) current.waiting = problems ? "Review needed" : "Ready for review";
           if (pending && (code || !review.revision_limit_reached)) {
             current.phase = code ? "Checking" : "Agent checks running";
-          } else if (!review.revision_limit_reached && review.continue_workflow && review.wake_on_findings && failed) {
-            current.notice = `Agent checks finished with findings for ${current.label} (${JSON.stringify(subject)}). Fetch its current status and follow the factory-submit skill. Assess concrete findings against the existing scope and automatic revision limit. If no further automatic edits are warranted, rearm factory_watch_review with wake_on_findings=false. If the limit was reached, also pass revision_limit_reached=true. Do not push without approval.`;
+          } else if (!review.revision_limit_reached && review.continue_workflow && review.wake_on_findings && (failed || (code && problems))) {
+            current.notice = `Agent checks finished ${failed ? "with findings" : "with errors"} for ${current.label} (${JSON.stringify(subject)}). Fetch its current status and follow the factory-submit skill. Assess concrete findings against the existing scope and automatic revision limit. If you pause code rework for a human decision, post the escalation as a comment on the exact revision before rearming with wake_on_findings=false. If the limit was reached, also pass revision_limit_reached=true. Do not push without approval.`;
             current.phase = code ? "Agent queued" : current.waiting;
             deliver(ctx);
           } else {
@@ -214,7 +214,7 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
       const url = factoryUrl("review-wait");
       stop(ctx);
       const label = `${review.kind === "plan" ? "Plan" : "Revision"} ${review.id}`;
-      const reason = review.revision_limit_reached ? `${review.max_automatic_revisions ?? 10}-revision limit reached. Please review manually.` : undefined;
+      const reason = review.revision_limit_reached ? `${review.max_automatic_revisions ?? 5}-revision limit reached. Please review manually.` : undefined;
       const code = review.kind === "revision";
       const waiting = code ? (reason ? "Review needed" : "Ready for review") : reason ?? "Awaiting your decision";
       const activity = code && review.continue_workflow

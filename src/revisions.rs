@@ -206,7 +206,9 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                 r.head_sha, r.source_branch, r.submitted_at, r.feedback,
                 r.reviewed_by, r.decided_at, r.verification_json, t.id, t.repo, t.root, r.adoption_json,
                 COALESCE(r.fixing_until > unixepoch(), 0), r.revision_limit_reached,
-                w.policy, r.workflow_ticket_id IS NOT NULL, r.automatic_revisions, r.automatic_rework
+                w.policy, r.workflow_ticket_id IS NOT NULL,
+                (SELECT COUNT(*) FROM revisions prior WHERE prior.change_id = r.change_id
+                    AND prior.number <= r.number AND prior.automatic_rework = 1), r.automatic_rework
          FROM revisions r JOIN changes c ON c.id = r.change_id
          JOIN tickets t ON t.id = c.ticket_id
          LEFT JOIN workflow_runs w ON w.ticket_id = t.id
@@ -730,21 +732,24 @@ pub fn submit(
         .expected_revision
         .map(|id| status(&tx, id))
         .transpose()?;
-    let used = policy.next_count(
-        input.automatic_rework,
-        prior
-            .as_ref()
-            .filter(|prior| {
-                prior.plan_version_id == input.plan_version_id && prior.adoption.is_none()
-            })
-            .map(|prior| {
-                (
-                    &prior.decision,
-                    prior.automatic_revisions_used,
-                    prior.checks.as_slice(),
-                )
-            }),
-    )?;
+    let used = prior
+        .as_ref()
+        .map_or(0, |prior| prior.automatic_revisions_used);
+    if input.automatic_rework {
+        if used >= policy.max_automatic_revisions {
+            return Err(Error::Conflict(
+                "The ticket's automatic code revision limit was reached. Ask for a human decision.",
+            ));
+        }
+        if !prior.as_ref().is_some_and(|prior| {
+            prior.plan_version_id == input.plan_version_id && prior.can_auto_revise
+        }) {
+            return Err(Error::Conflict(
+                "Automatic rework requires finished actionable checks on the current revision.",
+            ));
+        }
+    }
+    let used = used + u32::from(input.automatic_rework);
     if let Some(verification) = &input.verification {
         for id in &verification.earlier_revisions {
             if !tx.query_row(

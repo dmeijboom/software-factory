@@ -69,7 +69,7 @@ Factory keeps the familiar **plan → approve plan → implement → agent revie
 ```toml
 [workflow]
 stages = ["plan", "approve_plan", "implement", "agent_review", "approve_revision"]
-max_automatic_revisions = 3 # 0–10; default 10
+max_automatic_revisions = 3 # 0–10; default 5
 
 [workflow.repositories."github:example/service"]
 stages = ["implement", "agent_review", "approve_revision"]
@@ -81,7 +81,7 @@ max_automatic_revisions = 1
 
 Stages may be omitted, but cannot be reordered or repeated. `implement` is required and `approve_plan` requires `plan`. A plan without a browser gate is a draft used for implementation, not a human-approved plan. Plan checks run only for workflows with plan review; `agent_review` controls checks on code revisions. The existing `[builtin_agents]` and `[[workflows]]` options still select and configure reviewers. Absolute checkout selectors take precedence over GitHub selectors, which are matched against the actual local origin.
 
-Restart Factory after changing the TOML. New runs freeze their stage list and budget; existing runs keep theirs. Previously saved plans without a workflow record retain the default. Set the budget to zero to run checks without automatic fixes. Check-driven submissions count against the current review round; human feedback and the handoff from plan to code start fresh rounds. A selected final approval waits until scheduled agent checks finish, but findings are advisory to the human reviewer.
+Restart Factory after changing the TOML. New runs freeze their stage list and budget; existing runs keep theirs. Previously saved plans without a workflow record retain the default. Set the budget to zero to run checks without automatic fixes. Automatic code submissions count across the entire ticket, including earlier plans and review rounds. Human-directed submissions do not consume or reset that budget. Plan review keeps its own round budget. When the agent pauses code rework for a human decision, it posts a comment on the current revision explaining the blocker and the decision needed. A selected final approval waits until scheduled agent checks finish, but findings are advisory to the human reviewer.
 
 Pi uses `start_workflow` for authorized new work. A planless workflow records the Git base and worktree without writing a plan; submit its exact committed revision without a `plan_version_id`. A workflow without `approve_revision` can complete at its committed snapshot **without human approval**. This does not authorize pushing or opening a PR, and no approval image can be published for it. If checks need attention and no automatic rework applies, Factory reports that instead of marking the workflow complete.
 

@@ -650,8 +650,7 @@ async fn wait_http(
                 .await
                 .map(|revision| {
                     if revision.stage == "complete"
-                        || (revision.stage == "attention"
-                            && !(wake_on_findings && revision.can_auto_revise))
+                        || (revision.stage == "attention" && !wake_on_findings)
                     {
                         return ReviewUpdate::WorkflowFinished {
                             stage: revision.stage,

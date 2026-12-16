@@ -2031,6 +2031,16 @@ repositories = ["github:example/review-repo"]
     let poll = |id| revisions::wait(&db, "ticket-1".into(), id, None, Duration::ZERO);
     assert_eq!(poll(first).await?.decision, Decision::Pending);
     db.run(move |conn| {
+        // A pre-upgrade row can have the automatic flag even if the old round count reset later.
+        conn.execute(
+            "UPDATE revisions SET automatic_rework = 1 WHERE id = ?1",
+            [first],
+        )?;
+        conn.execute(
+            "UPDATE workflow_runs SET policy = json_set(policy, '$.max_automatic_revisions', 1)
+             WHERE ticket_id = 'ticket-1'",
+            [],
+        )?;
         revisions::decide(
             conn,
             first,
@@ -2111,6 +2121,13 @@ repositories = ["github:example/review-repo"]
             )?;
             assert_eq!(second.revision_id, retry.revision_id);
             assert_eq!(second.number, 2);
+            assert_eq!(second.automatic_revisions_used, 1);
+            let mut automatic = request(plan, Some(second.revision_id), "automatic", &next_head);
+            automatic.automatic_rework = true;
+            assert!(matches!(
+                submit_revision(conn, automatic, SubmittedRoot, &config),
+                Err(Error::Conflict(message)) if message.contains("automatic code revision limit")
+            ));
             assert_eq!(
                 second.title.as_deref(),
                 Some("Fix the forwarding regression")

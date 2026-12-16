@@ -65,6 +65,7 @@ test("review waits outlive the model turn and wake only for meaningful updates",
   await setImmediate();
   assert.equal(f.requests[3].check_cursor, "failed,passed");
   assert.match(f.messages[0].content, /finished with findings/);
+  assert.match(f.messages[0].content, /post the escalation as a comment on the exact revision/);
   assert.equal(f.messages[0].triggerTurn, true);
   assert.equal(f.requests[3].activity, "fixing");
   assert.equal(f.status(), "Revision 7 · Agent revising");
@@ -92,11 +93,11 @@ for (const options of [{ wake_on_findings: false }, { continue_workflow: false }
   });
 }
 
-test("shows the 10-revision limit and still wakes for a human decision", async () => {
+test("shows the default 5-revision limit and still wakes for a human decision", async () => {
   const f = fixture();
   const result = await f.watch({ revision_limit_reached: true });
   assert.equal(f.requests[0].activity, "revision_limit");
-  assert.match(result.content[0].text, /10-revision limit reached/);
+  assert.match(result.content[0].text, /5-revision limit reached/);
   assert.equal(f.status(), "Revision 7 · Review needed");
   f.settle();
   f.requests[0].resolve(checks("failed", "failed"));
@@ -107,8 +108,8 @@ test("shows the 10-revision limit and still wakes for a human decision", async (
   await setImmediate();
   assert.match(f.messages[0].content, /browser decision/);
   assert.match(f.messages[0].content, /If the current decision is changes requested/);
-  assert.match(f.messages[0].content, /zero automatic revisions and omit revision_limit_reached/);
-  assert.match(f.messages[0].content, /approved plan also starts code review with a separate budget/);
+  assert.match(f.messages[0].content, /keeps the cumulative ticket budget/);
+  assert.match(f.messages[0].content, /Plan review retains its separate round budget/);
   assert.equal(f.status(), undefined);
 
   await f.watch({ id: 8 });

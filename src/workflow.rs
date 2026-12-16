@@ -39,7 +39,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             stages: ORDER.to_vec(),
-            max_automatic_revisions: 10,
+            max_automatic_revisions: 5,
         }
     }
 }
