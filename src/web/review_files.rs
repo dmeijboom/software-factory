@@ -151,13 +151,12 @@ impl<'a> Directory<'a> {
 fn code_view(source: &str, path: &str) -> Markup {
     let lines = source.lines().count().max(1);
     let mut numbers = String::new();
-    if lines <= 10_000 {
+    let highlight = lines <= 10_000;
+    if highlight {
         for number in 1..=lines {
             let _ = writeln!(numbers, "{number}");
         }
     }
-    // Limit synchronous highlighting work without truncating the displayed source.
-    let highlight = source.len() <= 64 * 1024 && lines <= 4000;
     html! {
         div.file-browser-code tabindex="0" role="region" aria-label="File contents" {
             @if !numbers.is_empty() {
@@ -166,7 +165,6 @@ fn code_view(source: &str, path: &str) -> Markup {
             pre { code data-highlight-path=[highlight.then_some(path)] { (source) } }
         }
         @if highlight {
-            script src="/assets/highlight.js" defer {}
             script src="/assets/review-files.js" defer {}
         } @else {
             p.file-browser-message.review-meta { "Syntax highlighting is disabled for large files." }
@@ -183,11 +181,21 @@ mod tests {
         let small = code_view("<script>\n\n</script>\n", "example.html").into_string();
         assert!(small.contains("&lt;script&gt;\n\n&lt;/script&gt;"));
         assert!(small.contains(">1\n2\n3\n</pre>"));
-        assert!(small.contains("/assets/highlight.js"));
+        assert!(small.contains("/assets/review-files.js"));
 
-        let source = "x".repeat(65 * 1024);
+        let source = "x\n".repeat(10_001);
         let large = code_view(&source, "main.rs").into_string();
         assert!(large.contains(&source));
-        assert!(!large.contains("/assets/highlight.js"));
+        assert!(!large.contains("/assets/review-files.js"));
+    }
+
+    #[test]
+    fn highlights_a_2000_line_file_larger_than_the_old_byte_limit() {
+        let source = "const EXAMPLE: &str = \"A realistic line of source code\";\n".repeat(2000);
+        assert!(source.len() > 64 * 1024);
+        let page = code_view(&source, "main.rs").into_string();
+        assert!(page.contains("\n1999\n2000\n</pre>"));
+        assert!(page.contains("data-highlight-path=\"main.rs\""));
+        assert!(page.contains("/assets/review-files.js"));
     }
 }

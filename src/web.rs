@@ -48,6 +48,10 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             get(async || js(include_str!("assets/highlight.min.js"))),
         )
         .route(
+            "/assets/review-files-worker.js",
+            get(async || js(include_str!("assets/review-files-worker.js"))),
+        )
+        .route(
             "/assets/review-files.js",
             get(async || js(include_str!("assets/review-files.js"))),
         )

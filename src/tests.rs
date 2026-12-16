@@ -2165,7 +2165,7 @@ repositories = ["github:example/review-repo"]
     assert!(all_changes.contains(&format!(
         "href=\"/revisions/{second}/files?comparison=all\""
     )));
-    assert!(!all_changes.contains("/assets/highlight.js"));
+    assert!(!all_changes.contains("/assets/review-files.js"));
     let source = review_page(format!("/revisions/{second}/files?comparison=previous")).await?;
     assert!(source.contains("Changes since the last revision"));
     assert!(source.contains("name: CI"));

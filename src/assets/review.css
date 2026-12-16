@@ -1066,6 +1066,10 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .command-room-more[open] .command-room-more-closed,
 .command-room-more:not([open]) .command-room-more-open { display: none; }
 
+main.shell:has(.file-browser-heading) {
+  width: min(105rem, calc(100% - 2rem));
+}
+
 .file-browser-heading,
 .file-browser-snapshot {
   display: flex;

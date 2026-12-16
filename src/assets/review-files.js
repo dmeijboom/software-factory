@@ -1,17 +1,18 @@
 (() => {
   const code = document.querySelector('[data-highlight-path]');
-  if (!code || !window.hljs) return;
+  if (!code || !window.Worker) return;
 
-  const name = code.dataset.highlightPath.split('/').pop().toLowerCase();
-  const extension = name.split('.').pop();
-  const overrides = {
-    dockerfile: 'dockerfile', 'cargo.lock': 'ini', toml: 'ini', tsx: 'typescript',
-    jsx: 'javascript', h: 'c', hpp: 'cpp', zsh: 'bash',
+  const worker = new Worker('/assets/review-files-worker.js');
+  const timer = setTimeout(() => worker.terminate(), 5000);
+  const stop = () => {
+    clearTimeout(timer);
+    worker.terminate();
   };
-  const language = Object.hasOwn(overrides, name) ? overrides[name]
-    : Object.hasOwn(overrides, extension) ? overrides[extension] : extension;
-  if (hljs.getLanguage(language)) {
-    code.classList.add(`language-${language}`);
-    hljs.highlightElement(code);
-  }
+  worker.onmessage = ({ data }) => {
+    stop();
+    // Highlight.js escapes source text before adding markup for recognized tokens.
+    if (data) code.innerHTML = data;
+  };
+  worker.onerror = stop;
+  worker.postMessage({ path: code.dataset.highlightPath, source: code.textContent });
 })();
