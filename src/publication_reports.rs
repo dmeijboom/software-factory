@@ -102,27 +102,43 @@ pub fn enqueue(
     Ok(())
 }
 
+const REPORT_SELECT: &str = "SELECT id, revision_id, pr_url, recorded_at, metrics_json, status,
+    report, error, json_extract(profile_json, '$.model') FROM publication_reports";
+
+fn read_report(row: &rusqlite::Row<'_>) -> rusqlite::Result<Report> {
+    Ok(Report {
+        id: row.get(0)?,
+        revision_id: row.get(1)?,
+        pr_url: row.get(2)?,
+        recorded_at: row.get(3)?,
+        metrics: decode(row, 4)?,
+        status: row.get(5)?,
+        report: row.get(6)?,
+        error: row.get(7)?,
+        model: row.get(8)?,
+    })
+}
+
+pub fn for_revision(
+    conn: &Connection,
+    revision: i64,
+    pr_url: &str,
+) -> Result<Option<Report>, Error> {
+    Ok(conn
+        .query_row(
+            &format!("{REPORT_SELECT} WHERE pr_url = ?1 AND revision_id = ?2"),
+            params![pr_url, revision],
+            read_report,
+        )
+        .optional()?)
+}
+
 pub fn list(conn: &Connection, before: Option<i64>) -> Result<Vec<Report>, Error> {
     Ok(conn
-        .prepare(
-            "SELECT id, revision_id, pr_url, recorded_at, metrics_json, status, report, error,
-                json_extract(profile_json, '$.model')
-         FROM publication_reports WHERE id < COALESCE(?1, 9223372036854775807)
-         ORDER BY id DESC LIMIT 25",
-        )?
-        .query_map([before], |row| {
-            Ok(Report {
-                id: row.get(0)?,
-                revision_id: row.get(1)?,
-                pr_url: row.get(2)?,
-                recorded_at: row.get(3)?,
-                metrics: decode(row, 4)?,
-                status: row.get(5)?,
-                report: row.get(6)?,
-                error: row.get(7)?,
-                model: row.get(8)?,
-            })
-        })?
+        .prepare(&format!(
+            "{REPORT_SELECT} WHERE id < COALESCE(?1, 9223372036854775807) ORDER BY id DESC LIMIT 25"
+        ))?
+        .query_map([before], read_report)?
         .collect::<rusqlite::Result<_>>()?)
 }
 

@@ -314,6 +314,7 @@ fn planless_row(ticket: &str, repo: &crate::git::Repository, revision: &CodeRevi
                 div.review-meta.directory-ticket-context {
                     (repository_link(repo))
                     (pull_request_link(revision.published_pr_url.as_deref()))
+                    @if revision.published_pr_url.is_some() { a href=(format!("{href}?tab=retro")) { "Retro" } }
                 }
             }
             section.directory-stage aria-label="Plan" {
@@ -346,6 +347,9 @@ fn plan_row(
                     @if key != title { span.directory-ticket-key { (key) } }
                     (repository_link(repo))
                     (pull_request_link(revision.and_then(|review| review.published_pr_url.as_deref())))
+                    @if let Some(revision) = revision.filter(|r| plan.completed && r.published_pr_url.is_some()) {
+                        a href=(format!("/revisions/{}?tab=retro", revision.id)) { "Retro" }
+                    }
                     @if let Some(board) = plan.board_name.as_ref().or(plan.board_id.as_ref()) { span { (board) } }
                 }
             }

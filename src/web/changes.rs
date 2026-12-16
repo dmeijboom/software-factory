@@ -2,11 +2,14 @@ use axum::{extract::Query, response::Response};
 
 use super::{
     Extension, Form, MISSING_REVIEWER, Path, Redirect, ReviewForm, RunTrace, State, WebError,
-    components::{ButtonStyle, badge, button_link, card, review_notice, submit_button},
+    components::{
+        ButtonStyle, badge, button_link, card, review_notice, status_pill, submit_button,
+    },
     html, review_layout, review_tab, reviewer_identity, run_facts,
 };
 use crate::{
     checks::{Check, Disposition, Status},
+    publication_reports::{self, Report},
     revisions::{self, Revision},
     store::{Decision, Error, REVIEW_STATES, Store},
 };
@@ -20,6 +23,7 @@ enum Tab {
     Revisions,
     Changes,
     Plan,
+    Retro,
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq, serde::Deserialize)]
@@ -44,6 +48,7 @@ impl ReviewQuery {
             Tab::Revisions => "revisions",
             Tab::Changes => "changes",
             Tab::Plan => "plan",
+            Tab::Retro => "retro",
         };
         let range = if comparison == Comparison::All {
             "&comparison=all"
@@ -66,12 +71,22 @@ pub(super) async fn review(
     Extension(reviewer): Extension<Option<String>>,
     Query(mut query): Query<ReviewQuery>,
 ) -> Result<Response, WebError> {
-    let (revision, diff, can_approve, comments, history, query) = db
+    let (revision, diff, can_approve, comments, tab_content, query) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let revision = revisions::get(&tx, id)?;
             if query.tab == Tab::Plan && revision.plan.is_none() {
                 query.tab = Tab::Overview;
+            }
+            let mut report = None;
+            if query.tab == Tab::Retro {
+                if let Some(pr_url) = revision.history.iter().find(|entry| entry.id == id)
+                    .and_then(|entry| entry.published_pr_url.as_deref())
+                {
+                    report = publication_reports::for_revision(&tx, id, pr_url)?;
+                } else {
+                    query.tab = Tab::Overview;
+                }
             }
             let show_changes = query.tab == Tab::Changes;
             let show_overview = query.tab == Tab::Overview;
@@ -93,15 +108,23 @@ pub(super) async fn review(
                 .flatten();
             let base = previous.map_or(revision.base_sha.as_str(), |entry| &entry.head_sha);
             let diff = needs_preview.then(|| revision.preview(base, show_changes));
-            let history = (query.tab == Tab::Revisions).then(|| commit_history(&revision, id));
-            Ok((revision, diff, can_approve, comments, history, query))
+            let tab_content = match query.tab {
+                Tab::Revisions => Some(html! {
+                    nav.revision-index aria-label="Revision history" { (commit_history(&revision, id)) }
+                }),
+                Tab::Retro => Some(publication_report(report.as_ref(), &ReviewQuery::link(
+                    &format!("/revisions/{id}"), &Tab::Retro, query.comparison,
+                ))),
+                _ => None,
+            };
+            Ok((revision, diff, can_approve, comments, tab_content, query))
         })
         .await?;
     render(
         id,
         &revision,
         &comments,
-        history,
+        tab_content,
         diff,
         can_approve,
         reviewer.is_some(),
@@ -681,7 +704,7 @@ fn render(
     id: i64,
     revision: &Revision,
     comments: &[revisions::Comment],
-    history: Option<maud::Markup>,
+    tab_content: Option<maud::Markup>,
     diff: Option<Result<crate::git::ReviewPreview, &str>>,
     can_approve: bool,
     has_reviewer: bool,
@@ -778,6 +801,9 @@ fn render(
                             (review_tab("Plan", &link(&Tab::Plan), query.tab == Tab::Plan, None))
                         }
                         (review_tab("Changes", &link(&Tab::Changes), query.tab == Tab::Changes, None))
+                        @if entry.published_pr_url.is_some() {
+                            (review_tab("Retro", &link(&Tab::Retro), query.tab == Tab::Retro, None))
+                        }
                     }
                     @if query.tab == Tab::Changes {
                         @let target = revision.target_branch.trim_start_matches("refs/heads/").trim_start_matches("refs/remotes/");
@@ -815,10 +841,8 @@ fn render(
                         article.plan-document aria-label="Implementation plan" {
                             div.plan-markdown { (document) }
                         }
-                    } @else if let Some(history) = history {
-                        nav.revision-index aria-label="Revision history" {
-                            (history)
-                        }
+                    } @else if let Some(content) = tab_content {
+                        (content)
                     } @else {
                         @let changes = ReviewQuery::link(&path, &Tab::Changes, if previous.is_some() { Comparison::All } else { Comparison::Previous });
                         (check_results(&revision.checks, &link(&Tab::Overview), patch.as_ref().map(|patch| (changes.as_str(), patch)), revision.fixing && latest, adoption.map(|source| (source.pr_url.as_str(), revision.head_sha.as_str()))))
@@ -878,6 +902,73 @@ fn render(
         "Change review",
     );
     Ok(super::document_response(page, diagrams, false))
+}
+
+fn publication_report(report: Option<&Report>, refresh: &str) -> maud::Markup {
+    let (tone, label, detail) = match report.map(|report| report.status.as_str()) {
+        Some("queued") => ("pending", "Queued", "The summary is waiting for an agent."),
+        Some("running") => ("pending", "Running", "An agent is writing the summary."),
+        Some("passed") => ("approved", "Ready", ""),
+        Some("skipped") => ("waiting", "Skipped", "The summary was skipped."),
+        Some("errored") => ("blocked", "Failed", "The summary could not be generated."),
+        _ => (
+            "waiting",
+            "Unavailable",
+            "No publication report was saved for this revision.",
+        ),
+    };
+    card(
+        None,
+        Some("publication-report"),
+        html! {
+            h2 id="publication-report" { "Publication report" }
+            div { (status_pill(tone, label)) }
+            @if tone == "pending" {
+                (button_link("Refresh status", refresh, Some("card-action")))
+            }
+        },
+        html! {
+            div {
+                @if let Some(summary) = report.and_then(|report| report.report.as_deref()) {
+                    p.plan-text { (summary) }
+                } @else {
+                    p.review-meta { (report.and_then(|report| report.error.as_deref()).unwrap_or(detail)) }
+                }
+            }
+            @if let Some(report) = report {
+                @let metrics = &report.metrics;
+                @let seconds = metrics.elapsed_seconds;
+                div {
+                    h3 { "Workflow metrics" }
+                    dl.run-facts.retro-metrics {
+                        div {
+                            dt { "Elapsed wall time" }
+                            dd { (format!("{}h {}m {}s", seconds / 3600, seconds / 60 % 60, seconds % 60)) }
+                        }
+                        @for (label, count) in [
+                            ("Plan submissions", metrics.plan_submissions),
+                            ("Code submissions", metrics.code_submissions),
+                            ("Code rework rounds", metrics.code_revisions),
+                            ("Automatic plan rework rounds", metrics.automatic_plan_revisions),
+                            ("Automatic code rework rounds", metrics.automatic_code_revisions),
+                            ("Human approvals", metrics.human_approvals),
+                            ("Human change requests", metrics.human_change_requests),
+                            ("Human plan cancellations", metrics.human_plan_cancellations),
+                        ] {
+                            div { dt { (label) } dd { (count) } }
+                        }
+                    }
+                    p.review-meta {
+                        @if metrics.elapsed_from_first_submission {
+                            "Measured from the first saved submission to recorded publication; earlier work is excluded."
+                        } @else {
+                            "Measured from workflow start to recorded publication, including wait time."
+                        }
+                    }
+                }
+            }
+        },
+    )
 }
 
 fn adoption_summary(

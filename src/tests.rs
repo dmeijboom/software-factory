@@ -2966,6 +2966,7 @@ IFS= read -r end || exit 0
         let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
         if path == "/" {
             assert!(body.contains("1 completed ticket"));
+            assert!(body.contains(r#"href="/revisions/1?tab=retro">Retro</a>"#));
         }
         assert!(
             body.contains(&format!(
@@ -2974,12 +2975,60 @@ IFS= read -r end || exit 0
             "{path}"
         );
     }
+    for (status, label, expected) in [
+        ("passed", "Ready", "Track approval wait across runs."),
+        ("queued", "Queued", "The summary is waiting for an agent."),
+        ("running", "Running", "An agent is writing the summary."),
+        ("skipped", "Skipped", "The summary was skipped."),
+        ("errored", "Failed", "The summary could not be generated."),
+    ] {
+        if status != "passed" {
+            db.run(move |conn| {
+                conn.execute(
+                    "UPDATE publication_reports SET status = ?1, report = NULL",
+                    [status],
+                )?;
+                Ok(())
+            })
+            .await?;
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get("/revisions/1?tab=retro")
+                    .header("host", "localhost")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+        assert!(body.contains(r#"href="/revisions/1?tab=retro" aria-current="page">Retro</a>"#));
+        assert!(body.contains(&format!(">{label}</span>")), "{status}");
+        assert!(body.contains(expected), "{status}");
+        assert!(body.contains("<dt>Code rework rounds</dt><dd>0</dd>"));
+        assert!(body.contains("<dt>Human approvals</dt><dd>2</dd>"));
+        assert_eq!(
+            body.contains("Refresh status"),
+            matches!(status, "queued" | "running")
+        );
+    }
     db.run(move |conn| {
         conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1,2,?1,'two','main','t','b','h2')", [plan_version])?;
         assert!(!store::directory(conn)?[0].completed);
         assert!(matches!(record_publication(conn, input(PR, HEAD), None), Err(Error::Conflict(_))));
         Ok(())
     }).await?;
+    let response = app
+        .oneshot(
+            Request::get("/revisions/2?tab=retro")
+                .header("host", "localhost")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await?.to_vec())?;
+    assert!(!body.contains(">Retro</a>"));
+    assert!(!body.contains("Workflow metrics"));
     Ok(())
 }
 

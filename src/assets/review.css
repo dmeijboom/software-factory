@@ -544,6 +544,8 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   font-weight: 500;
 }
 
+.retro-metrics { padding-inline: 0; }
+
 .run-harness dd { display: flex; align-items: center; gap: .625rem; }
 .run-version { margin-inline-start: .4rem; color: var(--muted-foreground); font-size: .875em; }
 .run-email { display: block; }
