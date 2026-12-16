@@ -511,7 +511,7 @@ fn finding_queue(
             }
             @if selectable && actionable > 0 {
                 details.review-details.excluded-findings id="excluded-findings" hidden {
-                    summary { "Excluded (" span data-excluded-count { "0" } ")" }
+                    summary { span { "Excluded findings (" span data-excluded-count { "0" } ")" } }
                     ul.check-rows {}
                 }
                 p.visually-hidden id="finding-selection-status" role="status" {}
