@@ -29,10 +29,20 @@ const ORDER: [Stage; 5] = [
     Stage::ApproveRevision,
 ];
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingPickup {
+    #[default]
+    Automatic,
+    Human,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 pub struct Policy {
     pub stages: Vec<Stage>,
     pub max_automatic_revisions: u32,
+    #[serde(default)]
+    pub finding_pickup: FindingPickup,
 }
 
 impl Default for Policy {
@@ -40,6 +50,7 @@ impl Default for Policy {
         Self {
             stages: ORDER.to_vec(),
             max_automatic_revisions: 5,
+            finding_pickup: FindingPickup::Automatic,
         }
     }
 }
@@ -96,6 +107,7 @@ pub fn checking(checks: &[Check]) -> bool {
 pub struct Settings {
     stages: Option<Vec<Stage>>,
     max_automatic_revisions: Option<u32>,
+    finding_pickup: Option<FindingPickup>,
     repositories: BTreeMap<String, Override>,
 }
 
@@ -104,6 +116,7 @@ pub struct Settings {
 struct Override {
     stages: Option<Vec<Stage>>,
     max_automatic_revisions: Option<u32>,
+    finding_pickup: Option<FindingPickup>,
 }
 
 #[derive(Debug, Default)]
@@ -118,6 +131,7 @@ impl Config {
             base: &Policy,
             stages: Option<Vec<Stage>>,
             limit: Option<u32>,
+            pickup: Option<FindingPickup>,
         ) -> anyhow::Result<Policy> {
             let stages = stages.unwrap_or_else(|| base.stages.clone());
             let ordered: Vec<_> = ORDER
@@ -137,20 +151,34 @@ impl Config {
                 max_automatic_revisions <= 10,
                 "max_automatic_revisions must be 0–10"
             );
+            let finding_pickup = pickup.unwrap_or(base.finding_pickup);
+            ensure!(
+                finding_pickup != FindingPickup::Human
+                    || !stages.contains(&Stage::AgentReview)
+                    || stages.contains(&Stage::ApproveRevision),
+                "human finding pickup requires approve_revision with agent_review"
+            );
             Ok(Policy {
                 stages,
                 max_automatic_revisions,
+                finding_pickup,
             })
         }
         let default = merge(
             &Policy::default(),
             settings.stages,
             settings.max_automatic_revisions,
+            settings.finding_pickup,
         )?;
         let mut repositories = BTreeMap::new();
         for (selector, value) in settings.repositories {
-            let policy = merge(&default, value.stages, value.max_automatic_revisions)
-                .with_context(|| format!("workflow override for {selector}"))?;
+            let policy = merge(
+                &default,
+                value.stages,
+                value.max_automatic_revisions,
+                value.finding_pickup,
+            )
+            .with_context(|| format!("workflow override for {selector}"))?;
             ensure!(
                 repositories
                     .insert(crate::agent_config::repository_selector(&selector)?, policy)
@@ -279,6 +307,22 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn human_pickup_is_saved_and_requires_a_revision_gate() -> anyhow::Result<()> {
+        let settings = toml::from_str("finding_pickup = 'human'")?;
+        assert_eq!(
+            Config::load(settings)?.default.finding_pickup,
+            FindingPickup::Human
+        );
+        let settings =
+            toml::from_str("finding_pickup = 'human'\nstages = ['implement', 'agent_review']")?;
+        assert!(Config::load(settings).is_err());
+        let old_policy: Policy =
+            serde_json::from_str(r#"{"stages":["implement"],"max_automatic_revisions":5}"#)?;
+        assert_eq!(old_policy.finding_pickup, FindingPickup::Automatic);
+        Ok(())
+    }
 
     #[test]
     fn automatic_round_requires_actionable_results_and_resets_after_human_feedback()

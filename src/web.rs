@@ -73,6 +73,10 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             "/assets/live-checks.js",
             get(async || js(include_str!("assets/live-checks.js"))),
         )
+        .route(
+            "/assets/finding-selection.js",
+            get(async || js(include_str!("assets/finding-selection.js"))),
+        )
         .route("/reviews/{version}/check-events", get(live_checks::plan))
         .route(
             "/revisions/{revision}/check-events",
@@ -472,7 +476,7 @@ fn render_review(
             let (attachments, attachment_diagrams) = plan_attachments::overview(version, documents);
             (
                 html! {
-                    @if !version.checks.is_empty() { (live_checks::view(&path, &version.checks, changes::check_results(&version.checks, &path, None, None))) }
+                    @if !version.checks.is_empty() { (live_checks::view(&path, &version.checks, changes::check_results(&version.checks, &path))) }
                     article.plan-document aria-label="Implementation plan" {
                         div.plan-markdown { (plan) }
                     }

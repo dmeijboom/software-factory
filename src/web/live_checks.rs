@@ -95,12 +95,7 @@ async fn events(
                             )
                         } else {
                             (
-                                changes::check_results(
-                                    &checks,
-                                    &format!("/reviews/{id}"),
-                                    None,
-                                    None,
-                                ),
+                                changes::check_results(&checks, &format!("/reviews/{id}")),
                                 done,
                             )
                         };

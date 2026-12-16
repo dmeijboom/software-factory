@@ -70,6 +70,7 @@ pub fn enqueue(
         .then(|| git::github_origin(&git_dir))
         .flatten();
     let mut matched = BTreeSet::new();
+    let mut grouping = None;
     for workflow in workflows {
         let applies = workflow.repositories.is_empty()
             || workflow.repositories.iter().any(|repo| match repo {
@@ -77,6 +78,10 @@ pub fn enqueue(
                 Repository::Github(slug) => github.as_ref() == Some(slug),
             });
         if !applies || !matched.insert(&workflow.agent) {
+            continue;
+        }
+        if workflow.agent == DUPLICATE_REVIEW {
+            grouping = Some(&workflow.profile);
             continue;
         }
         if !workflow.profile.path_globs.is_empty() {
@@ -93,12 +98,12 @@ pub fn enqueue(
         }
         conn.execute("INSERT INTO checks (plan_version_id, revision_id, kind, name, status, profile_json, git_dir, adr_paths_json) SELECT ?1, ?2, 'agent', ?3, 'queued', ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM checks WHERE kind = 'agent' AND name = ?3 AND (plan_version_id = ?1 OR revision_id = ?2))", params![plan, revision, workflow.agent, encode(&workflow.profile)?, git_dir.to_str(), encode(&workflow.adr_paths)?])?;
     }
-    if let Some(revision) = revision {
+    if let (Some(revision), Some(profile)) = (revision, grouping) {
         conn.execute(
             "INSERT OR IGNORE INTO checks (revision_id, kind, name, status, profile_json, git_dir, adr_paths_json)
              SELECT ?1, 'agent', ?2, 'queued', ?3, ?4, '[]'
              WHERE EXISTS (SELECT 1 FROM checks WHERE revision_id = ?1 AND kind = 'agent' AND name <> ?2)",
-            params![revision, DUPLICATE_REVIEW, encode(&config.duplicate_review)?, git_dir.to_str()],
+            params![revision, DUPLICATE_REVIEW, encode(profile)?, git_dir.to_str()],
         )?;
     }
     Ok(())
@@ -263,9 +268,13 @@ async fn run_job(store: Store, config: Arc<Config>, job: Job) {
 #[serde(deny_unknown_fields)]
 struct DuplicateResult {
     duplicates: Vec<(usize, usize)>,
+    #[serde(default)]
+    root_causes: Vec<(usize, String)>,
+    #[serde(default)]
+    summaries: Vec<(usize, String)>,
 }
 
-fn duplicate_ids(text: &str, count: usize) -> Result<Vec<(usize, usize)>, &'static str> {
+fn duplicate_ids(text: &str, count: usize) -> Result<DuplicateResult, &'static str> {
     let invalid = "Pi returned invalid duplicate references.";
     let result: DuplicateResult = serde_json::from_str(text).map_err(|_| invalid)?;
     let mut duplicates = BTreeSet::new();
@@ -281,7 +290,30 @@ fn duplicate_ids(text: &str, count: usize) -> Result<Vec<(usize, usize)>, &'stat
     {
         return Err(invalid);
     }
-    Ok(result.duplicates)
+    let mut causes = BTreeSet::new();
+    for (id, cause) in &result.root_causes {
+        if *id >= count
+            || duplicates.contains(id)
+            || !causes.insert(id)
+            || cause.trim().is_empty()
+            || cause.len() > 256
+            || cause.chars().any(char::is_control)
+        {
+            return Err(invalid);
+        }
+    }
+    let mut summaries = BTreeSet::new();
+    for (id, summary) in &result.summaries {
+        if !causes.contains(id)
+            || !summaries.insert(id)
+            || summary.trim().is_empty()
+            || summary.len() > 640
+            || summary.chars().any(char::is_control)
+        {
+            return Err(invalid);
+        }
+    }
+    Ok(result)
 }
 
 async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64) {
@@ -312,8 +344,12 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64)
         positions.sort_by_key(|&(review, finding)| {
             !reviews[review].2[finding].disposition.needs_action()
         });
-        let duplicates = if positions.len() < 2 {
-            Vec::new()
+        let grouped = if positions.is_empty() {
+            DuplicateResult {
+                duplicates: Vec::new(),
+                root_causes: Vec::new(),
+                summaries: Vec::new(),
+            }
         } else {
             let findings: Vec<_> = positions
                 .iter()
@@ -333,13 +369,26 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64)
             .await?;
             duplicate_ids(&text, positions.len())?
         };
-        let summary = format!("Duplicate findings flagged: {}.", duplicates.len());
+        let summary = format!("Duplicate findings flagged: {}.", grouped.duplicates.len());
         let mut changed = BTreeSet::new();
-        for (duplicate, kept) in duplicates {
+        for (id, cause) in grouped.root_causes {
+            let (review, finding) = positions[id];
+            reviews[review].2[finding].root_cause = Some(cause);
+            changed.insert(review);
+        }
+        for (id, summary) in grouped.summaries {
+            let (review, finding) = positions[id];
+            reviews[review].2[finding].root_cause_summary = Some(summary);
+        }
+        for (duplicate, kept) in grouped.duplicates {
             let (review, finding) = positions[duplicate];
             let (kept_review, kept_finding) = positions[kept];
             let kept = &reviews[kept_review].2[kept_finding];
             let identity = crate::checks::FindingIdentity {
+                source: Some(crate::checks::FindingSource {
+                    check: reviews[kept_review].1.clone(),
+                    index: kept_finding,
+                }),
                 title: kept.title.clone(),
                 path: kept.path.clone(),
             };
@@ -978,6 +1027,8 @@ fn parse_findings(text: &str) -> Result<ReviewResult, &'static str> {
         || result.findings.iter().any(|finding| {
             finding.disposition == Disposition::Duplicate
                 || finding.duplicate_of.is_some()
+                || finding.root_cause.is_some()
+                || finding.root_cause_summary.is_some()
                 || !valid(&finding.title, 256)
                 || !valid(&finding.evidence, 4096)
                 || finding
@@ -1029,7 +1080,7 @@ mod tests {
     #[test]
     fn duplicate_references_must_point_directly_to_kept_findings() {
         assert_eq!(
-            duplicate_ids(r#"{"duplicates":[[1,0],[2,0]]}"#, 3),
+            duplicate_ids(r#"{"duplicates":[[1,0],[2,0]]}"#, 3).map(|result| result.duplicates),
             Ok(vec![(1, 0), (2, 0)])
         );
         for pairs in [

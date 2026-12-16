@@ -10,6 +10,9 @@ function update({ data, type }) {
     const active = document.activeElement;
     const focused = checks.contains(active) && active.matches('summary') ? active.parentElement.dataset.checkName : null;
     checks.innerHTML = html;
+    if (focused && type === 'complete') {
+      checks.querySelector('#finding-groups')?.focus({ preventScroll: true });
+    }
     for (const detail of checks.querySelectorAll('details[data-check-name]')) {
       if (expanded.has(detail.dataset.checkName)) detail.open = true;
       if (focused === detail.dataset.checkName) detail.querySelector('summary').focus({ preventScroll: true });

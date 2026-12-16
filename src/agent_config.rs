@@ -17,7 +17,6 @@ pub struct Config {
     pub workflows: Vec<Workflow>,
     pub publication_report: Profile,
     pub finding_explanation: Profile,
-    pub duplicate_review: Profile,
 }
 
 #[derive(Clone, Debug)]
@@ -142,6 +141,7 @@ enum Builtin {
     FrameworkReact,
     Helm,
     GithubWorkflows,
+    GroupFindings,
 }
 
 struct BuiltinDefinition {
@@ -162,7 +162,7 @@ impl Builtin {
         "**/*.cts",
     ];
 
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::AdrReview,
         Self::PlanAlignment,
         Self::LanguageGo,
@@ -175,10 +175,19 @@ impl Builtin {
         Self::FrameworkReact,
         Self::Helm,
         Self::GithubWorkflows,
+        Self::GroupFindings,
     ];
 
     fn definition(self) -> BuiltinDefinition {
         match self {
+            Self::GroupFindings => BuiltinDefinition {
+                name: DUPLICATE_REVIEW,
+                title: "Group findings",
+                focus: "Group and summarize reviewer findings by root cause",
+                event: Event::RevisionSubmitted,
+                prompt: include_str!("prompts/flag-duplicates.md"),
+                path_globs: &[],
+            },
             Self::AdrReview => BuiltinDefinition {
                 name: ADR_REVIEW,
                 title: "ADR review",
@@ -289,9 +298,6 @@ impl Builtin {
 }
 
 pub fn builtin_title(name: &str) -> Option<&'static str> {
-    if name == DUPLICATE_REVIEW {
-        return Some("Flag duplicates");
-    }
     Builtin::ALL
         .into_iter()
         .map(Builtin::definition)
@@ -303,6 +309,7 @@ pub fn builtin_title(name: &str) -> Option<&'static str> {
 #[serde(deny_unknown_fields)]
 struct BuiltinSettings {
     enabled: Option<bool>,
+    prompt_file: Option<PathBuf>,
     model: Option<String>,
     tools: Option<Vec<Tool>>,
     timeout_seconds: Option<u32>,
@@ -431,6 +438,25 @@ impl FactoryConfig {
     }
 }
 
+fn load_prompt(dir: &Path, file: &Path, name: &str) -> anyhow::Result<String> {
+    let prompt_path = dir
+        .join(file)
+        .canonicalize()
+        .with_context(|| format!("resolving prompt for {name}"))?;
+    ensure!(
+        prompt_path.starts_with(dir)
+            && prompt_path.is_file()
+            && fs::metadata(&prompt_path)?.len() <= 16 * 1024,
+        "prompt for {name} must be a file of at most 16 KiB inside the config directory"
+    );
+    let prompt = fs::read_to_string(prompt_path)?;
+    ensure!(
+        !prompt.trim().is_empty(),
+        "prompt for {name} cannot be empty"
+    );
+    Ok(prompt)
+}
+
 impl Config {
     fn load(mut file: File, dir: &Path) -> anyhow::Result<Option<Self>> {
         if file.workflows.is_empty() && file.pi.is_none() && file.pi_agent_dir.is_none() {
@@ -478,21 +504,7 @@ impl Config {
                 }),
                 "review_focus for {name} must be a nonempty single line of at most 256 bytes"
             );
-            let prompt_path = dir
-                .join(&agent.prompt_file)
-                .canonicalize()
-                .with_context(|| format!("resolving prompt for {name}"))?;
-            ensure!(
-                prompt_path.starts_with(dir)
-                    && prompt_path.is_file()
-                    && fs::metadata(&prompt_path)?.len() <= 16 * 1024,
-                "prompt for {name} must be a file of at most 16 KiB inside the config directory"
-            );
-            let prompt = fs::read_to_string(prompt_path)?;
-            ensure!(
-                !prompt.trim().is_empty(),
-                "prompt for {name} cannot be empty"
-            );
+            let prompt = load_prompt(dir, &agent.prompt_file, &name)?;
             profiles.insert(
                 name,
                 Profile {
@@ -523,8 +535,23 @@ impl Config {
             } = builtin.definition();
             let settings = file.builtin_agents.remove(&builtin).unwrap_or_default();
             let enabled = settings.enabled.unwrap_or(true);
-            let model = settings.model.unwrap_or_else(|| review_model.to_owned());
-            let timeout_seconds = settings.timeout_seconds.unwrap_or(180);
+            let grouping = builtin == Builtin::GroupFindings;
+            let default_model = if grouping {
+                file.duplicate_review_model
+                    .as_deref()
+                    .unwrap_or("openai-codex/gpt-6-luna")
+            } else {
+                review_model
+            };
+            let model = settings.model.unwrap_or_else(|| default_model.to_owned());
+            let timeout_seconds =
+                settings
+                    .timeout_seconds
+                    .unwrap_or(if grouping { 90 } else { 180 });
+            let prompt = match settings.prompt_file {
+                Some(path) => load_prompt(dir, &path, name)?,
+                None => prompt.to_owned(),
+            };
             validate_settings(name, &model, timeout_seconds)?;
             let path_globs = settings
                 .path_globs
@@ -541,9 +568,9 @@ impl Config {
                 "invalid path_globs for {name}"
             );
             ensure!(
-                event != Event::PlanSubmitted
+                !(event == Event::PlanSubmitted || grouping)
                     || (path_globs.is_empty() && settings.tools.as_ref().is_none_or(Vec::is_empty)),
-                "plan workflow for {name} requires empty tools and path_globs"
+                "workflow for {name} requires empty tools and path_globs"
             );
             builtin_agents.insert(name, (event, enabled));
             profiles.insert(
@@ -552,7 +579,7 @@ impl Config {
                     runner: Runner::Pi,
                     model,
                     tools: settings.tools.unwrap_or_else(|| {
-                        if event == Event::PlanSubmitted {
+                        if event == Event::PlanSubmitted || grouping {
                             return Vec::new();
                         }
                         let mut tools = vec![Tool::Read, Tool::Grep, Tool::Find, Tool::Ls];
@@ -566,7 +593,7 @@ impl Config {
                     }),
                     output: Output::ReviewFindings,
                     timeout_seconds,
-                    prompt: prompt.to_owned(),
+                    prompt,
                     review_focus: Some(focus.to_owned()),
                     path_globs,
                 },
@@ -656,19 +683,6 @@ impl Config {
             prompt: include_str!("prompts/explain-finding.md").into(),
             ..publication_report.clone()
         };
-        let duplicate_review = Profile {
-            model: file
-                .duplicate_review_model
-                .unwrap_or_else(|| "openai-codex/gpt-6-luna".into()),
-            timeout_seconds: 90,
-            prompt: include_str!("prompts/flag-duplicates.md").into(),
-            ..publication_report.clone()
-        };
-        validate_settings(
-            DUPLICATE_REVIEW,
-            &duplicate_review.model,
-            duplicate_review.timeout_seconds,
-        )?;
         Ok(Some(Self {
             pi,
             pi_agent_dir,
@@ -677,7 +691,6 @@ impl Config {
             workflows,
             publication_report,
             finding_explanation,
-            duplicate_review,
         }))
     }
 }
@@ -724,6 +737,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let pi = dir.path().join("pi");
         fs::write(&pi, "")?;
+        fs::write(dir.path().join("group.md"), "Customized grouping prompt.")?;
         let path = dir.path().join("factory.toml");
         fs::write(
             &path,
@@ -733,6 +747,11 @@ pi = {pi:?}
 pi_agent_dir = {:?}
 review_model = "fixture/shared"
 max_concurrent_checks = 2
+duplicate_review_model = "fixture/legacy"
+[builtin_agents.group-findings]
+model = "fixture/grouping"
+timeout_seconds = 22
+prompt_file = "group.md"
 [builtin_agents.language-go]
 enabled = false
 [builtin_agents.helm]
@@ -744,6 +763,10 @@ path_globs = ["crates/**/*.rs"]
 on = "revision.submitted"
 agent = "builtin:language-rust"
 repositories = ["github:example/repo"]
+[[workflows]]
+on = "revision.submitted"
+agent = "builtin:flag-duplicates"
+repositories = ["github:example/grouped"]
 "#,
                 dir.path()
             ),
@@ -752,7 +775,37 @@ repositories = ["github:example/repo"]
             .agents
             .context("missing config")?;
         assert_eq!(config.max_concurrent_checks, 2);
-        assert_eq!(config.workflows.len(), 10);
+        assert_eq!(config.workflows.len(), 11);
+        let grouping = config
+            .workflows
+            .iter()
+            .find(|workflow| workflow.agent == DUPLICATE_REVIEW)
+            .context("missing grouping")?;
+        assert_eq!(grouping.profile.model, "fixture/grouping");
+        assert_eq!(grouping.profile.timeout_seconds, 22);
+        assert_eq!(grouping.profile.prompt, "Customized grouping prompt.");
+        assert!(grouping.profile.tools.is_empty());
+        assert_eq!(
+            grouping.repositories,
+            [Repository::Github("example/grouped".into())]
+        );
+        let contents = fs::read_to_string(&path)?;
+        fs::write(
+            &path,
+            contents.replace(
+                "[builtin_agents.group-findings]",
+                "[builtin_agents.group-findings]\nenabled = false",
+            ),
+        )?;
+        let disabled = FactoryConfig::discover(Some(&path), None)?
+            .agents
+            .context("missing config")?;
+        assert!(
+            !disabled
+                .workflows
+                .iter()
+                .any(|workflow| workflow.agent == DUPLICATE_REVIEW)
+        );
         let adr = config
             .workflows
             .iter()

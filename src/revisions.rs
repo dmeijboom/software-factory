@@ -305,9 +305,47 @@ pub fn decide(
     decision: Decision,
     reviewer: &str,
 ) -> Result<(), Error> {
+    decide_with_groups(conn, id, decision, reviewer, &[])
+}
+
+pub(crate) fn decide_with_groups(
+    conn: &mut Connection,
+    id: i64,
+    mut decision: Decision,
+    reviewer: &str,
+    selected_groups: &[usize],
+) -> Result<(), Error> {
     let reviewer = store::validate_actor(reviewer)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let revision = get(&tx, id)?;
+    if !selected_groups.is_empty() {
+        let Decision::ChangesRequested { feedback } = &mut decision else {
+            return Err(Error::Invalid(
+                "Finding groups can only be selected when requesting changes.",
+            ));
+        };
+        if crate::workflow::checking(&revision.checks) {
+            return Err(Error::Conflict(
+                "Wait for the finding groups before requesting grouped changes.",
+            ));
+        }
+        let groups = checks::finding_groups(&revision.checks);
+        let mut selected = String::from(
+            "Address only these selected finding groups (see the reviewed revision for evidence):\n",
+        );
+        for id in selected_groups {
+            let group = groups
+                .iter()
+                .find(|group| group.id == *id && group.actionable)
+                .ok_or(Error::Invalid("Unknown or non-actionable finding group."))?;
+            selected.push_str(&format!("\n- Group {}: {}", group.id, group.root_cause));
+        }
+        if !feedback.trim().is_empty() {
+            selected.push_str("\n\nReviewer notes:\n");
+            selected.push_str(feedback.trim());
+        }
+        *feedback = selected;
+    }
     let (state, feedback) = match &decision {
         Decision::Approved => ("approved", None),
         Decision::ChangesRequested { feedback } => {
@@ -460,6 +498,7 @@ pub struct Status {
     pub review_current: bool,
     pub stage: &'static str,
     pub can_auto_revise: bool,
+    pub finding_groups: Vec<checks::FindingGroup>,
     pub automatic_revisions_used: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adoption: Option<crate::adoption::Source>,
@@ -520,12 +559,19 @@ fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
         _ => return Err(rusqlite::Error::InvalidQuery.into()),
     };
     let review_current = id == latest.id && revision.reviewable();
+    let finished = !crate::workflow::checking(&revision.checks);
+    let finding_groups = if finished {
+        checks::finding_groups(&revision.checks)
+    } else {
+        Vec::new()
+    };
     let can_auto_revise = review_current
         && revision.adoption.is_none()
+        && revision.workflow.finding_pickup == crate::workflow::FindingPickup::Automatic
+        && finished
+        && finding_groups.iter().any(|group| group.actionable)
         && decision == Decision::Pending
-        && revision
-            .workflow
-            .can_auto_revise(revision.automatic_revisions_used, &revision.checks);
+        && revision.automatic_revisions_used < revision.workflow.max_automatic_revisions;
     let stage = if !review_current {
         "superseded"
     } else {
@@ -559,6 +605,7 @@ fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
         review_current,
         stage,
         can_auto_revise,
+        finding_groups,
         automatic_revisions_used: revision.automatic_revisions_used,
         title: entry.title.clone(),
         revision_id: id,
@@ -735,6 +782,20 @@ pub fn submit(
     let used = prior
         .as_ref()
         .map_or(0, |prior| prior.automatic_revisions_used);
+    if policy.finding_pickup == crate::workflow::FindingPickup::Human
+        && (input.automatic_rework
+            || prior.as_ref().is_some_and(|prior| {
+                prior.review_current
+                    && prior.plan_version_id == input.plan_version_id
+                    && prior.decision == Decision::Pending
+                    && (crate::workflow::checking(&prior.checks)
+                        || prior.finding_groups.iter().any(|group| group.actionable))
+            }))
+    {
+        return Err(Error::Conflict(
+            "This workflow requires a human decision before rework.",
+        ));
+    }
     if input.automatic_rework {
         if used >= policy.max_automatic_revisions {
             return Err(Error::Conflict(

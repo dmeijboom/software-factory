@@ -817,7 +817,7 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 
 .check-outcome { display: block; margin-top: .375rem; }
 .agent-findings > li { padding: .75rem; border: 1px solid var(--border); border-radius: var(--radius); }
-.agent-findings > li.duplicate-finding-row { padding: 0; overflow: clip; }
+.agent-findings > li:is(.duplicate-finding-row, .finding-report) { padding: 0; overflow: clip; }
 .duplicate-finding-body { padding: .75rem; border-top: 1px solid var(--border); }
 .duplicate-finding-body > :first-child { margin-top: 0; }
 .agent-findings > li > p, .duplicate-finding-body > p + p, .finding-evidence { margin-top: .375rem; }
@@ -858,9 +858,53 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 }
 .review-notice h2 { font-weight: 600; }
 .review-notice p { margin-block-start: .25rem; color: var(--muted-foreground); }
-.check-card header .check-eyebrow { font-size: .75rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
-.check-card header h2 { font-size: 1.25rem; font-weight: 650; }
+.check-card header .check-eyebrow {
+  color: var(--muted-foreground);
+  font-size: .75rem;
+  font-weight: 600;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.check-card header h2:not(.check-eyebrow),
+.check-card .check-heading { font-size: 1.25rem; font-weight: 650; }
 .check-description strong { display: block; }
+.review-results-panel { display: grid; gap: .75rem; }
+.finding-queue-heading { display: grid; gap: .25rem; }
+.finding-group { position: relative; }
+.finding-pickup {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  z-index: 1;
+  font-size: 1.125rem;
+  color: var(--muted-foreground);
+}
+.finding-pickup::before {
+  content: "";
+  position: absolute;
+  inset: .5rem;
+  z-index: -1;
+  border-radius: .375rem;
+}
+.finding-pickup:hover { color: var(--foreground); }
+.finding-pickup:hover::before { background: color-mix(in srgb, var(--foreground) 9%, transparent); }
+.finding-pickup:focus-visible { outline: none; }
+.finding-pickup:focus-visible::before { outline: 2px solid var(--ring); }
+.finding-pickup + .agent-check > summary {
+  min-block-size: 2.75rem;
+  padding-inline-end: 2.75rem;
+}
+#included-findings[hidden], .excluded-findings[hidden] { display: none; }
+.excluded-findings .finding-pickup { font-size: .75rem; }
+.excluded-findings > .check-rows { border: 0; border-top: 1px solid var(--border); border-radius: 0; }
+.finding-overview { display: grid; gap: .375rem; margin-bottom: .75rem; }
+.finding-sources a { text-decoration: underline; }
+.finding-report:has(.finding-report-body:target) { outline: 2px solid var(--ring); outline-offset: -2px; }
 .check-card + #verification,
 #live-checks + #verification { margin-top: 1rem; }
 #live-checks-status:not(:empty) { margin-block-end: .5rem; }

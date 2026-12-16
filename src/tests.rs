@@ -1067,15 +1067,19 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             "Approve revision",
         ),
         ("/".into(), "Review code: revision 2", "Revision history"),
-        ("/revisions/2".into(), "Check results", "Revision history"),
+        (
+            "/revisions/2".into(),
+            "Findings by root cause",
+            "Revision history",
+        ),
         (
             "/revisions/2?tab=revisions".into(),
             "Revision history",
-            "Check results",
+            "Findings by root cause",
         ),
         (
             "/revisions/2?tab=checks".into(),
-            "No checks for this review.",
+            "No findings for this review.",
             "Compare:",
         ),
         (
@@ -1086,7 +1090,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
         (
             "/revisions/2?tab=changes".into(),
             "The revision does not have valid Git snapshot IDs.",
-            "Check results",
+            "Findings by root cause",
         ),
     ] {
         let response = app.clone().oneshot(request(&path, None, origin)?).await?;
@@ -1122,7 +1126,8 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(body.contains("<summary>Git details</summary>"));
             assert!(body.contains("<strong>Review note</strong>"));
             assert!(body.contains("data-harness=\"codex\""));
-            assert!(!body.contains("class=\"check-tag\""));
+            assert!(!body.contains("0 passed"));
+            assert!(!body.contains("0 skipped"));
             assert!(!body.contains("Submitted checks"));
             assert!(!body.contains("Agent checks"));
             assert!(body.contains("id=\"verification\""));
@@ -1136,7 +1141,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
                 body.contains("href=\"/revisions/2?tab=overview\" aria-current=\"page\">Overview")
             );
             assert!(!body.contains("meta=snapshot"));
-            assert!(body.contains("Check results"));
+            assert!(body.contains("Findings by root cause"));
             for text in [
                 "Previously submitted results",
                 "<li>lint: failed:",
@@ -1272,7 +1277,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(body.contains("<h1>Initial plan</h1>"));
             assert!(body.contains("/assets/diagrams.js"));
             assert!(!body.contains("Updated plan"));
-            assert!(!body.contains("Check results"));
+            assert!(!body.contains("Findings by root cause"));
         }
     }
     Ok(())
@@ -1409,7 +1414,7 @@ if "Helm finding" in ids:
     assert len(ids) == 13
     pairs = [[ids["OWASP finding"], ids["ADR conflict"]], [ids["Helm follow-up"], ids["Helm finding"]]]
     assert all(kept < duplicate for duplicate, kept in pairs)
-text = json.dumps({"duplicates": pairs})
+text = json.dumps({"duplicates": pairs, "root_causes": [[kept, "Shared cause " + str(i)] for i, (_, kept) in enumerate(pairs)], "summaries": [[kept, "Shared impact " + str(i)] for i, (_, kept) in enumerate(pairs)]})
 print(json.dumps({"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":text}]}}))
 ' || exit 1
     printf '%s\n' '{"type":"agent_settled","aborted":false}'
@@ -2009,7 +2014,7 @@ repositories = ["github:example/review-repo"]
         "<details class=\"agent-check\"",
         "<dt>Model</dt><dd><code>fixture/review-model</code>",
         "<span class=\"check-tag\" data-check-state=\"advisory\">Medium</span>",
-        "1 finding",
+        "Findings by root cause",
         "?tab=changes#file-2",
         "ADR conflict",
         "&lt;not HTML&gt;",
@@ -2029,30 +2034,65 @@ repositories = ["github:example/review-repo"]
         );
     }
     let poll = |id| revisions::wait(&db, "ticket-1".into(), id, None, Duration::ZERO);
-    assert_eq!(poll(first).await?.decision, Decision::Pending);
+    let automatic = poll(first).await?;
+    assert_eq!(automatic.decision, Decision::Pending);
+    assert!(automatic.can_auto_revise);
+    let picked = automatic
+        .finding_groups
+        .iter()
+        .find(|group| group.actionable)
+        .unwrap();
+    let selection = picked.id;
+    let expected_cause = picked.root_cause.clone();
     db.run(move |conn| {
-        // A pre-upgrade row can have the automatic flag even if the old round count reset later.
+        // Simulate a saved human-pickup workflow and an older automatic round.
         conn.execute(
             "UPDATE revisions SET automatic_rework = 1 WHERE id = ?1",
             [first],
         )?;
         conn.execute(
-            "UPDATE workflow_runs SET policy = json_set(policy, '$.max_automatic_revisions', 1)
-             WHERE ticket_id = 'ticket-1'",
+            "UPDATE workflow_runs SET policy = json_set(policy, '$.max_automatic_revisions', 1,
+                '$.finding_pickup', 'human') WHERE ticket_id = 'ticket-1'",
             [],
         )?;
-        revisions::decide(
-            conn,
-            first,
-            Decision::request_changes("Add a case")?,
-            "Reviewer",
-        )
+        Ok(())
     })
     .await?;
-    assert_eq!(
-        poll(first).await?.decision,
-        Decision::request_changes("Add a case")?
+    assert!(!poll(first).await?.can_auto_revise);
+    let page = review_page(format!("/revisions/{first}")).await?;
+    assert!(page.contains("Waiting for a human decision"));
+    assert!(page.contains(&format!("name=\"group-{selection}\" value=\"yes\"")));
+    assert!(page.contains(&format!("Exclude from requested changes: {expected_cause}")));
+    let browser = web::router(
+        db.clone(),
+        vec!["127.0.0.1:8401".into()],
+        Some("Reviewer".into()),
     );
+    for (group, expected) in [
+        (0, StatusCode::UNPROCESSABLE_ENTITY),
+        (selection, StatusCode::SEE_OTHER),
+    ] {
+        let response = browser
+            .clone()
+            .oneshot(
+                Request::post(format!("/revisions/{first}/changes"))
+                    .header("host", "127.0.0.1:8401")
+                    .header("origin", "http://127.0.0.1:8401")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("group-{group}=yes&feedback=Add+a+case")))?,
+            )
+            .await?;
+        assert_eq!(response.status(), expected);
+    }
+    let Decision::ChangesRequested { feedback } = poll(first).await?.decision else {
+        panic!("expected human feedback")
+    };
+    assert!(feedback.contains(&format!("- Group {selection}: {expected_cause}")));
+    assert!(feedback.ends_with("Add a case"));
+    db.run(move |conn| {
+        conn.execute("UPDATE workflow_runs SET policy = json_set(policy, '$.finding_pickup', 'automatic') WHERE ticket_id = 'ticket-1'", [])?;
+        Ok(())
+    }).await?;
 
     fs::write(root.join("feature.txt"), "second\n")?;
     fs::write(
@@ -2255,40 +2295,32 @@ repositories = ["github:example/review-repo"]
     assert!(all_files.contains("title=\"link.txt\""));
     assert!(all_files.contains("?tab=changes&amp;comparison=all"));
     let checks = review_page(format!("/revisions/{second}?tab=checks")).await?;
-    for (profile, title) in [
-        ("builtin:plan-alignment", "Plan alignment"),
-        ("builtin:language-go", "Go review"),
-        ("builtin:language-rust", "Rust review"),
-        ("builtin:language-javascript", "JavaScript review"),
-        ("builtin:language-python", "Python review"),
-        ("builtin:framework-react", "React review"),
-        ("builtin:helm", "Helm review"),
-        ("builtin:github-workflows", "GitHub Actions workflow review"),
-        ("builtin:owasp", "OWASP review"),
-        ("builtin:security-by-design", "Security by design"),
-        ("builtin:privacy-by-design", "Privacy by design"),
-    ] {
-        assert!(checks.contains(&format!(
-            "<span class=\"check-description\"><strong>{title}</strong></span>"
-        )));
-        assert!(checks.contains(&format!("<dt>Profile</dt><dd><code>{profile}</code>")));
-    }
     assert!(!checks.contains("<h1>Fix the forwarding regression</h1>"));
     assert!(checks.contains("?tab=changes&amp;comparison=all#file-4"));
-    assert!(checks.contains("Passed · 1 follow-up"));
-    assert!(checks.contains("data-check-state=\"skipped\">Duplicate</span>"));
-    assert!(checks.contains("Duplicate findings flagged: 2."));
-    let (summary, evidence) = checks
-        .split_once("<details class=\"duplicate-finding\"><summary")
-        .unwrap()
-        .1
-        .split_once("</summary>")
+    assert!(checks.contains("Findings by root cause"));
+    assert!(!checks.contains("Checks need attention"));
+    assert!(!checks.contains("id=\"show-checks\""));
+    assert!(!checks.contains("Duplicate findings flagged: 2."));
+    assert_eq!(
+        checks.matches("<section class=\"card check-card\"").count(),
+        1
+    );
+    assert!(!checks.contains("0 skipped"));
+    let grouped = poll(second).await?.finding_groups;
+    let shared = grouped
+        .iter()
+        .find(|group| group.root_cause == "Shared cause 0")
         .unwrap();
-    assert!(summary.contains("Duplicate"));
-    assert!(!summary.contains("finding-evidence"));
-    assert!(evidence.starts_with("<div class=\"duplicate-finding-body\">"));
-    assert!(checks.contains("Follow-up · Medium"));
-
+    assert!(shared.actionable);
+    assert_eq!(shared.summary.as_deref(), Some("Shared impact 0"));
+    assert!(checks.contains(&format!("href=\"#finding-source-{}-1\"", shared.id)));
+    assert!(checks.contains(&format!("id=\"finding-source-{}-1\"", shared.id)));
+    assert!(
+        checks.contains("<li class=\"finding-report\"><details class=\"agent-check\"><summary")
+    );
+    assert_eq!(shared.reports.len(), 2);
+    assert_eq!(shared.reports[0].finding.title, "ADR conflict");
+    assert_eq!(shared.reports[1].finding.title, "OWASP finding");
     let large_revision = review_page(format!("/revisions/{second}?tab=changes")).await?;
     assert!(large_revision.contains("value=\"previous\" selected>Since last revision"));
     assert!(large_revision.contains("-first"));
@@ -2781,9 +2813,9 @@ IFS= read -r end || exit 0
     let response = get(format!("/revisions/{id}")).await?;
     let html = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
     assert!(html.contains("View traceability image") && html.contains("Download PNG"));
-    let (rows, rest) = html.split_once("class=\"check-rows\"").unwrap();
-    assert!(!rows.contains("Copy as markdown"));
-    let (_, export) = rest.split_once("id=\"github-checks\"").unwrap();
+    assert!(html.contains("No findings for this review."));
+    assert!(!html.contains("class=\"check-rows\""));
+    let (_, export) = html.split_once("id=\"github-checks\"").unwrap();
     let (export, _) = export.split_once("</textarea>").unwrap();
     assert!(export.contains(&format!("Reviewed commit: `{expected_head}`")));
     assert!(export.contains("| Check | Result | Findings | Follow-ups |"));
@@ -3752,6 +3784,88 @@ async fn review_stream_updates_only_checks_and_closes_when_finished() -> anyhow:
     let done = std::str::from_utf8(&done)?;
     assert!(done.contains("event: complete") && done.contains("All checks passed"));
     assert!(!done.contains("PLAN_BODY_NOT_FOR_EVENTS"));
+    assert!(stream.next().await.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn revision_check_stream_replaces_progress_with_grouped_findings() -> anyhow::Result<()> {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("reviews.db"))?;
+    db.run(|conn| {
+        let plan = submit(conn, submission("check-stream", None, "Review the change"))?;
+        store::decide(conn, plan.version, Decision::Approved, "Reviewer")?;
+        conn.execute("INSERT INTO changes (id, ticket_id) VALUES (1, 'ticket-1')", [])?;
+        conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1, 1, ?1, 'revision', 'main', 'target', 'base', 'head')", [plan.version])?;
+        conn.execute("INSERT INTO checks (revision_id, kind, name, status, profile_json, git_dir, adr_paths_json, findings_json) VALUES
+            (1, 'agent', 'cleanup-review', 'failed', '{}', '', '[]', ?1),
+            (1, 'agent', 'group-findings', 'queued', '{}', '', '[]', NULL),
+            (1, 'agent', 'lint', 'passed', '{}', '', '[]', NULL),
+            (1, 'agent', 'platform test', 'skipped', '{}', '', '[]', NULL)",
+            [r#"[{"severity":"high","title":"Cleanup is incomplete","evidence":"The resource is retained."}]"#])?;
+        Ok(())
+    }).await?;
+    let response = web::router(db.clone(), vec!["localhost".into()], None)
+        .oneshot(
+            Request::get("/revisions/1/check-events")
+                .header("host", "localhost")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let mut stream = response.into_body().into_data_stream();
+    let pending = stream
+        .next()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("no initial event"))??;
+    let pending = std::str::from_utf8(&pending)?;
+    for value in [
+        "event: checks",
+        "Checks in progress",
+        "group-findings",
+        "cleanup-review",
+    ] {
+        assert!(pending.contains(value), "missing {value}");
+    }
+    for value in [
+        "Checks need attention",
+        "Findings by root cause",
+        "check-summary",
+    ] {
+        assert!(!pending.contains(value), "unexpected {value}");
+    }
+    db.run(|conn| {
+        conn.execute(
+            "UPDATE checks SET status = 'passed' WHERE name = 'group-findings'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await?;
+    let done = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no completion event"))??;
+    let done = std::str::from_utf8(&done)?;
+    for value in [
+        "event: complete",
+        "Findings by root cause",
+        "Cleanup is incomplete",
+        "2 passed",
+        "1 skipped",
+    ] {
+        assert!(done.contains(value), "missing {value}");
+    }
+    for value in [
+        "Checks in progress",
+        "Checks need attention",
+        "group-findings",
+        "show-checks",
+    ] {
+        assert!(!done.contains(value), "unexpected {value}");
+    }
     assert!(stream.next().await.is_none());
     Ok(())
 }

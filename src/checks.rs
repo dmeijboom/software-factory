@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::{Error, RunOwner};
 
-#[derive(Debug, Deserialize, PartialEq, schemars::JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, schemars::JsonSchema, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Info,
@@ -41,13 +41,15 @@ impl Disposition {
     }
 }
 
-#[derive(Debug, Deserialize, PartialEq, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, JsonSchema, Serialize)]
 pub struct FindingIdentity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<FindingSource>,
     pub title: String,
     pub path: Option<String>,
 }
 
-#[derive(Debug, Deserialize, PartialEq, schemars::JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, schemars::JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
     #[serde(default)]
@@ -59,6 +61,10 @@ pub struct Finding {
     pub change_evidence: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duplicate_of: Option<FindingIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_cause: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_cause_summary: Option<String>,
     pub path: Option<String>,
     pub line: Option<u32>,
     pub adr: Option<String>,
@@ -141,6 +147,93 @@ impl Check {
                 .as_ref()
                 .is_none_or(|details| details.len() <= 4096)
     }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, JsonSchema, Serialize)]
+pub struct FindingSource {
+    pub check: String,
+    pub index: usize,
+}
+
+#[derive(JsonSchema, Serialize)]
+pub struct FindingReport {
+    #[serde(flatten)]
+    pub source: FindingSource,
+    pub finding: Finding,
+}
+
+#[derive(JsonSchema, Serialize)]
+pub struct FindingGroup {
+    pub id: usize,
+    pub root_cause: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    pub actionable: bool,
+    pub reports: Vec<FindingReport>,
+}
+
+/// Group links written by the consolidation check. Historical links without an
+/// exact source are used only if they unambiguously identify a representative.
+pub fn finding_groups(checks: &[Check]) -> Vec<FindingGroup> {
+    let (mut kept, duplicates): (Vec<_>, Vec<_>) = checks
+        .iter()
+        .filter(|check| check.kind == Kind::Agent)
+        .flat_map(|check| {
+            check
+                .findings
+                .iter()
+                .enumerate()
+                .map(move |(index, finding)| {
+                    (
+                        FindingSource {
+                            check: check.name.clone(),
+                            index,
+                        },
+                        finding,
+                    )
+                })
+        })
+        .partition(|(_, finding)| finding.disposition != Disposition::Duplicate);
+    kept.sort_by_key(|(_, finding)| !finding.disposition.needs_action());
+    let mut groups: Vec<_> = kept
+        .into_iter()
+        .enumerate()
+        .map(|(index, (source, finding))| FindingGroup {
+            id: index + 1,
+            root_cause: finding
+                .root_cause
+                .as_ref()
+                .unwrap_or(&finding.title)
+                .clone(),
+            summary: finding.root_cause_summary.clone(),
+            actionable: finding.disposition.needs_action(),
+            reports: vec![FindingReport {
+                source,
+                finding: finding.clone(),
+            }],
+        })
+        .collect();
+    for (source, finding) in duplicates {
+        let Some(link) = &finding.duplicate_of else {
+            continue;
+        };
+        let mut matches = groups.iter_mut().filter(|group| {
+            let report = &group.reports[0];
+            link.source.as_ref().map_or_else(
+                || report.finding.title == link.title && report.finding.path == link.path,
+                |target| report.source == *target,
+            )
+        });
+        if let Some(group) = matches.next()
+            && matches.next().is_none()
+        {
+            group.reports.push(FindingReport {
+                source,
+                finding: finding.clone(),
+            });
+        }
+    }
+    groups
 }
 
 pub fn cursor(checks: &[Check]) -> String {
