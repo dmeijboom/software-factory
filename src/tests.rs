@@ -1574,7 +1574,7 @@ extra=''
 if [ "$title" = 'Helm finding' ]; then
   extra=',{\"disposition\":\"follow_up\",\"severity\":\"medium\",\"title\":\"Helm follow-up\",\"evidence\":\"Optional improvement.\"}'
 fi
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"A focused <summary>.\",\"findings\":[{\"severity\":\"medium\",\"disposition\":\"'"$disposition"'\",\"title\":\"'"$title"'\",\"evidence\":\"<not HTML>.\\n\\n**Fix:** Check the result.\",\"path\":\"feature.txt\",\"line\":1,\"adr\":\"ADR.md\"}'"$extra"']}"}]}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"A focused <summary>.\",\"findings\":[{\"severity\":\"medium\",\"disposition\":\"'"$disposition"'\",\"title\":\"'"$title"'\",\"evidence\":\"<not HTML>.\\n\\n**Fix:** Check the result.\",\"change_evidence\":\"This submission changes feature.txt.\",\"path\":\"feature.txt\",\"line\":1,\"adr\":\"ADR.md\"}'"$extra"']}"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
 IFS= read -r end || exit 0
 "#
@@ -2006,7 +2006,7 @@ repositories = ["github:example/review-repo"]
         "Plan alignment",
         "Plan mismatch",
         "fixture/review-model",
-        "<details class=\"agent-check\">",
+        "<details class=\"agent-check\"",
         "<dt>Model</dt><dd><code>fixture/review-model</code>",
         "<span class=\"check-tag\" data-check-state=\"advisory\">Medium</span>",
         "1 finding",
@@ -2316,8 +2316,50 @@ repositories = ["github:example/review-repo"]
     }
     assert!(matches!(poll(first).await, Err(Error::Conflict(_))));
     git(&root, &["switch", "main"])?;
-    db.run(move |conn| revisions::decide(conn, second, Decision::Approved, "Reviewer"))
-        .await?;
+    db.run(move |conn| {
+        use crate::finding_outcomes::{self, Resolution};
+        assert!(matches!(
+            revisions::decide(conn, second, Decision::Approved, "Reviewer"),
+            Err(Error::Conflict(_))
+        ));
+        let issues = finding_outcomes::list(conn, second)?;
+        assert_eq!(
+            issues
+                .iter()
+                .filter(|issue| issue.title == "ADR conflict")
+                .count(),
+            1
+        );
+        assert!(
+            !issues
+                .iter()
+                .any(|issue| issue.title == "OWASP finding"
+                    || issue.title == "Privacy design finding")
+        );
+        for issue in issues {
+            let resolve = |outcome: &str, link: &str| Resolution {
+                check_id: issue.check_id,
+                index: issue.index,
+                outcome: outcome.into(),
+                note: "Fixture rationale".into(),
+                follow_up_url: link.into(),
+            };
+            assert!(
+                finding_outcomes::save(conn, second, resolve("deferred", ""), "Reviewer").is_err()
+            );
+            assert!(
+                finding_outcomes::save(conn, first, resolve("verified", ""), "Reviewer").is_err()
+            );
+            finding_outcomes::save(
+                conn,
+                second,
+                resolve("deferred", "https://example.test/task/1"),
+                "Reviewer",
+            )?;
+        }
+        revisions::decide(conn, second, Decision::Approved, "Reviewer")
+    })
+    .await?;
     assert_eq!(poll(second).await?.decision, Decision::Approved);
     db.run(move |conn| store::cancel(conn, plan, "Reviewer", "Cancelled"))
         .await?;
@@ -2871,7 +2913,7 @@ IFS= read -r model || exit 1
 case "$model" in *'"modelId":"report"'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{"type":"response","id":"model","success":true}'
 IFS= read -r prompt || exit 1
-case "$prompt" in *'human_interventions'*'plan_submissions'*'review_evidence'*'Break retry loop before publication'*) ;; *) exit 1 ;; esac
+case "$prompt" in *'final_verification'*'Exact-head smoke passed'*'human_interventions'*'plan_submissions'*'review_evidence'*'Break retry loop before publication'*) ;; *) exit 1 ;; esac
 case "$prompt" in *'github.com'*|*'ticket-1'*|*'Reviewer'*|*'private.rs'*|*'FULL_PLAN_BODY'*) exit 1 ;; esac
 printf '%s\n' '{"type":"response","id":"review","success":true,"data":{"disposition":"started"}}'
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"Review found a retry loop.\",\"learned\":\"The code r1 check found an unbounded retry.\",\"improve\":\"Add a retry-cap test before review.\"}"}]}}'
@@ -2910,6 +2952,7 @@ IFS= read -r end || exit 0
             conn.execute("INSERT INTO checks (plan_version_id,revision_id,kind,name,status,profile_json,git_dir,adr_paths_json) VALUES (?1,?2,'agent','review','failed','{}','repo','[]')", (plan_id, rev_id))?;
         }
         conn.execute("UPDATE checks SET findings_json = ?1 WHERE revision_id = 1", [r#"[{"title":"Break retry loop before publication","evidence":"Transient failures retry indefinitely.","severity":"high","path":"private.rs"}]"#])?;
+        conn.execute("UPDATE revisions SET verification_json = ?1 WHERE id = 1", [r#"{"note":"Exact-head smoke passed"}"#])?;
         for invalid in [input("https://example.test/", HEAD), input("https://github.com/example/other/pull/42", HEAD), input(PR, &"0".repeat(40))] {
             assert!(record_publication(conn, invalid, None).is_err());
         }
@@ -3662,5 +3705,54 @@ async fn follow_ups_persist_across_reviews_without_changing_decisions() -> anyho
         assert!(page.contains("https://kaneo.example/eng/100"));
         assert!(page.contains("Defer &lt;cleanup&gt; to a separate change."));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn review_stream_updates_only_checks_and_closes_when_finished() -> anyhow::Result<()> {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("reviews.db"))?;
+    let id = db.run(|conn| {
+        let plan = submit(conn, submission("check-stream", None, "PLAN_BODY_NOT_FOR_EVENTS"))?;
+        conn.execute("INSERT INTO checks (plan_version_id, kind, name, status, profile_json, git_dir, adr_paths_json)
+            VALUES (?1, 'agent', 'check-only', 'queued', '{}', '', '[]')", [plan.version])?;
+        Ok(plan.version)
+    }).await?;
+    let app = web::router(db.clone(), vec!["localhost".into()], None);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/reviews/{id}/check-events"))
+                .header("host", "localhost")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let mut stream = response.into_body().into_data_stream();
+    let queued = stream
+        .next()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("no initial event"))??;
+    let queued = std::str::from_utf8(&queued)?;
+    assert!(queued.contains("event: checks") && queued.contains("check-only"));
+    assert!(!queued.contains("PLAN_BODY_NOT_FOR_EVENTS"));
+    db.run(move |conn| {
+        conn.execute(
+            "UPDATE checks SET status = 'passed' WHERE plan_version_id = ?1",
+            [id],
+        )?;
+        Ok(())
+    })
+    .await?;
+    let done = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no completion event"))??;
+    let done = std::str::from_utf8(&done)?;
+    assert!(done.contains("event: complete") && done.contains("All checks passed"));
+    assert!(!done.contains("PLAN_BODY_NOT_FOR_EVENTS"));
+    assert!(stream.next().await.is_none());
     Ok(())
 }

@@ -41,6 +41,12 @@ impl Disposition {
     }
 }
 
+#[derive(Debug, Deserialize, PartialEq, JsonSchema, Serialize)]
+pub struct FindingIdentity {
+    pub title: String,
+    pub path: Option<String>,
+}
+
 #[derive(Debug, Deserialize, PartialEq, schemars::JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
@@ -49,6 +55,10 @@ pub struct Finding {
     pub severity: Severity,
     pub title: String,
     pub evidence: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_evidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<FindingIdentity>,
     pub path: Option<String>,
     pub line: Option<u32>,
     pub adr: Option<String>,

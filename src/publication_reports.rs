@@ -195,6 +195,10 @@ fn evidence(conn: &Connection, revision: i64) -> Result<Vec<Evidence>, Error> {
 
 pub struct Job {
     pub id: i64,
+    pub root: String,
+    pub base: String,
+    pub head: String,
+    pub pr_url: String,
     pub profile: Profile,
     pub input: serde_json::Value,
 }
@@ -222,11 +226,56 @@ pub fn claim(conn: &Connection, limit: u32) -> Result<Option<Job>, Error> {
     let Some((id, revision, metrics, profile)) = claimed else {
         return Ok(None);
     };
+    let (root, base, head, pr_url) = conn.query_row(
+        "SELECT t.root, r.base_sha, r.head_sha, p.pr_url
+         FROM publication_reports p JOIN revisions r ON r.id = p.revision_id
+         JOIN changes c ON c.id = r.change_id JOIN tickets t ON t.id = c.ticket_id
+         WHERE p.id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
     Ok(Some(Job {
         id,
+        root,
+        base,
+        head,
+        pr_url,
         profile,
-        input: serde_json::json!({"metrics": metrics, "review_evidence": evidence(conn, revision)?}),
+        input: serde_json::json!({
+            "metrics": metrics,
+            "review_evidence": evidence(conn, revision)?,
+            "final_verification": verification(conn, revision)?,
+            "finding_outcomes": crate::finding_outcomes::list(conn, revision)?.into_iter().map(|issue|
+                serde_json::json!({"title": issue.title, "last_seen": issue.last_seen,
+                    "outcome": issue.outcome, "note": issue.note, "follow_up_linked": issue.follow_up_url.is_some()})
+            ).collect::<Vec<_>>(),
+        }),
     }))
+}
+
+fn verification(conn: &Connection, revision: i64) -> Result<Vec<serde_json::Value>, Error> {
+    Ok(conn
+        .prepare(
+            "WITH RECURSIVE linked(id) AS (
+            SELECT ?1 UNION
+            SELECT j.value FROM linked l JOIN revisions parent ON parent.id = l.id
+            JOIN revisions final ON final.id = ?1
+            JOIN json_each(parent.verification_json, '$.earlier_revisions') j
+            JOIN revisions prev ON prev.id = j.value AND prev.change_id = final.change_id
+              AND prev.number < parent.number AND prev.head_sha = final.head_sha
+            LIMIT 20
+         )
+         SELECT r.id, r.number, r.id = ?1, json_extract(r.verification_json, '$.note')
+         FROM linked JOIN revisions r USING (id) WHERE r.verification_json IS NOT NULL
+         ORDER BY r.number DESC LIMIT 6",
+        )?
+        .query_map([revision], |row| {
+            Ok(serde_json::json!({
+                "revision_id": row.get::<_, i64>(0)?, "round": row.get::<_, i64>(1)?,
+                "final_revision": row.get::<_, bool>(2)?, "note": row.get::<_, String>(3)?
+            }))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn finish(

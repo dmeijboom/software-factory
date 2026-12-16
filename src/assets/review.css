@@ -838,7 +838,14 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .check-card header .check-eyebrow { font-size: .75rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 .check-card header h2 { font-size: 1.25rem; font-weight: 650; }
 .check-description strong { display: block; }
-.check-card + #verification { margin-top: 1rem; }
+.check-card + #verification,
+#live-checks + #verification,
+.finding-outcome-card,
+.finding-outcome-card + #verification { margin-top: 1rem; }
+#live-checks-status { margin-block-end: .5rem; }
+.finding-outcome-list { display: grid; gap: .5rem; }
+.finding-outcome-list .review-details { overflow-wrap: anywhere; }
+.finding-outcome-card form { margin-block-start: .75rem; }
 .check-excerpt { grid-column: 2 / -1; overflow-wrap: anywhere; }
 .check-excerpt:empty { display: none; }
 .check-excerpt .check-outcome { margin: 0; }
@@ -890,7 +897,7 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 }
 .plan-review-source { display: flex; justify-content: flex-end; margin-bottom: .75rem; }
 .plan-document > .plan-markdown { padding: .875rem; }
-.check-card + .plan-document { margin-top: 1rem; }
+.check-card + .plan-document, #live-checks + .plan-document { margin-top: 1rem; }
 
 .directory-group-count { margin-top: 1rem; }
 .directory-group { margin-top: 0; background: var(--card); }

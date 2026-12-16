@@ -325,6 +325,15 @@ pub fn decide(
             "Wait for the agent checks to finish before approving this revision.",
         ));
     }
+    if state == "approved"
+        && crate::finding_outcomes::list(&tx, id)?
+            .iter()
+            .any(|issue| issue.outcome.is_none())
+    {
+        return Err(Error::Conflict(
+            "Record an outcome for each actionable finding before approving this revision.",
+        ));
+    }
     if state == "approved" && !revision.has_changes().map_err(Error::Conflict)? {
         return Err(Error::Conflict(
             "No changes between the recorded base and head.",

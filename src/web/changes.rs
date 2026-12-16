@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     checks::{Check, Disposition, Status},
+    finding_outcomes::{self, Issue, Resolution},
     publication_reports::{self, Report},
     revisions::{self, Revision},
     store::{Decision, Error, REVIEW_STATES, Store},
@@ -71,7 +72,7 @@ pub(super) async fn review(
     Extension(reviewer): Extension<Option<String>>,
     Query(mut query): Query<ReviewQuery>,
 ) -> Result<Response, WebError> {
-    let (revision, diff, can_approve, comments, tab_content, query) = db
+    let (revision, diff, can_approve, comments, tab_content, issues, query) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let revision = revisions::get(&tx, id)?;
@@ -95,6 +96,7 @@ pub(super) async fn review(
             } else {
                 Vec::new()
             };
+            let issues = finding_outcomes::list(&tx, id)?;
             tx.commit()?;
             let can_approve = revision.has_changes() == Ok(true);
             let needs_preview = show_changes
@@ -117,13 +119,14 @@ pub(super) async fn review(
                 ))),
                 _ => None,
             };
-            Ok((revision, diff, can_approve, comments, tab_content, query))
+            Ok((revision, diff, can_approve, comments, tab_content, issues, query))
         })
         .await?;
     render(
         id,
         &revision,
         &comments,
+        &issues,
         tab_content,
         diff,
         can_approve,
@@ -348,6 +351,91 @@ pub(super) fn check_results(
             }
         },
     )
+}
+
+pub(super) fn review_checks(
+    id: i64,
+    revision: &Revision,
+    patch: Option<&super::diff::Patch<'_>>,
+    issues: &[Issue],
+    reviewer: bool,
+) -> maud::Markup {
+    let path = format!("/revisions/{id}");
+    let changes = ReviewQuery::link(
+        &path,
+        &Tab::Changes,
+        if revision.previous(id).is_some() {
+            Comparison::All
+        } else {
+            Comparison::Previous
+        },
+    );
+    let adoption = revision
+        .adoption
+        .as_ref()
+        .map(|source| (source.pr_url.as_str(), revision.head_sha.as_str()));
+    html! {
+        (check_results(&revision.checks, &path, patch.map(|p| (changes.as_str(), p)), revision.fixing && revision.history.first().is_some_and(|entry| entry.id == id), adoption))
+        @if !issues.is_empty() {
+            (card(Some("finding-outcome-card"), Some("finding-outcomes"), html! { h2 id="finding-outcomes" { "Finding outcomes" } }, html! {
+                div.finding-outcome-list {
+                    p.review-meta { "Actionable findings carry forward even when a later check stops reporting them. Record the outcome for this exact revision." }
+                    @for issue in issues {
+                        details.review-details {
+                            summary { (issue.title) " · " (issue.outcome.as_deref().map(outcome_label).unwrap_or("Open")) }
+                            div {
+                                p.review-meta { "Last reported in r" (issue.last_seen) @if let Some(path) = &issue.path { " · " (path) } }
+                                @if let (Some(note), Some(by)) = (&issue.note, &issue.reviewer) { p { (note) " — " (by) } }
+                                @if let Some(url) = &issue.follow_up_url { p { a href=(url) { "Follow-up" } } }
+                                @if reviewer && revision.can_decide(id) && !crate::workflow::checking(&revision.checks) {
+                                    form.decision-actions method="post" action=(format!("{path}/finding-outcome")) {
+                                        input type="hidden" name="check_id" value=(issue.check_id);
+                                        input type="hidden" name="index" value=(issue.index);
+                                        label.field { span.label { "Outcome" }
+                                            select.select name="outcome" required {
+                                                option value="" { "Choose outcome" }
+                                                @for value in ["verified", "accepted", "deferred"] {
+                                                    option value=(value) selected[issue.outcome.as_deref() == Some(value)] { (outcome_label(value)) }
+                                                }
+                                            }
+                                        }
+                                        label.field { span.label { "Verification or rationale" }
+                                            textarea.textarea name="note" maxlength="4096" required { (issue.note.as_deref().unwrap_or("")) }
+                                        }
+                                        label.field { span.label { "Follow-up URL (for deferred findings)" }
+                                            input.input type="url" name="follow_up_url" maxlength="512" value=[issue.follow_up_url.as_deref()];
+                                        }
+                                        (submit_button("Save outcome", ButtonStyle::Outline, None, false))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }))
+        }
+    }
+}
+
+fn outcome_label(outcome: &str) -> &str {
+    match outcome {
+        "verified" => "Verified fixed on this head",
+        "accepted" => "Accepted with rationale",
+        "deferred" => "Deferred to follow-up",
+        _ => outcome,
+    }
+}
+
+pub(super) async fn record_finding_outcome(
+    State(db): State<Store>,
+    Path(id): Path<i64>,
+    Extension(reviewer): Extension<Option<String>>,
+    Form(resolution): Form<Resolution>,
+) -> Result<Redirect, WebError> {
+    let reviewer = reviewer_identity(reviewer)?;
+    db.run(move |conn| finding_outcomes::save(conn, id, resolution, &reviewer))
+        .await?;
+    Ok(Redirect::to(&format!("/revisions/{id}#finding-outcomes")))
 }
 
 fn github_review_prompt(pr_url: &str, head: &str, checks: &[&Check]) -> Option<String> {
@@ -628,7 +716,7 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
     };
     html! {
         li {
-            details.agent-check {
+            details.agent-check data-check-name=(&check.name) {
                 summary.check-row {
                     span.check-chevron aria-hidden="true" {}
                     span.check-description {
@@ -651,6 +739,7 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                             @for finding in needs_action.into_iter().chain(follow_ups).chain(duplicates) {
                                 @let duplicate = finding.disposition == Disposition::Duplicate;
                                 @let body = html! {
+                                    @if let Some(change) = &finding.change_evidence { p.review-meta { "Change evidence: " (change) } }
                                     @if let Some(path) = &finding.path {
                                         @let location = finding.line.map_or_else(|| path.clone(), |line| format!("{path}:{line}"));
                                         p.review-meta {
@@ -704,6 +793,7 @@ fn render(
     id: i64,
     revision: &Revision,
     comments: &[revisions::Comment],
+    issues: &[Issue],
     tab_content: Option<maud::Markup>,
     diff: Option<Result<crate::git::ReviewPreview, &str>>,
     can_approve: bool,
@@ -844,8 +934,7 @@ fn render(
                     } @else if let Some(content) = tab_content {
                         (content)
                     } @else {
-                        @let changes = ReviewQuery::link(&path, &Tab::Changes, if previous.is_some() { Comparison::All } else { Comparison::Previous });
-                        (check_results(&revision.checks, &link(&Tab::Overview), patch.as_ref().map(|patch| (changes.as_str(), patch)), revision.fixing && latest, adoption.map(|source| (source.pr_url.as_str(), revision.head_sha.as_str()))))
+                        (super::live_checks::view(&path, &revision.checks, review_checks(id, revision, patch.as_ref(), issues, has_reviewer)))
                         (verification(revision))
                         (discussion(revision, comments))
                     }
@@ -863,6 +952,7 @@ fn render(
                                 @if revision.revision_limit_reached { p { "Automatic revision limit reached." } }
                                 @if !has_reviewer { p { (MISSING_REVIEWER) } }
                                 @if !can_approve { p { "Approval requires readable Git snapshots with changes." } }
+                                @if issues.iter().any(|issue| issue.outcome.is_none()) { p { a href=(format!("{path}#finding-outcomes")) { "Record finding outcomes before approval." } } }
                             }
                             div {
                                 form.decision-actions method="post" action=(format!("{path}/changes")) {
@@ -872,7 +962,8 @@ fn render(
                                     }
                                     div.review-buttons {
                                         (submit_button("Request changes", ButtonStyle::Primary, None, !has_reviewer))
-                                        (submit_button("Approve revision", ButtonStyle::Outline, Some(&format!("{path}/approve")), !can_approve || !has_reviewer || crate::workflow::checking(&revision.checks)))
+                                        @let waiting = crate::workflow::checking(&revision.checks);
+                                        button.btn type="submit" formaction=(format!("{path}/approve")) data-variant="outline" disabled[!can_approve || !has_reviewer || waiting || issues.iter().any(|issue| issue.outcome.is_none())] data-enable-after-checks[query.tab == Tab::Overview && can_approve && has_reviewer && waiting] { "Approve revision" }
                                     }
                                 }
                             }

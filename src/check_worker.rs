@@ -265,7 +265,7 @@ struct DuplicateResult {
     duplicates: Vec<(usize, usize)>,
 }
 
-fn duplicate_ids(text: &str, count: usize) -> Result<BTreeSet<usize>, &'static str> {
+fn duplicate_ids(text: &str, count: usize) -> Result<Vec<(usize, usize)>, &'static str> {
     let invalid = "Pi returned invalid duplicate references.";
     let result: DuplicateResult = serde_json::from_str(text).map_err(|_| invalid)?;
     let mut duplicates = BTreeSet::new();
@@ -281,7 +281,7 @@ fn duplicate_ids(text: &str, count: usize) -> Result<BTreeSet<usize>, &'static s
     {
         return Err(invalid);
     }
-    Ok(duplicates)
+    Ok(result.duplicates)
 }
 
 async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64) {
@@ -313,7 +313,7 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64)
             !reviews[review].2[finding].disposition.needs_action()
         });
         let duplicates = if positions.len() < 2 {
-            BTreeSet::new()
+            Vec::new()
         } else {
             let findings: Vec<_> = positions
                 .iter()
@@ -335,9 +335,16 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64)
         };
         let summary = format!("Duplicate findings flagged: {}.", duplicates.len());
         let mut changed = BTreeSet::new();
-        for duplicate in duplicates {
+        for (duplicate, kept) in duplicates {
             let (review, finding) = positions[duplicate];
+            let (kept_review, kept_finding) = positions[kept];
+            let kept = &reviews[kept_review].2[kept_finding];
+            let identity = crate::checks::FindingIdentity {
+                title: kept.title.clone(),
+                path: kept.path.clone(),
+            };
             reviews[review].2[finding].disposition = Disposition::Duplicate;
+            reviews[review].2[finding].duplicate_of = Some(identity);
             changed.insert(review);
         }
         let updates: Vec<_> = reviews
@@ -385,7 +392,18 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64)
     }
 }
 
-async fn run_report(store: Store, config: Arc<Config>, job: publication_reports::Job) {
+async fn run_report(store: Store, config: Arc<Config>, mut job: publication_reports::Job) {
+    let (root, base, head) = (job.root, job.base, job.head.clone());
+    let (diff, github) = tokio::join!(
+        tokio::task::spawn_blocking(move || git::agent_diff(&root, &base, &head, &[])),
+        publication_github(&job.pr_url, &job.head),
+    );
+    job.input["final_head"] = json!(job.head);
+    job.input["github"] = github;
+    job.input["final_diff"] = match diff {
+        Ok(Ok((patches, incomplete))) => json!({"patches": patches, "incomplete": incomplete}),
+        _ => json!({"status": "unavailable"}),
+    };
     let result = tokio::time::timeout(
         Duration::from_secs(job.profile.timeout_seconds.into()),
         pi_answer(
@@ -406,6 +424,51 @@ async fn run_report(store: Store, config: Arc<Config>, job: publication_reports:
     {
         eprintln!("Could not record publication report {id}: {error}");
     }
+}
+
+#[cfg(not(test))]
+async fn publication_github(url: &str, head: &str) -> Value {
+    let Some((repo, number)) = crate::adoption::pull(url) else {
+        return json!({"status": "unavailable"});
+    };
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::process::Command::new("gh")
+            .env("GH_PROMPT_DISABLED", "1")
+            .kill_on_drop(true)
+            .args([
+                "pr",
+                "view",
+                &number.to_string(),
+                "--repo",
+                &format!("github.com/{repo}"),
+                "--json",
+                "headRefOid,state,statusCheckRollup",
+            ])
+            .output(),
+    )
+    .await;
+    let Ok(Ok(output)) = output else {
+        return json!({"status": "unavailable"});
+    };
+    if !output.status.success() {
+        return json!({"status": "unavailable"});
+    }
+    let Ok(data) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return json!({"status": "unavailable"});
+    };
+    if data["headRefOid"].as_str() != Some(head) {
+        return json!({"status": "head_changed"});
+    }
+    let runs = data["statusCheckRollup"].as_array().into_iter().flatten().take(60).map(|check|
+        json!({"name": check.get("name").or_else(|| check.get("context")), "status": check.get("status").or_else(|| check.get("state")), "conclusion": check.get("conclusion")})).collect::<Vec<_>>();
+    json!({"status": "observed", "pr_state": data["state"], "checks": runs,
+        "checks_truncated": data["statusCheckRollup"].as_array().is_some_and(|checks| checks.len() > runs.len())})
+}
+
+#[cfg(test)]
+async fn publication_github(_: &str, _: &str) -> Value {
+    json!({"status": "unavailable"})
 }
 
 fn previous_plan_review(conn: &Connection, check_id: i64) -> rusqlite::Result<Option<Value>> {
@@ -656,6 +719,7 @@ async fn pi(
     let mut result = parse_findings(&answer)?;
     if commit.is_some() {
         material_code_findings(&mut result);
+        require_change_evidence(&mut result);
     } else {
         for finding in &mut result.findings {
             finding.disposition = Disposition::NeedsAction;
@@ -833,6 +897,15 @@ fn material_code_findings(result: &mut ReviewResult) {
     }
 }
 
+fn require_change_evidence(result: &mut ReviewResult) {
+    for finding in &mut result.findings {
+        if finding.disposition.needs_action() && finding.change_evidence.is_none() {
+            finding.disposition = Disposition::FollowUp;
+            result.summary = None;
+        }
+    }
+}
+
 fn parse_publication_report(text: &str) -> Result<String, &'static str> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -883,8 +956,13 @@ fn parse_findings(text: &str) -> Result<ReviewResult, &'static str> {
         || result.findings.len() > 32
         || result.findings.iter().any(|finding| {
             finding.disposition == Disposition::Duplicate
+                || finding.duplicate_of.is_some()
                 || !valid(&finding.title, 256)
                 || !valid(&finding.evidence, 4096)
+                || finding
+                    .change_evidence
+                    .as_ref()
+                    .is_some_and(|s| !valid(s, 1024))
                 || finding.adr.as_ref().is_some_and(|s| !valid(s, 512))
                 || finding.path.as_ref().is_some_and(|s| !valid(s, 512))
                 || finding
@@ -900,6 +978,19 @@ fn parse_findings(text: &str) -> Result<ReviewResult, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::{duplicate_ids, material_code_findings, parse_findings, parse_publication_report};
+
+    #[test]
+    fn only_findings_with_change_evidence_can_drive_code_rework() -> anyhow::Result<()> {
+        let mut result = parse_findings(r#"{"summary":"Two findings.","findings":[
+            {"severity":"high","title":"Existing CA policy","evidence":"This was already configured."},
+            {"severity":"medium","title":"Mutable mirror","evidence":"It can drift.","change_evidence":"The diff adds a tag-only upstream source."}
+        ]}"#).map_err(anyhow::Error::msg)?;
+        super::require_change_evidence(&mut result);
+        assert!(!result.findings[0].disposition.needs_action());
+        assert!(result.findings[1].disposition.needs_action());
+        assert!(result.summary.is_none());
+        Ok(())
+    }
 
     #[test]
     fn publication_report_requires_a_lesson_and_improvement() {
@@ -918,7 +1009,7 @@ mod tests {
     fn duplicate_references_must_point_directly_to_kept_findings() {
         assert_eq!(
             duplicate_ids(r#"{"duplicates":[[1,0],[2,0]]}"#, 3),
-            Ok([1, 2].into())
+            Ok(vec![(1, 0), (2, 0)])
         );
         for pairs in [
             "[[1,0],[2,1]]",

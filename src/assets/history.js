@@ -46,8 +46,9 @@ for (const list of document.querySelectorAll('[data-history]')) {
   render();
 }
 
-for (const button of document.querySelectorAll('button[data-copy]')) {
-  button.addEventListener('click', async () => {
+document.addEventListener('click', async event => {
+    const button = event.target.closest('button[data-copy]');
+    if (!button) return;
     const field = document.getElementById(button.dataset.copy);
     const status = button.parentElement.querySelector(':scope > [role="status"]');
     try {
@@ -68,8 +69,7 @@ for (const button of document.querySelectorAll('button[data-copy]')) {
       }
       status.textContent = copied ? 'Copied.' : 'Press Ctrl+C or ⌘C to copy.';
     }
-  });
-}
+});
 
 const comparison = document.querySelector('.compare-range select');
 comparison?.addEventListener('change', () => comparison.form.requestSubmit());

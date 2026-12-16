@@ -3,6 +3,7 @@ pub(crate) mod changes;
 mod command_room;
 pub(crate) mod components;
 mod diff;
+mod live_checks;
 mod plan_attachments;
 mod review_files;
 mod traceability;
@@ -66,6 +67,19 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
         .route(
             "/assets/review.css",
             get(async || css(include_str!("assets/review.css"))),
+        )
+        .route(
+            "/assets/live-checks.js",
+            get(async || js(include_str!("assets/live-checks.js"))),
+        )
+        .route("/reviews/{version}/check-events", get(live_checks::plan))
+        .route(
+            "/revisions/{revision}/check-events",
+            get(live_checks::revision),
+        )
+        .route(
+            "/revisions/{revision}/finding-outcome",
+            post(changes::record_finding_outcome),
         )
         .route("/reviews/{version}", get(review))
         .route(
@@ -448,7 +462,7 @@ fn render_review(
             let (attachments, attachment_diagrams) = plan_attachments::overview(version, documents);
             (
                 html! {
-                    @if !version.checks.is_empty() { (changes::check_results(&version.checks, &path, None, false, None)) }
+                    @if !version.checks.is_empty() { (live_checks::view(&path, &version.checks, changes::check_results(&version.checks, &path, None, false, None))) }
                     article.plan-document aria-label="Implementation plan" {
                         div.plan-markdown { (plan) }
                     }
