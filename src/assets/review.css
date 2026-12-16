@@ -1066,9 +1066,26 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .command-room-more[open] .command-room-more-closed,
 .command-room-more:not([open]) .command-room-more-open { display: none; }
 
-main.shell:has(.file-browser-heading) {
+body:has(> main.shell > .file-browser) {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-height: 0;
+}
+
+main.shell:has(> .file-browser-heading) {
   width: min(88rem, calc(100% - 2rem));
 }
+
+main.shell:has(> .file-browser) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding-bottom: 1rem;
+}
+
+main.shell:has(> .file-browser) > :not(.file-browser) { flex-shrink: 0; }
 
 .file-browser-heading,
 .file-browser-snapshot {
@@ -1082,6 +1099,9 @@ main.shell:has(.file-browser-heading) {
 .file-browser {
   display: grid;
   grid-template-columns: minmax(12rem, 24%) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: clip;
@@ -1090,7 +1110,6 @@ main.shell:has(.file-browser-heading) {
 .file-browser-tree {
   border-inline-end: 1px solid var(--border);
   background: var(--canvas);
-  contain: size;
   overflow: auto;
   font-size: .8125rem;
 }
@@ -1124,6 +1143,8 @@ main.shell:has(.file-browser-heading) {
 .file-browser-tree summary:focus-visible,
 .file-browser-code:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .file-browser-tree small { font: .75rem ui-monospace, monospace; color: var(--muted-foreground); }
+.file-browser-view { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+.file-browser-view > :not(.file-browser-code) { flex-shrink: 0; }
 .file-browser-view h2 { font-size: .875rem; overflow-wrap: anywhere; }
 .file-browser-snapshot { gap: .25rem .5rem; margin-top: .25rem; }
 .file-browser-search:not([hidden]) {
@@ -1142,8 +1163,8 @@ main.shell:has(.file-browser-heading) {
   grid-auto-columns: max-content;
   grid-template-rows: minmax(min-content, 1fr);
   justify-content: start;
-  min-height: 10rem;
-  max-height: 65vh;
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   tab-size: 4;
   font: .8125rem/1.6 ui-monospace, "DejaVu Sans Mono", "Liberation Mono", monospace;
@@ -1170,11 +1191,10 @@ main.shell:has(.file-browser-heading) {
 .file-browser-code .hljs-strong { font-weight: 700; }
 .file-browser-code .hljs-emphasis { font-style: italic; }
 
-@media (width > 42rem) {
-  .file-browser:not(:has(.file-browser-code)) { min-height: min(30rem, 65vh); }
-}
-
 @media (max-width: 42rem) {
-  .file-browser { grid-template-columns: minmax(0, 1fr); }
-  .file-browser-tree { border-inline-end: 0; border-bottom: 1px solid var(--border); max-height: 30vh; contain: none; }
+  .file-browser {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: min(30%, 12rem) minmax(0, 1fr);
+  }
+  .file-browser-tree { border-inline-end: 0; border-bottom: 1px solid var(--border); }
 }
