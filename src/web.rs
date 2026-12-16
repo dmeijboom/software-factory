@@ -77,10 +77,6 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             "/revisions/{revision}/check-events",
             get(live_checks::revision),
         )
-        .route(
-            "/revisions/{revision}/finding-outcome",
-            post(changes::record_finding_outcome),
-        )
         .route("/reviews/{version}", get(review))
         .route(
             "/reviews/{version}/attachments/{position}",

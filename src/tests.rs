@@ -2317,46 +2317,27 @@ repositories = ["github:example/review-repo"]
     assert!(matches!(poll(first).await, Err(Error::Conflict(_))));
     git(&root, &["switch", "main"])?;
     db.run(move |conn| {
-        use crate::finding_outcomes::{self, Resolution};
-        assert!(matches!(
-            revisions::decide(conn, second, Decision::Approved, "Reviewer"),
-            Err(Error::Conflict(_))
-        ));
-        let issues = finding_outcomes::list(conn, second)?;
-        assert_eq!(
-            issues
-                .iter()
-                .filter(|issue| issue.title == "ADR conflict")
-                .count(),
-            1
-        );
+        // Simulate agents fixing their earlier findings, with one advisory left on the new head.
+        conn.execute(
+            "UPDATE checks SET status = 'passed', findings_json = NULL
+            WHERE revision_id = ?1 AND status IN ('failed', 'duplicate')",
+            [second],
+        )?;
+        let current = checks::list(conn, store::RunOwner::Revision(second))?;
+        assert!(current.iter().all(|check| check.status == Status::Passed));
         assert!(
-            !issues
+            current
                 .iter()
-                .any(|issue| issue.title == "OWASP finding"
-                    || issue.title == "Privacy design finding")
+                .flat_map(|check| &check.findings)
+                .all(|finding| !finding.disposition.needs_action())
         );
-        for issue in issues {
-            let resolve = |outcome: &str, link: &str| Resolution {
-                check_id: issue.check_id,
-                index: issue.index,
-                outcome: outcome.into(),
-                note: "Fixture rationale".into(),
-                follow_up_url: link.into(),
-            };
-            assert!(
-                finding_outcomes::save(conn, second, resolve("deferred", ""), "Reviewer").is_err()
-            );
-            assert!(
-                finding_outcomes::save(conn, first, resolve("verified", ""), "Reviewer").is_err()
-            );
-            finding_outcomes::save(
-                conn,
-                second,
-                resolve("deferred", "https://example.test/task/1"),
-                "Reviewer",
-            )?;
-        }
+        let history = checks::list(conn, store::RunOwner::Revision(first))?;
+        assert!(
+            history
+                .iter()
+                .flat_map(|check| &check.findings)
+                .any(|finding| finding.disposition.needs_action())
+        );
         revisions::decide(conn, second, Decision::Approved, "Reviewer")
     })
     .await?;

@@ -173,10 +173,13 @@ fn evidence(conn: &Connection, revision: i64) -> Result<Vec<Evidence>, Error> {
             SELECT stage, number, 'reviewer feedback' AS kind, feedback AS text, 0 AS priority FROM rounds
             UNION ALL SELECT stage, number, 'revision title', title, 2 FROM rounds
             UNION ALL SELECT stage, number, 'check finding',
+                '[' || COALESCE(json_extract(f.value, '$.disposition'), 'needs_action') || '] ' ||
                 json_extract(f.value, '$.title') || ': ' || json_extract(f.value, '$.evidence'), 1
                 FROM review_checks, json_each(findings_json) f
                 WHERE json_extract(f.value, '$.disposition') IS NOT 'duplicate'
-            UNION ALL SELECT stage, number, 'check summary', details, 2 FROM review_checks
+            UNION ALL SELECT stage, number, 'check summary', details,
+                CASE WHEN stage = 'code' AND number = (SELECT revision_number FROM scope) THEN 0 ELSE 2 END
+                FROM review_checks
         )
         SELECT stage, number, kind, substr(text, 1, 900) FROM evidence
         WHERE trim(text) <> '' ORDER BY priority, number DESC, stage, kind, text LIMIT 40",
@@ -245,10 +248,6 @@ pub fn claim(conn: &Connection, limit: u32) -> Result<Option<Job>, Error> {
             "metrics": metrics,
             "review_evidence": evidence(conn, revision)?,
             "final_verification": verification(conn, revision)?,
-            "finding_outcomes": crate::finding_outcomes::list(conn, revision)?.into_iter().map(|issue|
-                serde_json::json!({"title": issue.title, "last_seen": issue.last_seen,
-                    "outcome": issue.outcome, "note": issue.note, "follow_up_linked": issue.follow_up_url.is_some()})
-            ).collect::<Vec<_>>(),
         }),
     }))
 }

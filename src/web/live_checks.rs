@@ -1,7 +1,7 @@
 use std::{convert::Infallible, time::Duration};
 
 use axum::{
-    extract::{Extension, Path, State},
+    extract::{Path, State},
     response::{
         Sse,
         sse::{Event, KeepAlive},
@@ -31,22 +31,20 @@ pub(super) async fn plan(
     State(db): State<Store>,
     Path(id): Path<i64>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, WebError> {
-    events(db, id, false, false).await
+    events(db, id, false).await
 }
 
 pub(super) async fn revision(
     State(db): State<Store>,
     Path(id): Path<i64>,
-    Extension(reviewer): Extension<Option<String>>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, WebError> {
-    events(db, id, true, reviewer.is_some()).await
+    events(db, id, true).await
 }
 
 async fn events(
     db: Store,
     id: i64,
     revision: bool,
-    reviewer: bool,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, WebError> {
     db.run(move |conn| {
         if revision {
@@ -83,7 +81,6 @@ async fn events(
                         let done = !checks.iter().any(|check| check.status.pending());
                         let (content, approval_ready) = if revision {
                             let revision = crate::revisions::get(conn, id)?;
-                            let issues = crate::finding_outcomes::list(conn, id)?;
                             let preview = checks
                                 .iter()
                                 .any(|check| {
@@ -93,15 +90,8 @@ async fn events(
                                 .and_then(Result::ok);
                             let patch = preview.as_ref().map(super::diff::Patch::from_preview);
                             (
-                                changes::review_checks(
-                                    id,
-                                    &revision,
-                                    patch.as_ref(),
-                                    &issues,
-                                    reviewer,
-                                ),
-                                done && issues.iter().all(|issue| issue.outcome.is_some())
-                                    && revision.can_decide(id),
+                                changes::review_checks(id, &revision, patch.as_ref()),
+                                done && revision.can_decide(id),
                             )
                         } else {
                             (

@@ -4,7 +4,6 @@ mod attachments;
 mod check_worker;
 mod checks;
 mod directory;
-mod finding_outcomes;
 mod follow_ups;
 mod git;
 mod harness;
