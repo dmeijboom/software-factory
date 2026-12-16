@@ -24,7 +24,7 @@ enum Tab {
 
 #[derive(Clone, Copy, Default, Eq, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Comparison {
+pub(super) enum Comparison {
     #[default]
     Previous,
     All,
@@ -756,6 +756,9 @@ fn render(
                                     noscript { (submit_button("Apply", ButtonStyle::Primary, None, false)) }
                                 }
                             } @else { span.review-meta { "Against " (target) } }
+                            @if can_approve {
+                                (button_link("Browse files", &format!("{path}/files?comparison={}", if incremental { "previous" } else { "all" }), None))
+                            }
                             @if patch.is_some() { a.patch-download href=(download) { "Download patch" } }
                         }
                         @if let Some(patch) = &patch {

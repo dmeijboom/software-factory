@@ -1065,3 +1065,93 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .command-room-more > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .command-room-more[open] .command-room-more-closed,
 .command-room-more:not([open]) .command-room-more-open { display: none; }
+
+.file-browser-heading,
+.file-browser-snapshot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem 1rem;
+}
+.file-browser-heading { justify-content: space-between; margin-bottom: 1.25rem; }
+.file-browser-heading h1 { font-size: 1.5rem; font-weight: 650; }
+.file-browser {
+  display: grid;
+  grid-template-columns: minmax(12rem, 24%) minmax(0, 1fr);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: clip;
+  background: var(--background);
+}
+.file-browser-tree {
+  border-inline-end: 1px solid var(--border);
+  background: var(--canvas);
+  max-height: 75vh;
+  overflow: auto;
+  font-size: .8125rem;
+}
+.file-browser-tree h2,
+.file-browser-view header { padding: .75rem 1rem; border-bottom: 1px solid var(--border); }
+.file-browser-tree h2 { display: flex; justify-content: space-between; font-weight: 650; }
+.file-browser-tree ul { list-style: none; padding: 0; margin: 0; }
+.file-browser-tree > ul { padding: .375rem 0; }
+.file-browser-tree li ul { margin-inline-start: .65rem; border-inline-start: 1px solid var(--border); }
+.file-browser-tree a,
+.file-browser-tree summary { padding: .3rem .75rem; cursor: pointer; }
+.file-browser-tree a { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; }
+.file-browser-tree summary { display: flex; align-items: baseline; gap: .5rem; list-style: none; }
+.file-browser-tree summary::-webkit-details-marker { display: none; }
+.file-browser-tree summary::before {
+  content: "";
+  flex: none;
+  width: .375rem;
+  height: .375rem;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: translateY(-.1em) rotate(-45deg);
+}
+.file-browser-tree details[open] > summary::before { transform: translateY(-.2em) rotate(45deg); }
+.file-browser-tree a span,
+.file-browser-tree summary span { overflow-wrap: anywhere; }
+.file-browser-tree a:hover,
+.file-browser-tree summary:hover,
+.file-browser-tree a[aria-current] { background: var(--accent); color: var(--accent-foreground); }
+.file-browser-tree a:focus-visible,
+.file-browser-tree summary:focus-visible,
+.file-browser-code:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.file-browser-tree small { font: .75rem ui-monospace, monospace; color: var(--muted-foreground); }
+.file-browser-view h2 { font-size: .875rem; overflow-wrap: anywhere; }
+.file-browser-snapshot { gap: .25rem .5rem; margin-top: .25rem; }
+.file-browser-code {
+  display: flex;
+  min-height: 10rem;
+  max-height: 65vh;
+  overflow: auto;
+  tab-size: 4;
+  font: .8125rem/1.6 ui-monospace, "DejaVu Sans Mono", "Liberation Mono", monospace;
+}
+.file-browser-code pre { flex: none; margin: 0; padding: .75rem 1rem; font: inherit; }
+.file-browser-code code { font: inherit; }
+.file-browser-code .file-browser-lines {
+  position: sticky;
+  inset-inline-start: 0;
+  text-align: end;
+  color: var(--muted-foreground);
+  background: var(--canvas);
+  border-inline-end: 1px solid var(--border);
+  user-select: none;
+}
+.file-browser-message { padding: 1rem; }
+.file-browser-code .hljs-comment, .file-browser-code .hljs-quote { color: var(--muted-foreground); }
+.file-browser-code :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta) { color: light-dark(#813b92, #e0a1ee); }
+.file-browser-code :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: var(--success-ink); }
+.file-browser-code :is(.hljs-number, .hljs-literal, .hljs-symbol) { color: var(--warning-ink); }
+.file-browser-code :is(.hljs-title, .hljs-built_in, .hljs-type, .hljs-attr, .hljs-tag, .hljs-attribute) { color: light-dark(#245aa0, #9fbaff); }
+.file-browser-code :is(.hljs-variable, .hljs-deletion) { color: var(--danger-ink); }
+.file-browser-code .hljs-strong { font-weight: 700; }
+.file-browser-code .hljs-emphasis { font-style: italic; }
+
+@media (max-width: 42rem) {
+  .file-browser { grid-template-columns: minmax(0, 1fr); }
+  .file-browser-tree { border-inline-end: 0; border-bottom: 1px solid var(--border); max-height: 30vh; }
+}

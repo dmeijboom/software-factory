@@ -4,6 +4,7 @@ mod command_room;
 pub(crate) mod components;
 mod diff;
 mod plan_attachments;
+mod review_files;
 mod traceability;
 
 use axum::{
@@ -43,6 +44,14 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             get(async || js(include_str!("assets/diagrams.js"))),
         )
         .route(
+            "/assets/highlight.js",
+            get(async || js(include_str!("assets/highlight.min.js"))),
+        )
+        .route(
+            "/assets/review-files.js",
+            get(async || js(include_str!("assets/review-files.js"))),
+        )
+        .route(
             "/assets/history.js",
             get(async || js(include_str!("assets/history.js"))),
         )
@@ -75,6 +84,7 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             get(traceability::download),
         )
         .route("/revisions/{revision}", get(changes::review))
+        .route("/revisions/{revision}/files", get(review_files::browse))
         .route("/revisions/{revision}/patch", get(changes::download_patch))
         .route("/revisions/{revision}/approve", post(changes::approve))
         .route(

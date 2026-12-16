@@ -2162,6 +2162,23 @@ repositories = ["github:example/review-repo"]
     assert!(all_changes.contains("+proposed constraint"));
     assert!(all_changes.contains("value=\"all\" selected>All changes against"));
     assert!(!all_changes.contains("-first"));
+    assert!(all_changes.contains(&format!(
+        "href=\"/revisions/{second}/files?comparison=all\""
+    )));
+    assert!(!all_changes.contains("/assets/highlight.js"));
+    let source = review_page(format!("/revisions/{second}/files?comparison=previous")).await?;
+    assert!(source.contains("Changes since the last revision"));
+    assert!(source.contains("name: CI"));
+    assert!(source.contains("data-highlight-path=\".github/workflows/ci.yml\""));
+    assert!(source.contains("<details open>"));
+    assert!(source.contains("title=\"nested/z_language.rs\""));
+    assert!(source.contains("aria-current=\"page\""));
+    assert!(!source.contains("title=\"ADR.md\""));
+    assert!(!source.contains("title=\"link.txt\""));
+    let all_files = review_page(format!("/revisions/{second}/files?comparison=all")).await?;
+    assert!(all_files.contains("title=\"ADR.md\""));
+    assert!(all_files.contains("title=\"link.txt\""));
+    assert!(all_files.contains("?tab=changes&amp;comparison=all"));
     let checks = review_page(format!("/revisions/{second}?tab=checks")).await?;
     for (profile, title) in [
         ("builtin:plan-alignment", "Plan alignment"),
