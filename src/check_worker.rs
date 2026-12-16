@@ -994,16 +994,11 @@ async fn pi(
     Ok(result)
 }
 
-pub async fn explain_finding(
-    config: &Config,
-    check: &str,
-    finding: &Finding,
-) -> Result<String, &'static str> {
-    let input = json!({"check": check, "finding": finding});
+pub async fn explain_finding(config: &Config, input: &Value) -> Result<String, &'static str> {
     let profile = &config.finding_explanation;
     let answer = tokio::time::timeout(
         Duration::from_secs(profile.timeout_seconds.into()),
-        pi_answer(config, profile, &input, None, &profile.prompt),
+        pi_answer(config, profile, input, None, &profile.prompt),
     )
     .await
     .map_err(|_| "The explanation timed out. Try again.")?

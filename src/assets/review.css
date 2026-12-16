@@ -772,7 +772,11 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .agent-findings { display: grid; gap: .75rem; }
 .agent-findings a { text-decoration: underline; }
 .agent-finding-actions { display: flex; justify-content: flex-end; gap: .25rem; }
-.finding-explanation { display: flex; }
+.finding-explanation { display: flex; justify-content: flex-end; }
+.finding-overview.has-explanation { grid-template-columns: minmax(0, 1fr) auto; }
+.finding-overview.has-explanation > .finding-explanation { grid-column: 2; grid-row: 1; align-self: start; }
+.finding-overview.has-explanation > :not(.finding-explanation) { grid-column: 1; }
+.check-details-with-explanation > .finding-explanation { margin-bottom: .375rem; }
 .finding-explanation-trigger.btn {
   width: auto;
   height: auto;
@@ -786,14 +790,14 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   font-weight: 600;
   line-height: 1;
 }
-.finding-explanation-panel:has(.finding-explanation-result:not(:empty)) {
-  margin-top: .75rem;
+.finding-explanation-panel:has(.finding-explanation-result:empty) { display: none; }
+.finding-explanation-panel {
+  margin-block-end: .75rem;
   padding: .625rem .75rem;
   border-radius: var(--radius);
   background: var(--muted);
 }
-.finding-explanation-panel:has(.finding-explanation-result:empty) > strong { display: none; }
-.finding-explanation-result:not(:empty) { margin-top: .25rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.finding-explanation-result { margin-top: .25rem; }
 .check-attribution {
   display: grid;
   grid-template-columns: minmax(5rem, .55fr) repeat(2, minmax(0, 1fr));
@@ -821,11 +825,11 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .duplicate-finding-body { padding: .75rem; border-top: 1px solid var(--border); }
 .duplicate-finding-body > :first-child { margin-top: 0; }
 .agent-findings > li > p, .duplicate-finding-body > p + p, .finding-evidence { margin-top: .375rem; }
-:is(.finding-evidence, .verification-note) > * + * { margin-top: .5rem; }
-:is(.finding-evidence, .verification-note) :is(ul, ol) { padding-inline-start: 1.25rem; }
-:is(.finding-evidence, .verification-note) ul { list-style: disc; }
-:is(.finding-evidence, .verification-note) ol { list-style: decimal; }
-:is(.finding-evidence, .verification-note) pre { overflow-x: auto; }
+:is(.finding-evidence, .verification-note, .finding-explanation-result) > * + * { margin-top: .5rem; }
+:is(.finding-evidence, .verification-note, .finding-explanation-result) :is(ul, ol) { padding-inline-start: 1.25rem; }
+:is(.finding-evidence, .verification-note, .finding-explanation-result) ul { list-style: disc; }
+:is(.finding-evidence, .verification-note, .finding-explanation-result) ol { list-style: decimal; }
+:is(.finding-evidence, .verification-note, .finding-explanation-result) pre { overflow-x: auto; }
 
 .verification-note { overflow-wrap: anywhere; }
 

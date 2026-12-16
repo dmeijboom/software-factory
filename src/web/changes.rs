@@ -451,6 +451,7 @@ fn finding_queue(
             ul.check-rows id="included-findings" {
                 @for group in groups {
                     @let pick = selectable && group.actionable;
+                    @let result = format!("finding-explanation-group-{}", group.id);
                     li.finding-group data-group=(group.id) {
                         @if pick {
                             input type="hidden" form="revision-feedback-form" name=(format!("group-{}", group.id)) value="yes";
@@ -463,7 +464,8 @@ fn finding_queue(
                                 (check_tag(if group.actionable { "failed" } else { "pending" }, &format!("{} {}", group.reports.len(), if group.reports.len() == 1 { "report" } else { "reports" })))
                             }
                             div.agent-check-details {
-                                div.finding-overview {
+                                div.finding-overview.has-explanation {
+                                    (super::finding_explanation::button(path, "group", &group.id.to_string(), &result))
                                     @if let Some(summary) = &group.summary {
                                         p { (summary) }
                                     } @else if let Some(report) = group.reports.first() && let Some(paragraph) = report.finding.evidence.split("\n\n").next() {
@@ -479,12 +481,12 @@ fn finding_queue(
                                         }
                                     }
                                 }
+                                (super::finding_explanation::panel(&result))
                                 ul.agent-findings {
                                     @for (i, report) in group.reports.iter().enumerate() {
                                         li.finding-report {
                                             @let check = &report.source.check;
                                             @let finding = &report.finding;
-                                            @let result = format!("finding-explanation-{check}-{}", report.source.index);
                                             details.agent-check {
                                                 summary.check-row {
                                                     span.check-chevron aria-hidden="true" {}
@@ -492,13 +494,8 @@ fn finding_queue(
                                                     (check_tag("advisory", finding.severity.label()))
                                                 }
                                                 div.agent-check-details.finding-report-body id=(format!("finding-source-{}-{i}", group.id)) tabindex="-1" {
-                                                    div.agent-finding-heading {
-                                                        strong { (&finding.title) }
-                                                        div.agent-finding-actions {
-                                                            (super::finding_explanation::button(path, check, report.source.index, &result))
-                                                        }
-                                                    }
-                                                    (finding_evidence(finding, patch, Some(&result)))
+                                                    strong { (&finding.title) }
+                                                    (finding_evidence(finding, patch))
                                                     @if let Some(source) = checks.iter().find(|source| source.kind == crate::checks::Kind::Agent && source.name == *check) {
                                                         (check_attribution(source))
                                                     }
@@ -810,6 +807,9 @@ fn agent_check(
             }
         }
     };
+    let explanation = explanation_path
+        .filter(|_| check.kind == crate::checks::Kind::Agent && !check.findings.is_empty());
+    let result_id = format!("finding-explanation-check-{}", check.name);
     html! {
         li {
             details.agent-check data-check-name=(&check.name) {
@@ -827,18 +827,17 @@ fn agent_check(
                         }
                     }
                 }
-                div.agent-check-details {
+                div.agent-check-details.check-details-with-explanation[explanation.is_some()] {
+                    @if let Some(path) = explanation {
+                        (super::finding_explanation::button(path, "check", &check.name, &result_id))
+                    }
                     @if let Some(error) = &check.error { p { (error) } }
                     @if check.status == Status::Passed && check.findings.is_empty() { p { "The reviewer reported no findings." } }
+                    @if explanation.is_some() { (super::finding_explanation::panel(&result_id)) }
                     @if !check.findings.is_empty() {
                         ul.agent-findings {
-                            @for (index, finding) in needs_action.into_iter().chain(follow_ups).chain(duplicates) {
+                            @for (_, finding) in needs_action.into_iter().chain(follow_ups).chain(duplicates) {
                                 @let duplicate = finding.disposition == Disposition::Duplicate;
-                                @let result = format!("finding-explanation-{}-{index}", check.name);
-                                @let explain = explanation_path.map(|path| super::finding_explanation::button(path, &check.name, index, &result));
-                                @let body = html! {
-                                    (finding_evidence(finding, patch, explain.as_ref().map(|_| result.as_str())))
-                                };
                                 li.duplicate-finding-row[duplicate] {
                                     @if duplicate {
                                         details.duplicate-finding {
@@ -848,8 +847,7 @@ fn agent_check(
                                                 (check_tag("skipped", "Duplicate"))
                                             }
                                             div.duplicate-finding-body {
-                                                @if let Some(explain) = explain { div.agent-finding-actions { (explain) } }
-                                                (body)
+                                                (finding_evidence(finding, patch))
                                             }
                                         }
                                     } @else {
@@ -861,10 +859,9 @@ fn agent_check(
                                                 } @else {
                                                     (check_tag("advisory", &format!("Follow-up · {}", finding.severity.label())))
                                                 }
-                                                @if let Some(explain) = explain { (explain) }
                                             }
                                         }
-                                        (body)
+                                        (finding_evidence(finding, patch))
                                     }
                                 }
                             }
@@ -892,7 +889,6 @@ fn check_attribution(check: &Check) -> maud::Markup {
 fn finding_evidence(
     finding: &crate::checks::Finding,
     patch: Option<(&str, &super::diff::Patch<'_>)>,
-    result: Option<&str>,
 ) -> maud::Markup {
     html! {
         @if let Some(change) = &finding.change_evidence { p.review-meta { "Change evidence: " (change) } }
@@ -906,12 +902,7 @@ fn finding_evidence(
         }
         @if let Some(adr) = &finding.adr { p.review-meta { "ADR: " (adr) } }
         div.finding-evidence { (crate::markdown::render_note(&finding.evidence)) }
-        @if let Some(result) = result {
-            div.finding-explanation-panel {
-                strong { "In plain English" }
-                div.finding-explanation-result id=(result) role="status" {}
-            }
-        }
+
     }
 }
 

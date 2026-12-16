@@ -4,7 +4,7 @@ use axum::{
     Extension, Form,
     extract::{Path, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::{Html, IntoResponse, Response},
 };
 use maud::{Markup, html};
 use serde::Deserialize;
@@ -27,20 +27,37 @@ impl Default for Slot {
 }
 
 #[derive(Deserialize)]
-pub(super) struct Selection {
+pub(super) struct CheckSelection {
     check: String,
-    index: usize,
 }
 
-pub(super) fn button(path: &str, check: &str, index: usize, result: &str) -> Markup {
+#[derive(Deserialize)]
+pub(super) struct GroupSelection {
+    group: usize,
+}
+
+enum Selection {
+    Check(String),
+    Group(usize),
+}
+
+pub(super) fn button(path: &str, field: &str, value: &str, result: &str) -> Markup {
     html! {
         form.finding-explanation method="post" action=(format!("{path}/explain-finding")) {
-            input type="hidden" name="check" value=(check);
-            input type="hidden" name="index" value=(index);
+            input type="hidden" name=(field) value=(value);
             button.btn.finding-explanation-trigger type="submit" data-variant="ghost" data-size="icon-sm"
-                aria-label="Explain finding in simple terms" title="Explain finding in simple terms" aria-controls=(result) {
+                aria-label="Explain this group in plain English" title="Explain this group in plain English" aria-controls=(result) {
                 "?"
             }
+        }
+    }
+}
+
+pub(super) fn panel(result: &str) -> Markup {
+    html! {
+        div.finding-explanation-panel {
+            strong { "In plain English" }
+            div.finding-explanation-result id=(result) role="status" {}
         }
     }
 }
@@ -50,9 +67,16 @@ pub(super) async fn plan(
     Path(id): Path<i64>,
     Extension(slot): Extension<Slot>,
     config: Option<Extension<Arc<Config>>>,
-    Form(selection): Form<Selection>,
+    Form(selection): Form<CheckSelection>,
 ) -> Response {
-    explain(db, RunOwner::Plan(id), slot, config, selection).await
+    explain(
+        db,
+        RunOwner::Plan(id),
+        slot,
+        config,
+        Selection::Check(selection.check),
+    )
+    .await
 }
 
 pub(super) async fn revision(
@@ -60,9 +84,16 @@ pub(super) async fn revision(
     Path(id): Path<i64>,
     Extension(slot): Extension<Slot>,
     config: Option<Extension<Arc<Config>>>,
-    Form(selection): Form<Selection>,
+    Form(selection): Form<GroupSelection>,
 ) -> Response {
-    explain(db, RunOwner::Revision(id), slot, config, selection).await
+    explain(
+        db,
+        RunOwner::Revision(id),
+        slot,
+        config,
+        Selection::Group(selection.group),
+    )
+    .await
 }
 
 async fn explain(
@@ -70,7 +101,7 @@ async fn explain(
     owner: RunOwner,
     slot: Slot,
     config: Option<Extension<Arc<Config>>>,
-    Selection { check, index }: Selection,
+    selection: Selection,
 ) -> Response {
     let Some(Extension(config)) = config else {
         return (
@@ -86,28 +117,33 @@ async fn explain(
         )
             .into_response();
     };
-    let finding = db
+    let evidence = db
         .run(move |conn| {
-            let finding = checks::list(conn, owner)?
-                .into_iter()
-                .find(|candidate| candidate.kind == Kind::Agent && candidate.name == check)
-                .and_then(|candidate| candidate.findings.into_iter().nth(index));
-            Ok(finding.map(|finding| (check, finding)))
+            let checks = checks::list(conn, owner)?;
+            if checks.iter().any(|check| check.status.pending()) {
+                return Ok(None);
+            }
+            Ok(match selection {
+                Selection::Check(name) => checks.into_iter()
+                    .find(|check| check.kind == Kind::Agent && check.name == name && !check.findings.is_empty())
+                    .map(|check| serde_json::json!({"check": check.name, "findings": check.findings})),
+                Selection::Group(id) => checks::finding_groups(&checks).into_iter()
+                    .find(|group| group.id == id)
+                    .map(|group| serde_json::json!(group)),
+            })
         })
         .await;
-    match finding {
-        Ok(Some((check, finding))) => {
-            match check_worker::explain_finding(&config, &check, &finding).await {
-                Ok(answer) => answer.into_response(),
-                Err(message) => (StatusCode::BAD_GATEWAY, message).into_response(),
-            }
-        }
-        Ok(None) => (StatusCode::NOT_FOUND, "Finding not found.").into_response(),
+    match evidence {
+        Ok(Some(evidence)) => match check_worker::explain_finding(&config, &evidence).await {
+            Ok(answer) => Html(crate::markdown::render_note(&answer).into_string()).into_response(),
+            Err(message) => (StatusCode::BAD_GATEWAY, message).into_response(),
+        },
+        Ok(None) => (StatusCode::NOT_FOUND, "Finding group not found.").into_response(),
         Err(error) => {
-            eprintln!("Could not load finding for explanation: {error}");
+            eprintln!("Could not load finding group for explanation: {error}");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not load the finding.",
+                "Could not load the finding group.",
             )
                 .into_response()
         }

@@ -29,15 +29,17 @@ mermaid.initialize({
   },
 });
 
-(async () => {
-  for (const [index, code] of Array.from(document.querySelectorAll('.plan-markdown pre > code.language-mermaid')).entries()) {
-    if (index >= 10) break;
+let diagramId = 0;
+async function renderReviewDiagrams(blocks, label, limit) {
+  blocks = Array.from(blocks).slice(0, limit);
+  for (const [offset, code] of blocks.entries()) {
+    const index = ++diagramId;
     const source = code.textContent;
     try {
       const { svg } = await mermaid.render(`plan-diagram-${index}`, source);
       const diagram = document.createElement('figure');
       diagram.className = 'plan-diagram';
-      const label = `Plan diagram ${index + 1}`;
+      const description = `${label} ${offset + 1}`;
       const caption = document.createElement('figcaption');
       caption.textContent = label;
       const hint = document.createElement('span');
@@ -54,9 +56,9 @@ mermaid.initialize({
       viewport.dataset.theme = darkDiagram ? 'dark' : 'light';
       viewport.tabIndex = 0;
       viewport.setAttribute('role', 'group');
-      viewport.setAttribute('aria-label', label);
+      viewport.setAttribute('aria-label', description);
       const image = document.createElement('img');
-      image.alt = label;
+      image.alt = description;
       // Mermaid's responsive SVG width can shrink the labels. Use its drawing dimensions instead.
       const drawing = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
       const bounds = drawing.viewBox?.baseVal;
@@ -92,4 +94,6 @@ mermaid.initialize({
       code.parentElement.before(notice);
     }
   }
-})();
+}
+
+renderReviewDiagrams(document.querySelectorAll('.plan-markdown pre > code.language-mermaid'), 'Plan diagram', 10);

@@ -3887,8 +3887,12 @@ case "$model" in *'"modelId":"explain"'*) ;; *) exit 1 ;; esac
 printf '%s\n' '{"type":"response","id":"model","success":true}'
 IFS= read -r input || exit 1
 case "$input" in *'Saved evidence'*) ;; *) exit 1 ;; esac
-case "$input" in *'Not the chosen finding'*|*'Private plan text'*) exit 1 ;; esac
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"The reviewer is worried about repeated retries. <example>"}]}}'
+case "$input" in
+  *reports*) case "$input" in *'Unrelated'*) exit 1 ;; *'Second report'*) ;; *) exit 1 ;; esac ;;
+  *) case "$input" in *'Minor issue'*) ;; *) exit 1 ;; esac ;;
+esac
+case "$input" in *'Private plan text'*) exit 1 ;; esac
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"**Why it matters:** Retries might never stop. <example>\n\n- Check the retry limit.\n\n```mermaid\nflowchart TD\nA --> B\n```"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
 IFS= read -r end || exit 0
 "#,
@@ -3908,53 +3912,98 @@ IFS= read -r end || exit 0
         conn.execute(
             "INSERT INTO checks (plan_version_id, kind, name, status, profile_json, git_dir, adr_paths_json, findings_json)
              VALUES (?1, 'agent', 'test-check', 'failed', '{}', '/repo/.git', '[]', ?2)",
-            rusqlite::params![id, r#"[{"severity":"low","title":"Not the chosen finding","evidence":"Minor issue","disposition":"follow_up"},{"severity":"high","title":"Missing retry limit","evidence":"Saved evidence"}]"#],
+            rusqlite::params![id, r#"[{"severity":"low","title":"Minor follow-up","evidence":"Minor issue","disposition":"follow_up"},{"severity":"high","title":"Missing retry limit","evidence":"Saved evidence"}]"#],
         )?;
+        conn.execute("INSERT INTO changes (id, ticket_id) VALUES (1, 'ticket-1')", [])?;
+        conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1, 1, ?1, 'revision', 'main', 'target', 'base', 'head')", [id])?;
+        conn.execute("INSERT INTO checks (revision_id, kind, name, status, profile_json, git_dir, adr_paths_json, findings_json) VALUES
+            (1, 'agent', 'test-check', 'failed', '{}', '', '[]', ?1),
+            (1, 'agent', 'second-check', 'passed', '{}', '', '[]', ?2)", rusqlite::params![
+                r#"[{"severity":"high","title":"Missing retry limit","evidence":"Saved evidence"},{"severity":"low","title":"Unrelated","evidence":"Another issue"}]"#,
+                r#"[{"severity":"high","title":"Second report","evidence":"Retries continue","disposition":"duplicate","duplicate_of":{"title":"Missing retry limit"}}]"#,
+            ])?;
         Ok(id)
     }).await?;
     let app = web::router(db.clone(), vec!["localhost".into()], None)
         .layer(axum::Extension(Arc::new(config)));
-    let response = app
-        .clone()
-        .oneshot(
-            Request::get(format!("/reviews/{id}"))
-                .header("host", "localhost")
-                .body(Body::empty())?,
-        )
-        .await?;
-    let page = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
-    let button = page.split("Missing retry limit").nth(1).unwrap_or_default();
-    assert!(button.contains("name=\"index\" value=\"1\""));
-    assert!(button.contains("aria-label=\"Explain finding in simple terms\""));
-    assert!(button.contains("aria-controls=\"finding-explanation-test-check-1\">?</button>"));
-    assert!(button.contains("id=\"finding-explanation-test-check-1\" role=\"status\""));
-
-    for (path, origin, index, expected) in [
-        ("reviews", "http://localhost", 1, StatusCode::OK),
-        ("reviews", "http://localhost", 2, StatusCode::NOT_FOUND),
-        ("revisions", "http://localhost", 1, StatusCode::NOT_FOUND),
-        ("reviews", "http://untrusted.test", 1, StatusCode::FORBIDDEN),
+    for (path, field, target, buttons) in [
+        (format!("/reviews/{id}"), "check", "test-check", 1),
+        ("/revisions/1".to_owned(), "group", "1", 2),
     ] {
         let response = app
             .clone()
             .oneshot(
-                Request::post(format!("/{path}/{id}/explain-finding"))
+                Request::get(path)
+                    .header("host", "localhost")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        let page = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
+        assert_eq!(
+            page.matches("Explain this group in plain English\" aria-controls=")
+                .count(),
+            buttons
+        );
+        assert!(page.contains(&format!("name=\"{field}\" value=\"{target}\"")));
+    }
+
+    for (path, origin, selection, expected) in [
+        (
+            format!("/reviews/{id}"),
+            "http://localhost",
+            "check=test-check",
+            StatusCode::OK,
+        ),
+        (
+            format!("/reviews/{id}"),
+            "http://localhost",
+            "check=missing",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/revisions/1".to_owned(),
+            "http://localhost",
+            "group=1",
+            StatusCode::OK,
+        ),
+        (
+            "/revisions/1".to_owned(),
+            "http://localhost",
+            "group=3",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("/reviews/{id}"),
+            "http://untrusted.test",
+            "check=test-check",
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post(format!("{path}/explain-finding"))
                     .header("host", "localhost")
                     .header("origin", origin)
                     .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from(format!("check=test-check&index={index}")))?,
+                    .body(Body::from(selection))?,
             )
             .await?;
         assert_eq!(response.status(), expected);
         if expected == StatusCode::OK {
             assert_eq!(
                 response.headers()["content-type"],
-                "text/plain; charset=utf-8"
+                "text/html; charset=utf-8"
             );
-            assert_eq!(
-                to_bytes(response.into_body(), 4096).await?,
-                "The reviewer is worried about repeated retries. <example>"
-            );
+            let html = String::from_utf8(to_bytes(response.into_body(), 4096).await?.to_vec())?;
+            for fragment in [
+                "<strong>Why it matters:</strong>",
+                "&lt;example&gt;",
+                "<li>Check the retry limit.</li>",
+                "class=\"language-mermaid\"",
+            ] {
+                assert!(html.contains(fragment), "missing {fragment}: {html}");
+            }
         }
     }
     let version = db.run(move |conn| store::get(conn, id)).await?;
