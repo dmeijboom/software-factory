@@ -1082,7 +1082,6 @@ main.shell:has(> .file-browser) {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding-bottom: 1rem;
 }
 
 main.shell:has(> .file-browser) > :not(.file-browser) { flex-shrink: 0; }
