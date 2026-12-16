@@ -31,6 +31,8 @@ nix run . -- --bind "$netbird_ip" --review-host dev-01.brain.hive
 
 Use the same `--review-host` (`AGENTS_REVIEW_HOST`), `--port` (`AGENTS_PORT`), and `--db` (`AGENTS_DB`) for the web and MCP processes so Pi returns the right URL. `--bind` (`AGENTS_BIND`) only affects the web listener. Make the DB path absolute if Pi starts in another repo.
 
+To also allow a trusted LAN, set `lan_bind` to the server's private LAN IPv4 address in the local Factory config (under `[web]` in `~/.config/software-factory/factory.toml`) and restart `factory-web`. With a non-loopback primary listener, Factory listens on that additional address at the same port and accepts its exact Host and same-origin requests. NetBird remains the canonical review URL, and MCP stays on loopback. Only enable this on a trusted network: LAN clients can read reviews and record decisions without authentication.
+
 ## Connect Pi in a ticket workspace
 
 From this checkout, run one reusable MCP server in a second terminal:

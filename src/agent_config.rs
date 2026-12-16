@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    net::Ipv4Addr,
     path::{Component, Path, PathBuf},
 };
 
@@ -368,6 +369,7 @@ pub struct FactoryConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct WebConfig {
     private_repos: Vec<String>,
+    pub lan_bind: Option<Ipv4Addr>,
 }
 
 impl WebConfig {
@@ -414,6 +416,10 @@ impl FactoryConfig {
                 .iter()
                 .all(|repo| crate::git::github_slug(repo).is_some()),
             "web.private_repos must contain GitHub owner/repo names"
+        );
+        ensure!(
+            web.lan_bind.is_none_or(|ip| ip.is_private()),
+            "web.lan_bind must be a private LAN IPv4 address"
         );
         let workflow = crate::workflow::Config::load(std::mem::take(&mut file.workflow))?;
         Ok(Self {

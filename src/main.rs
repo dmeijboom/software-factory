@@ -111,6 +111,24 @@ async fn main() -> anyhow::Result<()> {
             if args.review_host.is_none() {
                 allowed_hosts.push(authority("localhost"));
             }
+            let lan_listener =
+                if let Some(ip) = web_config.lan_bind.filter(|_| !args.bind.is_loopback()) {
+                    let host = authority(&ip.to_string());
+                    if !allowed_hosts.contains(&host) {
+                        allowed_hosts.push(host.clone());
+                    }
+                    if ip == args.bind || args.bind.is_unspecified() {
+                        None
+                    } else {
+                        let listener = TcpListener::bind((ip, args.port))
+                            .await
+                            .with_context(|| format!("binding LAN review listener on {host}"))?;
+                        eprintln!("Software Factory also listening on {host} (LAN)");
+                        Some(listener)
+                    }
+                } else {
+                    None
+                };
             if !args.bind.is_loopback() {
                 eprintln!("Warning: the review server has no authentication.");
             }
@@ -127,7 +145,14 @@ async fn main() -> anyhow::Result<()> {
             if let Some(config) = review_checks {
                 router = router.layer(axum::Extension(config));
             }
-            let served = axum::serve(listener, router).await;
+            let served = if let Some(lan) = lan_listener {
+                tokio::select! {
+                    result = axum::serve(listener, router.clone()) => result,
+                    result = axum::serve(lan, router) => result,
+                }
+            } else {
+                axum::serve(listener, router).await
+            };
             if let Some(worker) = worker {
                 worker.abort();
             }
