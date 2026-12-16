@@ -1168,6 +1168,11 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             "{path}"
         );
     }
+    let response = app
+        .clone()
+        .oneshot(request("/revisions/2/changes", Some("feedback=+"), origin)?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let feedback = Some("reviewer=Forged&feedback=Please+resubmit");
     for (path, origin, status) in [
         (
@@ -2537,7 +2542,7 @@ IFS= read -r end || exit 0
         .ok_or_else(|| anyhow::anyhow!("missing runner"))?;
     let submit_config = config.clone();
     let expected_head = head.clone();
-    let id = db.run(move |conn| {
+    let (first_id, next) = db.run(move |conn| {
         let input = |ticket: &str, head: &str, expected_revision: Option<i64>, key: &str| adoption::Submission {
             ticket_id: ticket.into(),
             worktree_root: root.to_string_lossy().into_owned(),
@@ -2567,21 +2572,76 @@ IFS= read -r end || exit 0
         assert!(matches!(adoption::submit(conn, input("ticket-2", &head, None, "other"), SubmittedRoot, None), Err(Error::Conflict(_))));
         let mut next = input("ticket-1", &head, Some(first.revision_id), "second");
         next.source.author_login = Some("octocat".into());
-        let latest = adoption::submit(conn, next, SubmittedRoot, Some(&submit_config))?;
-        let owner = store::RunOwner::Revision(latest.revision_id);
-        assert_eq!(latest.checks.len(), 4);
-        assert!(latest.checks.iter().all(|check| check.name != "builtin:plan-alignment" && check.status == Status::Queued));
-        check_worker::enqueue(conn, &submit_config, owner, root.to_str().ok_or(Error::NotFound)?)?;
-        assert_eq!(checks::list(conn, store::RunOwner::Revision(latest.revision_id))?.len(), 4);
-        assert!(matches!(revisions::decide(conn, first.revision_id, Decision::Approved, "Reviewer"), Err(Error::Conflict(_))));
-        assert!(revisions::get(conn, latest.revision_id)?.can_decide(latest.revision_id));
-        Ok(latest.revision_id)
+        Ok((first.revision_id, next))
     }).await?;
     let app = web::router(
         db.clone(),
         vec!["localhost".into()],
         Some("Reviewer".into()),
     );
+    let get = |path: String| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(path)
+                .header("host", "localhost")
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let response = get("/command-room".into()).await?;
+    let html = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
+    assert!(html.contains("The current revision is waiting for a review decision."));
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/revisions/{first_id}/changes"))
+                .header("host", "localhost")
+                .header("origin", "http://localhost")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from("feedback="))?,
+        )
+        .await?;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let reviewed = revisions::wait(&db, "ticket-1".into(), first_id, None, Duration::ZERO).await?;
+    assert_eq!(
+        reviewed.decision,
+        Decision::ChangesRequested {
+            feedback: String::new()
+        }
+    );
+    let response = get(format!("/revisions/{first_id}")).await?;
+    let html = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
+    assert!(html.contains("Changes requested"));
+    assert!(!html.contains("reviewer-feedback"));
+    let response = get("/command-room".into()).await?;
+    let html = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
+    assert!(html.contains("Nothing needs your attention right now."));
+    let id = db
+        .run(move |conn| {
+            let worktree = next.worktree_root.clone();
+            let latest = adoption::submit(conn, next, SubmittedRoot, Some(&submit_config))?;
+            let owner = store::RunOwner::Revision(latest.revision_id);
+            assert_eq!(latest.checks.len(), 4);
+            assert!(
+                latest
+                    .checks
+                    .iter()
+                    .all(|check| check.name != "builtin:plan-alignment"
+                        && check.status == Status::Queued)
+            );
+            check_worker::enqueue(conn, &submit_config, owner, &worktree)?;
+            assert_eq!(
+                checks::list(conn, store::RunOwner::Revision(latest.revision_id))?.len(),
+                4
+            );
+            assert!(matches!(
+                revisions::decide(conn, first_id, Decision::Approved, "Reviewer"),
+                Err(Error::Conflict(_))
+            ));
+            assert!(revisions::get(conn, latest.revision_id)?.can_decide(latest.revision_id));
+            Ok(latest.revision_id)
+        })
+        .await?;
     for (path, expected) in [
         ("/".into(), "<summary>Adopted PRs</summary>"),
         (format!("/revisions/{id}"), "Copy GitHub summary"),
@@ -2622,6 +2682,7 @@ IFS= read -r end || exit 0
         } else {
             assert!(body.contains(&expected_head));
             assert!(body.contains("Sync PR"));
+            assert!(body.contains("placeholder=\"Optional for adopted PRs\""));
             assert!(
                 body.contains("PR on GitHub</a><span class=\"review-meta\">(by octocat)</span>")
             );
@@ -2659,15 +2720,6 @@ IFS= read -r end || exit 0
         };
         assert_eq!(check.details.as_deref(), Some(expected));
     }
-    let get = |path: String| {
-        app.clone().oneshot(
-            Request::builder()
-                .uri(path)
-                .header("host", "localhost")
-                .body(Body::empty())
-                .unwrap(),
-        )
-    };
     let image = format!("/revisions/{id}/traceability.png");
     assert_eq!(get(image.clone()).await?.status(), StatusCode::CONFLICT);
     let response = app
@@ -2722,7 +2774,8 @@ IFS= read -r end || exit 0
     assert!(prompt.contains("file.txt"));
     assert!(prompt.contains("Repro: &lt;example&gt;"));
     assert!(prompt.contains("until I explicitly approve"));
-    assert!(prompt.contains("event COMMENT"));
+    assert!(prompt.contains("event REQUEST_CHANGES"));
+    assert!(prompt.contains("Do not submit a Comment (COMMENT) review"));
     for (path, disposition) in [
         (image, "inline"),
         (

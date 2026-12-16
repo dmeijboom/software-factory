@@ -252,15 +252,22 @@ pub enum Decision {
 impl Decision {
     pub fn request_changes(feedback: &str) -> Result<Self> {
         let feedback = feedback.trim();
-        if feedback.is_empty() || feedback.len() > 16_384 {
-            return Err(Error::Invalid(
-                "Feedback must be between 1 and 16,384 bytes.",
-            ));
-        }
+        validate_feedback(feedback, false)?;
         Ok(Self::ChangesRequested {
             feedback: feedback.to_owned(),
         })
     }
+}
+
+pub(crate) fn validate_feedback(feedback: &str, allow_empty: bool) -> Result<()> {
+    if (!allow_empty && feedback.is_empty()) || feedback.len() > 16_384 {
+        return Err(Error::Invalid(if allow_empty {
+            "Feedback must be at most 16,384 bytes."
+        } else {
+            "Feedback must be between 1 and 16,384 bytes."
+        }));
+    }
+    Ok(())
 }
 
 #[derive(Debug, JsonSchema, Serialize)]

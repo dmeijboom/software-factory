@@ -304,13 +304,17 @@ pub fn decide(
     reviewer: &str,
 ) -> Result<(), Error> {
     let reviewer = store::validate_actor(reviewer)?;
-    let (state, feedback) = match decision {
-        Decision::Approved => ("approved", None),
-        Decision::ChangesRequested { feedback } => ("changes_requested", Some(feedback)),
-        _ => return Err(Error::Invalid("Expected approval or requested changes.")),
-    };
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let revision = get(&tx, id)?;
+    let (state, feedback) = match &decision {
+        Decision::Approved => ("approved", None),
+        Decision::ChangesRequested { feedback } => {
+            let feedback = feedback.trim();
+            store::validate_feedback(feedback, revision.adoption.is_some())?;
+            ("changes_requested", Some(feedback))
+        }
+        _ => return Err(Error::Invalid("Expected approval or requested changes.")),
+    };
     if !revision.can_decide(id) {
         return Err(Error::Conflict(
             "Only the latest pending review can receive a decision, and any linked plan must still be approved.",
