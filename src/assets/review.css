@@ -515,7 +515,7 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   align-items: center;
   justify-content: space-between;
   gap: .375rem;
-  margin-top: .5rem;
+  padding-block: .5rem .875rem;
 }
 .history-pagination button[aria-disabled="true"] { opacity: .5; cursor: default; }
 .version-list small { margin-inline-start: .5rem; }
@@ -895,7 +895,7 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .revision-index { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding-inline: .875rem; }
 .commit-history li { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .25rem .75rem; padding-block: .5rem; }
 .commit-history li[hidden] { display: none; }
-.commit-history li + li { border-top: 1px solid var(--border); }
+.commit-history li:not([hidden]) ~ li:not([hidden]) { border-top: 1px solid var(--border); }
 .commit-subject { font-weight: 600; overflow-wrap: anywhere; }
 .commit-subject:hover { text-decoration: underline; }
 .commit-history .review-meta { margin-top: .2rem; font-size: .8125rem; }
