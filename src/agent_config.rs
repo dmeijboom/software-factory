@@ -16,6 +16,7 @@ pub struct Config {
     pub max_concurrent_checks: u32,
     pub workflows: Vec<Workflow>,
     pub publication_report: Profile,
+    pub finding_explanation: Profile,
     pub duplicate_review: Profile,
 }
 
@@ -650,6 +651,11 @@ impl Config {
             review_focus: None,
             path_globs: Vec::new(),
         };
+        let finding_explanation = Profile {
+            timeout_seconds: 60,
+            prompt: include_str!("prompts/explain-finding.md").into(),
+            ..publication_report.clone()
+        };
         let duplicate_review = Profile {
             model: file
                 .duplicate_review_model
@@ -670,6 +676,7 @@ impl Config {
             max_concurrent_checks,
             workflows,
             publication_report,
+            finding_explanation,
             duplicate_review,
         }))
     }

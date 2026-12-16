@@ -728,6 +728,27 @@ async fn pi(
     Ok(result)
 }
 
+pub async fn explain_finding(
+    config: &Config,
+    check: &str,
+    finding: &Finding,
+) -> Result<String, &'static str> {
+    let input = json!({"check": check, "finding": finding});
+    let profile = &config.finding_explanation;
+    let answer = tokio::time::timeout(
+        Duration::from_secs(profile.timeout_seconds.into()),
+        pi_answer(config, profile, &input, None, &profile.prompt),
+    )
+    .await
+    .map_err(|_| "The explanation timed out. Try again.")?
+    .map_err(|_| "The explanation agent could not respond. Try again.")?;
+    let answer = answer.trim();
+    if answer.is_empty() || answer.len() > 4096 {
+        return Err("The agent did not return a usable explanation. Try again.");
+    }
+    Ok(answer.to_owned())
+}
+
 async fn pi_answer(
     config: &Config,
     profile: &Profile,

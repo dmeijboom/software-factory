@@ -771,6 +771,29 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .agent-check-details { padding: .75rem; border-top: 1px solid var(--border); font-size: .875rem; overflow-wrap: anywhere; }
 .agent-findings { display: grid; gap: .75rem; }
 .agent-findings a { text-decoration: underline; }
+.agent-finding-actions { display: flex; justify-content: flex-end; gap: .25rem; }
+.finding-explanation { display: flex; }
+.finding-explanation-trigger.btn {
+  width: auto;
+  height: auto;
+  min-height: 1.25rem;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--muted-foreground);
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1;
+}
+.finding-explanation-panel:has(.finding-explanation-result:not(:empty)) {
+  margin-top: .75rem;
+  padding: .625rem .75rem;
+  border-radius: var(--radius);
+  background: var(--muted);
+}
+.finding-explanation-panel:has(.finding-explanation-result:empty) > strong { display: none; }
+.finding-explanation-result:not(:empty) { margin-top: .25rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .check-attribution {
   display: grid;
   grid-template-columns: minmax(5rem, .55fr) repeat(2, minmax(0, 1fr));

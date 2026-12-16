@@ -3737,3 +3737,97 @@ async fn review_stream_updates_only_checks_and_closes_when_finished() -> anyhow:
     assert!(stream.next().await.is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn finding_explanation_uses_saved_evidence_without_changing_review() -> anyhow::Result<()> {
+    use std::{os::unix::fs::PermissionsExt, sync::Arc};
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let pi = root.join("fake-pi");
+    std::fs::write(
+        &pi,
+        r#"#!/bin/sh
+case " $* " in *' --no-tools '*) ;; *) exit 1 ;; esac
+case "$*" in *ELI5*) ;; *) exit 1 ;; esac
+IFS= read -r model || exit 1
+case "$model" in *'"modelId":"explain"'*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"type":"response","id":"model","success":true}'
+IFS= read -r input || exit 1
+case "$input" in *'Saved evidence'*) ;; *) exit 1 ;; esac
+case "$input" in *'Not the chosen finding'*|*'Private plan text'*) exit 1 ;; esac
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"The reviewer is worried about repeated retries. <example>"}]}}'
+printf '%s\n' '{"type":"agent_settled","aborted":false}'
+IFS= read -r end || exit 0
+"#,
+    )?;
+    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o700))?;
+    let config_file = root.join("factory.toml");
+    std::fs::write(
+        &config_file,
+        format!("pi = {pi:?}\npi_agent_dir = {root:?}\nreview_model = 'fixture/explain'\n"),
+    )?;
+    let config = crate::agent_config::FactoryConfig::discover(Some(&config_file), None)?
+        .agents
+        .ok_or_else(|| anyhow::anyhow!("missing runner"))?;
+    let db = Store::open(root.join("factory.db"))?;
+    let id = db.run(|conn| {
+        let id = submit(conn, submission("explain", None, "Private plan text"))?.version;
+        conn.execute(
+            "INSERT INTO checks (plan_version_id, kind, name, status, profile_json, git_dir, adr_paths_json, findings_json)
+             VALUES (?1, 'agent', 'test-check', 'failed', '{}', '/repo/.git', '[]', ?2)",
+            rusqlite::params![id, r#"[{"severity":"low","title":"Not the chosen finding","evidence":"Minor issue","disposition":"follow_up"},{"severity":"high","title":"Missing retry limit","evidence":"Saved evidence"}]"#],
+        )?;
+        Ok(id)
+    }).await?;
+    let app = web::router(db.clone(), vec!["localhost".into()], None)
+        .layer(axum::Extension(Arc::new(config)));
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/reviews/{id}"))
+                .header("host", "localhost")
+                .body(Body::empty())?,
+        )
+        .await?;
+    let page = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
+    let button = page.split("Missing retry limit").nth(1).unwrap_or_default();
+    assert!(button.contains("name=\"index\" value=\"1\""));
+    assert!(button.contains("aria-label=\"Explain finding in simple terms\""));
+    assert!(button.contains("aria-controls=\"finding-explanation-test-check-1\">?</button>"));
+    assert!(button.contains("id=\"finding-explanation-test-check-1\" role=\"status\""));
+
+    for (path, origin, index, expected) in [
+        ("reviews", "http://localhost", 1, StatusCode::OK),
+        ("reviews", "http://localhost", 2, StatusCode::NOT_FOUND),
+        ("revisions", "http://localhost", 1, StatusCode::NOT_FOUND),
+        ("reviews", "http://untrusted.test", 1, StatusCode::FORBIDDEN),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/{path}/{id}/explain-finding"))
+                    .header("host", "localhost")
+                    .header("origin", origin)
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!("check=test-check&index={index}")))?,
+            )
+            .await?;
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::OK {
+            assert_eq!(
+                response.headers()["content-type"],
+                "text/plain; charset=utf-8"
+            );
+            assert_eq!(
+                to_bytes(response.into_body(), 4096).await?,
+                "The reviewer is worried about repeated retries. <example>"
+            );
+        }
+    }
+    let version = db.run(move |conn| store::get(conn, id)).await?;
+    assert_eq!(version.decision, Decision::Pending);
+    assert_eq!(version.checks[0].status, Status::Failed);
+    assert_eq!(version.checks[0].findings.len(), 2);
+    Ok(())
+}

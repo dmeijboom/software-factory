@@ -3,6 +3,7 @@ pub(crate) mod changes;
 mod command_room;
 pub(crate) mod components;
 mod diff;
+mod finding_explanation;
 mod live_checks;
 mod plan_attachments;
 mod review_files;
@@ -77,6 +78,18 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             "/revisions/{revision}/check-events",
             get(live_checks::revision),
         )
+        .route(
+            "/assets/finding-explanation.js",
+            get(async || js(include_str!("assets/finding-explanation.js"))),
+        )
+        .route(
+            "/reviews/{version}/explain-finding",
+            post(finding_explanation::plan),
+        )
+        .route(
+            "/revisions/{revision}/explain-finding",
+            post(finding_explanation::revision),
+        )
         .route("/reviews/{version}", get(review))
         .route(
             "/reviews/{version}/attachments/{position}",
@@ -109,6 +122,7 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             allowed_hosts,
             review_browser,
         ))
+        .layer(Extension(finding_explanation::Slot::default()))
         .layer(Extension(reviewer))
         .with_state(store)
 }

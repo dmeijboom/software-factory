@@ -312,11 +312,12 @@ pub(super) fn check_results(
         },
         html! {
             div {
+                script src="/assets/finding-explanation.js" defer {}
                 @if checks.is_empty() {
                     p.check-empty.review-meta { "No checks for this review." }
                 } @else {
                     ul.check-rows {
-                        @for check in &ordered { (agent_check(check, patch)) }
+                        @for check in &ordered { (agent_check(check, patch, (pending == 0).then_some(refresh))) }
                     }
                 }
                 @if let Some((pr_url, head)) = adopted_pr.filter(|_| !checks.iter().any(|check| check.name == crate::agent_config::DUPLICATE_REVIEW && check.status.pending())) {
@@ -623,18 +624,24 @@ fn check_badge(status: Status) -> (&'static str, &'static str) {
     }
 }
 
-fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) -> maud::Markup {
+fn agent_check(
+    check: &Check,
+    patch: Option<(&str, &super::diff::Patch<'_>)>,
+    explanation_path: Option<&str>,
+) -> maud::Markup {
     let (tone, label) = check_badge(check.status);
     let name = crate::agent_config::builtin_title(&check.name).unwrap_or(&check.name);
     let (needs_action, follow_ups): (Vec<_>, Vec<_>) = check
         .findings
         .iter()
-        .filter(|finding| finding.disposition != Disposition::Duplicate)
-        .partition(|finding| finding.disposition.needs_action());
+        .enumerate()
+        .filter(|(_, finding)| finding.disposition != Disposition::Duplicate)
+        .partition(|(_, finding)| finding.disposition.needs_action());
     let duplicates = check
         .findings
         .iter()
-        .filter(|finding| finding.disposition == Disposition::Duplicate);
+        .enumerate()
+        .filter(|(_, finding)| finding.disposition == Disposition::Duplicate);
     let follow_up_count = match follow_ups.len() {
         0 => None,
         1 => Some("1 follow-up".to_owned()),
@@ -676,8 +683,10 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                     @if check.status == Status::Passed && check.findings.is_empty() { p { "The reviewer reported no findings." } }
                     @if !check.findings.is_empty() {
                         ul.agent-findings {
-                            @for finding in needs_action.into_iter().chain(follow_ups).chain(duplicates) {
+                            @for (index, finding) in needs_action.into_iter().chain(follow_ups).chain(duplicates) {
                                 @let duplicate = finding.disposition == Disposition::Duplicate;
+                                @let result = format!("finding-explanation-{}-{index}", check.name);
+                                @let explain = explanation_path.map(|path| super::finding_explanation::button(path, &check.name, index, &result));
                                 @let body = html! {
                                     @if let Some(change) = &finding.change_evidence { p.review-meta { "Change evidence: " (change) } }
                                     @if let Some(path) = &finding.path {
@@ -690,6 +699,12 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                                     }
                                     @if let Some(adr) = &finding.adr { p.review-meta { "ADR: " (adr) } }
                                     div.finding-evidence { (crate::markdown::render_note(&finding.evidence)) }
+                                    @if explain.is_some() {
+                                        div.finding-explanation-panel {
+                                            strong { "In plain English" }
+                                            div.finding-explanation-result id=(&result) role="status" {}
+                                        }
+                                    }
                                 };
                                 li.duplicate-finding-row[duplicate] {
                                     @if duplicate {
@@ -699,15 +714,21 @@ fn agent_check(check: &Check, patch: Option<(&str, &super::diff::Patch<'_>)>) ->
                                                 strong { (finding.title) }
                                                 (check_tag("skipped", "Duplicate"))
                                             }
-                                            div.duplicate-finding-body { (body) }
+                                            div.duplicate-finding-body {
+                                                @if let Some(explain) = explain { div.agent-finding-actions { (explain) } }
+                                                (body)
+                                            }
                                         }
                                     } @else {
                                         div.agent-finding-heading {
                                             strong { (finding.title) }
-                                            @if finding.disposition.needs_action() {
-                                                (check_tag("advisory", finding.severity.label()))
-                                            } @else {
-                                                (check_tag("advisory", &format!("Follow-up · {}", finding.severity.label())))
+                                            div.agent-finding-actions {
+                                                @if finding.disposition.needs_action() {
+                                                    (check_tag("advisory", finding.severity.label()))
+                                                } @else {
+                                                    (check_tag("advisory", &format!("Follow-up · {}", finding.severity.label())))
+                                                }
+                                                @if let Some(explain) = explain { (explain) }
                                             }
                                         }
                                         (body)
