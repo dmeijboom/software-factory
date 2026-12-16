@@ -3892,7 +3892,7 @@ case "$input" in
   *) case "$input" in *'Minor issue'*) ;; *) exit 1 ;; esac ;;
 esac
 case "$input" in *'Private plan text'*) exit 1 ;; esac
-printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"**Why it matters:** Retries might never stop. <example>\n\n- Check the retry limit.\n\n```mermaid\nflowchart TD\nA --> B\n```"}]}}'
+printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"The app needs a **stopping point** when a request fails. <example>\n\nIf the server stays down, the app should give up. Instead, it might keep calling.\n\n```mermaid\nflowchart TD\nA[\"Server stays down\"] --> B[\"Expected: stop\"]\nA --> C[\"Possible: keep trying\"]\n```"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
 IFS= read -r end || exit 0
 "#,
@@ -3997,9 +3997,9 @@ IFS= read -r end || exit 0
             );
             let html = String::from_utf8(to_bytes(response.into_body(), 4096).await?.to_vec())?;
             for fragment in [
-                "<strong>Why it matters:</strong>",
+                "<strong>stopping point</strong>",
                 "&lt;example&gt;",
-                "<li>Check the retry limit.</li>",
+                "Instead, it might keep calling.",
                 "class=\"language-mermaid\"",
             ] {
                 assert!(html.contains(fragment), "missing {fragment}: {html}");
