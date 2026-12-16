@@ -1067,7 +1067,7 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .command-room-more:not([open]) .command-room-more-open { display: none; }
 
 main.shell:has(.file-browser-heading) {
-  width: min(105rem, calc(100% - 2rem));
+  width: min(88rem, calc(100% - 2rem));
 }
 
 .file-browser-heading,
@@ -1090,7 +1090,7 @@ main.shell:has(.file-browser-heading) {
 .file-browser-tree {
   border-inline-end: 1px solid var(--border);
   background: var(--canvas);
-  max-height: 75vh;
+  contain: size;
   overflow: auto;
   font-size: .8125rem;
 }
@@ -1126,15 +1126,29 @@ main.shell:has(.file-browser-heading) {
 .file-browser-tree small { font: .75rem ui-monospace, monospace; color: var(--muted-foreground); }
 .file-browser-view h2 { font-size: .875rem; overflow-wrap: anywhere; }
 .file-browser-snapshot { gap: .25rem .5rem; margin-top: .25rem; }
-.file-browser-code {
+.file-browser-search:not([hidden]) {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .375rem .5rem;
+  padding: .5rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.file-browser-search .input { flex: 1 1 12rem; min-width: 0; max-width: 20rem; }
+.file-browser-search-actions { display: flex; gap: .375rem; }
+.file-browser-code {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  grid-template-rows: minmax(min-content, 1fr);
+  justify-content: start;
   min-height: 10rem;
   max-height: 65vh;
   overflow: auto;
   tab-size: 4;
   font: .8125rem/1.6 ui-monospace, "DejaVu Sans Mono", "Liberation Mono", monospace;
 }
-.file-browser-code pre { flex: none; margin: 0; padding: .75rem 1rem; font: inherit; }
+.file-browser-code pre { margin: 0; padding: .75rem 1rem; font: inherit; }
 .file-browser-code code { font: inherit; }
 .file-browser-code .file-browser-lines {
   position: sticky;
@@ -1145,6 +1159,7 @@ main.shell:has(.file-browser-heading) {
   border-inline-end: 1px solid var(--border);
   user-select: none;
 }
+::highlight(review-file-match) { background: var(--warning-tint); color: var(--warning-ink); text-decoration: underline; }
 .file-browser-message { padding: 1rem; }
 .file-browser-code .hljs-comment, .file-browser-code .hljs-quote { color: var(--muted-foreground); }
 .file-browser-code :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta) { color: light-dark(#813b92, #e0a1ee); }
@@ -1157,5 +1172,5 @@ main.shell:has(.file-browser-heading) {
 
 @media (max-width: 42rem) {
   .file-browser { grid-template-columns: minmax(0, 1fr); }
-  .file-browser-tree { border-inline-end: 0; border-bottom: 1px solid var(--border); max-height: 30vh; }
+  .file-browser-tree { border-inline-end: 0; border-bottom: 1px solid var(--border); max-height: 30vh; contain: none; }
 }

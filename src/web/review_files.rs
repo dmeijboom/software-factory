@@ -7,7 +7,11 @@ use axum::{extract::Query, response::Html};
 use maud::{Markup, html};
 
 use super::{
-    Path, State, WebError, changes::Comparison, commit_chip, components::button_link, review_layout,
+    Path, State, WebError,
+    changes::Comparison,
+    commit_chip,
+    components::{ButtonStyle, button_link, submit_button},
+    review_layout,
 };
 use crate::{
     git::review_files::{self, File},
@@ -158,15 +162,23 @@ fn code_view(source: &str, path: &str) -> Markup {
         }
     }
     html! {
+        form.file-browser-search role="search" aria-label="Find in file" hidden {
+            label.visually-hidden for="file-browser-search" { "Find in file" }
+            input.input id="file-browser-search" type="search" placeholder="Find in file…" autocomplete="off" spellcheck="false" maxlength="256";
+            div.file-browser-search-actions {
+                (submit_button("Previous", ButtonStyle::CompactOutline, None, true))
+                (submit_button("Next", ButtonStyle::CompactOutline, None, true))
+            }
+            output.review-meta aria-live="polite" {}
+        }
         div.file-browser-code tabindex="0" role="region" aria-label="File contents" {
             @if !numbers.is_empty() {
                 pre.file-browser-lines aria-hidden="true" { (numbers) }
             }
             pre { code data-highlight-path=[highlight.then_some(path)] { (source) } }
         }
-        @if highlight {
-            script src="/assets/review-files.js" defer {}
-        } @else {
+        script src="/assets/review-files.js" defer {}
+        @if !highlight {
             p.file-browser-message.review-meta { "Syntax highlighting is disabled for large files." }
         }
     }
@@ -177,7 +189,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn displays_escaped_source_and_keeps_large_text_readable_without_scripts() {
+    fn displays_escaped_source_and_leaves_syntax_highlighting_off_for_very_long_files() {
         let small = code_view("<script>\n\n</script>\n", "example.html").into_string();
         assert!(small.contains("&lt;script&gt;\n\n&lt;/script&gt;"));
         assert!(small.contains(">1\n2\n3\n</pre>"));
@@ -186,7 +198,8 @@ mod tests {
         let source = "x\n".repeat(10_001);
         let large = code_view(&source, "main.rs").into_string();
         assert!(large.contains(&source));
-        assert!(!large.contains("/assets/review-files.js"));
+        assert!(!large.contains("data-highlight-path"));
+        assert!(large.contains("Find in file"));
     }
 
     #[test]
