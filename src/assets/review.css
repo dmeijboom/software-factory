@@ -1170,6 +1170,10 @@ main.shell:has(.file-browser-heading) {
 .file-browser-code .hljs-strong { font-weight: 700; }
 .file-browser-code .hljs-emphasis { font-style: italic; }
 
+@media (width > 42rem) {
+  .file-browser:not(:has(.file-browser-code)) { min-height: min(30rem, 65vh); }
+}
+
 @media (max-width: 42rem) {
   .file-browser { grid-template-columns: minmax(0, 1fr); }
   .file-browser-tree { border-inline-end: 0; border-bottom: 1px solid var(--border); max-height: 30vh; contain: none; }
