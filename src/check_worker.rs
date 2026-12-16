@@ -393,18 +393,7 @@ async fn run_report(store: Store, config: Arc<Config>, job: publication_reports:
     )
     .await
     .unwrap_or(Err("Publication report timed out."))
-    .and_then(|text| {
-        let result =
-            parse_findings(&text).map_err(|_| "Pi returned an invalid publication report.")?;
-        match (
-            result.summary,
-            result.findings.is_empty(),
-            result.relevant_adrs.is_empty(),
-        ) {
-            (Some(summary), true, true) => Ok(summary),
-            _ => Err("Pi did not return a summary-only publication report."),
-        }
-    });
+    .and_then(|text| parse_publication_report(&text));
     let id = job.id;
     if let Err(error) = store
         .run(move |conn| publication_reports::finish(conn, id, result))
@@ -839,6 +828,39 @@ fn material_code_findings(result: &mut ReviewResult) {
     }
 }
 
+fn parse_publication_report(text: &str) -> Result<String, &'static str> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Report {
+        summary: String,
+        #[serde(default)]
+        findings: Vec<String>,
+    }
+
+    let invalid = "Pi returned an invalid publication report.";
+    if text.len() > 4096 {
+        return Err(invalid);
+    }
+    let text = text.trim();
+    let json = text
+        .strip_prefix("```json\n")
+        .or_else(|| text.strip_prefix("```\n"))
+        .and_then(|text| text.strip_suffix("\n```"))
+        .unwrap_or(text);
+    let Report { summary, findings } = serde_json::from_str(json).map_err(|_| invalid)?;
+    let summary = summary.trim();
+    if summary.is_empty() || summary.len() > 1024 {
+        return Err(invalid);
+    }
+    match findings.as_slice() {
+        [] => Ok(summary.to_owned()),
+        [signal] if !signal.trim().is_empty() && signal.len() <= 512 => {
+            Ok(format!("{summary}\n\n{}", signal.trim()))
+        }
+        _ => Err(invalid),
+    }
+}
+
 fn parse_findings(text: &str) -> Result<ReviewResult, &'static str> {
     let invalid = "Pi did not return valid review findings.";
     if text.len() > 64 * 1024 {
@@ -869,7 +891,26 @@ fn parse_findings(text: &str) -> Result<ReviewResult, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{duplicate_ids, material_code_findings, parse_findings};
+    use super::{duplicate_ids, material_code_findings, parse_findings, parse_publication_report};
+
+    #[test]
+    fn publication_report_accepts_fenced_json_and_one_tracking_signal() {
+        assert_eq!(
+            parse_publication_report("```json\n{\"summary\":\"Finished.\",\"findings\":[]}\n```"),
+            Ok("Finished.".into())
+        );
+        assert_eq!(
+            parse_publication_report(
+                r#"{"summary":"Finished.","findings":["Track rework rounds."]}"#
+            ),
+            Ok("Finished.\n\nTrack rework rounds.".into())
+        );
+        assert!(
+            parse_publication_report(r#"{"summary":"Finished.","findings":["One","Two"]}"#)
+                .is_err()
+        );
+        assert!(parse_publication_report(r#"{"summary":" "}"#).is_err());
+    }
 
     #[test]
     fn duplicate_references_must_point_directly_to_kept_findings() {

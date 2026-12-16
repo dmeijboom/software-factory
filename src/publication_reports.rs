@@ -21,10 +21,13 @@ pub struct Metrics {
     pub human_plan_cancellations: u32,
     /// Recorded decisions and cancellations, not untracked human work.
     pub human_interventions: u32,
-    /// Wall time through Factory recording publication, including wait time.
+    /// Wall time through Factory recording publication (or approval for legacy backfills), including wait time.
     pub elapsed_seconds: i64,
     /// True for older runs whose clock begins at the first saved submission.
     pub elapsed_from_first_submission: bool,
+    /// A legacy backfill with no publication timestamp ends at recorded approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elapsed_through_approval: bool,
 }
 
 #[derive(JsonSchema, Serialize)]
@@ -88,7 +91,7 @@ pub fn enqueue(
                 automatic_plan_revisions: row.get(2)?, automatic_code_revisions: row.get(3)?,
                 human_approvals, human_change_requests, human_plan_cancellations,
                 human_interventions: human_approvals + human_change_requests + human_plan_cancellations,
-                elapsed_seconds: row.get(7)?, elapsed_from_first_submission: row.get(8)?,
+                elapsed_seconds: row.get(7)?, elapsed_from_first_submission: row.get(8)?, elapsed_through_approval: false,
             })
         },
     )?;

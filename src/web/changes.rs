@@ -942,7 +942,7 @@ fn publication_report(report: Option<&Report>, refresh: &str) -> maud::Markup {
                     h3 { "Workflow metrics" }
                     dl.run-facts.retro-metrics {
                         div {
-                            dt { "Elapsed wall time" }
+                            dt { @if metrics.elapsed_through_approval { "Wall time through approval" } @else { "Elapsed wall time" } }
                             dd { (format!("{}h {}m {}s", seconds / 3600, seconds / 60 % 60, seconds % 60)) }
                         }
                         @for (label, count) in [
