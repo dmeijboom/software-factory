@@ -16,9 +16,9 @@ use tokio::{
 use crate::{
     agent_config::{
         ADR_REVIEW, Config, DUPLICATE_REVIEW, Event, MAX_TIMEOUT, Output, Profile, Repository,
-        Runner, Tool,
+        Runner, Tool, Workflow,
     },
-    checks::{Disposition, Finding, Severity, Status, decode, encode},
+    checks::{Check, Disposition, Finding, Kind, Severity, Status, decode, encode},
     git, publication_reports, revisions,
     store::{self, Error, RunOwner, Store},
 };
@@ -54,59 +54,98 @@ pub fn enqueue(
     } else {
         false
     };
-    let workflows = config.workflows.iter().filter(|workflow| {
-        workflow.event == event && !(without_plan && workflow.agent == "builtin:plan-alignment")
-    });
-    if workflows.clone().next().is_none() {
+    if !config
+        .workflows
+        .iter()
+        .any(|workflow| applies_to_event(workflow, event, without_plan))
+    {
         return Ok(());
     }
     let git_dir = git::common_dir(Path::new(root)).ok_or(Error::Invalid(
         "Could not identify the submitted Git repository.",
     ))?;
+    let snapshot: Option<(String, String)> = revision
+        .map(|id| {
+            conn.query_row(
+                "SELECT base_sha, head_sha FROM revisions WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+        .transpose()?;
+    let snapshot = snapshot
+        .as_ref()
+        .map(|(base, head)| (base.as_str(), head.as_str()));
+    for workflow in select(config, event, without_plan, root, &git_dir, snapshot)? {
+        if let (DUPLICATE_REVIEW, Some(revision)) = (workflow.agent.as_str(), revision) {
+            conn.execute(
+                "INSERT OR IGNORE INTO checks (revision_id, kind, name, status, profile_json, git_dir, adr_paths_json)
+                 SELECT ?1, 'agent', ?2, 'queued', ?3, ?4, '[]'
+                 WHERE EXISTS (SELECT 1 FROM checks WHERE revision_id = ?1 AND kind = 'agent' AND name <> ?2)",
+                params![revision, DUPLICATE_REVIEW, encode(&workflow.profile)?, git_dir.to_str()],
+            )?;
+        } else {
+            conn.execute("INSERT INTO checks (plan_version_id, revision_id, kind, name, status, profile_json, git_dir, adr_paths_json) SELECT ?1, ?2, 'agent', ?3, 'queued', ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM checks WHERE kind = 'agent' AND name = ?3 AND (plan_version_id = ?1 OR revision_id = ?2))", params![plan, revision, workflow.agent, encode(&workflow.profile)?, git_dir.to_str(), encode(&workflow.adr_paths)?])?;
+        }
+    }
+    Ok(())
+}
+
+fn applies_to_event(workflow: &Workflow, event: Event, without_plan: bool) -> bool {
+    workflow.event == event && !(without_plan && workflow.agent == "builtin:plan-alignment")
+}
+
+fn select<'a>(
+    config: &'a Config,
+    event: Event,
+    without_plan: bool,
+    root: &str,
+    git_dir: &Path,
+    snapshot: Option<(&str, &str)>,
+) -> Result<Vec<&'a Workflow>, Error> {
+    let workflows = config
+        .workflows
+        .iter()
+        .filter(|workflow| applies_to_event(workflow, event, without_plan));
+    if workflows.clone().next().is_none() {
+        return Ok(Vec::new());
+    }
     let github = workflows
         .clone()
         .flat_map(|workflow| &workflow.repositories)
         .any(|repo| matches!(repo, Repository::Github(_)))
-        .then(|| git::github_origin(&git_dir))
+        .then(|| git::github_origin(git_dir))
         .flatten();
     let mut matched = BTreeSet::new();
     let mut grouping = None;
+    let mut selected = Vec::new();
     for workflow in workflows {
         let applies = workflow.repositories.is_empty()
             || workflow.repositories.iter().any(|repo| match repo {
-                Repository::Local(path) => path == &git_dir,
+                Repository::Local(path) => path == git_dir,
                 Repository::Github(slug) => github.as_ref() == Some(slug),
             });
         if !applies || !matched.insert(&workflow.agent) {
             continue;
         }
         if workflow.agent == DUPLICATE_REVIEW {
-            grouping = Some(&workflow.profile);
+            grouping = Some(workflow);
             continue;
         }
         if !workflow.profile.path_globs.is_empty() {
-            let (base, head): (String, String) = conn.query_row(
-                "SELECT base_sha, head_sha FROM revisions WHERE id = ?1",
-                [revision],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            let (paths, _) = git::changed_paths(root, &base, &head, &workflow.profile.path_globs)
+            let (base, head) = snapshot.ok_or(Error::Invalid("Missing code review snapshot."))?;
+            let (paths, _) = git::changed_paths(root, base, head, &workflow.profile.path_globs)
                 .map_err(Error::Invalid)?;
             if paths.is_empty() {
                 continue;
             }
         }
-        conn.execute("INSERT INTO checks (plan_version_id, revision_id, kind, name, status, profile_json, git_dir, adr_paths_json) SELECT ?1, ?2, 'agent', ?3, 'queued', ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM checks WHERE kind = 'agent' AND name = ?3 AND (plan_version_id = ?1 OR revision_id = ?2))", params![plan, revision, workflow.agent, encode(&workflow.profile)?, git_dir.to_str(), encode(&workflow.adr_paths)?])?;
+        selected.push(workflow);
     }
-    if let (Some(revision), Some(profile)) = (revision, grouping) {
-        conn.execute(
-            "INSERT OR IGNORE INTO checks (revision_id, kind, name, status, profile_json, git_dir, adr_paths_json)
-             SELECT ?1, 'agent', ?2, 'queued', ?3, ?4, '[]'
-             WHERE EXISTS (SELECT 1 FROM checks WHERE revision_id = ?1 AND kind = 'agent' AND name <> ?2)",
-            params![revision, DUPLICATE_REVIEW, encode(profile)?, git_dir.to_str()],
-        )?;
+    if event == Event::RevisionSubmitted {
+        selected.extend(grouping);
     }
-    Ok(())
+    Ok(selected)
 }
 
 struct Job {
@@ -187,15 +226,7 @@ fn finish(
 ) -> Result<(), Error> {
     let (status, details, findings, error, adr_references) = match result {
         Ok(result) => (
-            if result
-                .findings
-                .iter()
-                .any(|finding| finding.disposition.needs_action())
-            {
-                Status::Failed
-            } else {
-                Status::Passed
-            },
+            review_status(&result.findings),
             result.summary,
             Some(encode(&result.findings)?),
             None,
@@ -316,6 +347,88 @@ fn duplicate_ids(text: &str, count: usize) -> Result<DuplicateResult, &'static s
     Ok(result)
 }
 
+async fn group_findings<T>(
+    config: &Config,
+    profile: &Profile,
+    reviews: &mut [(T, String, Vec<Finding>)],
+) -> Result<(String, BTreeSet<usize>), &'static str> {
+    let mut positions = Vec::new();
+    for (review, (_, _, findings)) in reviews.iter().enumerate() {
+        positions.extend((0..findings.len()).map(|finding| (review, finding)));
+    }
+    positions
+        .sort_by_key(|&(review, finding)| !reviews[review].2[finding].disposition.needs_action());
+    let grouped = if positions.is_empty() {
+        DuplicateResult {
+            duplicates: Vec::new(),
+            root_causes: Vec::new(),
+            summaries: Vec::new(),
+        }
+    } else {
+        let findings: Vec<_> = positions
+            .iter()
+            .enumerate()
+            .map(|(id, &(review, finding))| {
+                let (_, name, findings) = &reviews[review];
+                json!({"id": id, "check": name, "finding": findings[finding]})
+            })
+            .collect();
+        let text = pi_answer(
+            config,
+            profile,
+            &json!({"findings": findings}),
+            None,
+            &profile.prompt,
+        )
+        .await?;
+        duplicate_ids(&text, positions.len())?
+    };
+    let summary = format!("Duplicate findings flagged: {}.", grouped.duplicates.len());
+    let mut changed = BTreeSet::new();
+    for (id, cause) in grouped.root_causes {
+        let (review, finding) = positions[id];
+        reviews[review].2[finding].root_cause = Some(cause);
+        changed.insert(review);
+    }
+    for (id, summary) in grouped.summaries {
+        let (review, finding) = positions[id];
+        reviews[review].2[finding].root_cause_summary = Some(summary);
+    }
+    for (duplicate, kept) in grouped.duplicates {
+        let (review, finding) = positions[duplicate];
+        let (kept_review, kept_finding) = positions[kept];
+        let kept = &reviews[kept_review].2[kept_finding];
+        let identity = crate::checks::FindingIdentity {
+            source: Some(crate::checks::FindingSource {
+                check: reviews[kept_review].1.clone(),
+                index: kept_finding,
+            }),
+            title: kept.title.clone(),
+            path: kept.path.clone(),
+        };
+        reviews[review].2[finding].disposition = Disposition::Duplicate;
+        reviews[review].2[finding].duplicate_of = Some(identity);
+        changed.insert(review);
+    }
+    Ok((summary, changed))
+}
+
+fn grouped_status(findings: &[Finding]) -> Status {
+    if findings
+        .iter()
+        .all(|finding| finding.disposition == Disposition::Duplicate)
+    {
+        Status::Duplicate
+    } else if findings
+        .iter()
+        .any(|finding| finding.disposition.needs_action())
+    {
+        Status::Failed
+    } else {
+        Status::Passed
+    }
+}
+
 async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64) {
     let id = job.id;
     let result = async {
@@ -337,65 +450,7 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64)
             })
             .await
             .map_err(|_| "Could not load findings for duplicate review.")?;
-        let mut positions = Vec::new();
-        for (review, (_, _, findings)) in reviews.iter().enumerate() {
-            positions.extend((0..findings.len()).map(|finding| (review, finding)));
-        }
-        positions.sort_by_key(|&(review, finding)| {
-            !reviews[review].2[finding].disposition.needs_action()
-        });
-        let grouped = if positions.is_empty() {
-            DuplicateResult {
-                duplicates: Vec::new(),
-                root_causes: Vec::new(),
-                summaries: Vec::new(),
-            }
-        } else {
-            let findings: Vec<_> = positions
-                .iter()
-                .enumerate()
-                .map(|(id, &(review, finding))| {
-                    let (_, name, findings) = &reviews[review];
-                    json!({"id": id, "check": name, "finding": findings[finding]})
-                })
-                .collect();
-            let text = pi_answer(
-                config,
-                &job.profile,
-                &json!({"findings": findings}),
-                None,
-                &job.profile.prompt,
-            )
-            .await?;
-            duplicate_ids(&text, positions.len())?
-        };
-        let summary = format!("Duplicate findings flagged: {}.", grouped.duplicates.len());
-        let mut changed = BTreeSet::new();
-        for (id, cause) in grouped.root_causes {
-            let (review, finding) = positions[id];
-            reviews[review].2[finding].root_cause = Some(cause);
-            changed.insert(review);
-        }
-        for (id, summary) in grouped.summaries {
-            let (review, finding) = positions[id];
-            reviews[review].2[finding].root_cause_summary = Some(summary);
-        }
-        for (duplicate, kept) in grouped.duplicates {
-            let (review, finding) = positions[duplicate];
-            let (kept_review, kept_finding) = positions[kept];
-            let kept = &reviews[kept_review].2[kept_finding];
-            let identity = crate::checks::FindingIdentity {
-                source: Some(crate::checks::FindingSource {
-                    check: reviews[kept_review].1.clone(),
-                    index: kept_finding,
-                }),
-                title: kept.title.clone(),
-                path: kept.path.clone(),
-            };
-            reviews[review].2[finding].disposition = Disposition::Duplicate;
-            reviews[review].2[finding].duplicate_of = Some(identity);
-            changed.insert(review);
-        }
+        let (summary, changed) = group_findings(config, &job.profile, &mut reviews).await?;
         let updates: Vec<_> = reviews
             .into_iter()
             .enumerate()
@@ -423,13 +478,7 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64)
             params![id, status.as_str(), summary, error],
         )? == 1 {
             for (review, findings) in updates {
-                let status = if findings.iter().all(|finding| finding.disposition == Disposition::Duplicate) {
-                    Status::Duplicate
-                } else if findings.iter().any(|finding| finding.disposition.needs_action()) {
-                    Status::Failed
-                } else {
-                    Status::Passed
-                };
+                let status = grouped_status(&findings);
                 tx.execute("UPDATE checks SET status = ?2, findings_json = ?3, details = NULL WHERE id = ?1",
                     params![review, status.as_str(), encode(&findings)?])?;
             }
@@ -621,23 +670,8 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                     let peers = peer_reviews(conn, id, job.id)?;
                     (|| {
                         let (adrs, _) = snapshot_adrs(&job, &revision.root, Some(&revision.target_sha))?;
-                        let (paths, truncated) = git::changed_paths(
-                            &revision.root,
-                            &revision.base_sha,
-                            &revision.head_sha,
-                            &job.profile.path_globs,
-                        )?;
-                        let (diff, diff_incomplete) = git::agent_diff(
-                            &revision.root,
-                            &revision.base_sha,
-                            &revision.head_sha,
-                            &job.profile.path_globs,
-                        )?;
-                        let mut input = json!({"base": revision.base_sha, "head": revision.head_sha, "target": revision.target_sha,
-                            "changed_paths": paths, "changed_paths_truncated": truncated, "diff": diff, "diff_incomplete": diff_incomplete, "target_adrs": adrs, "verification": verification});
-                        if !peers.is_empty() {
-                            input["peer_reviews"] = json!(peers);
-                        }
+                        let mut input = revision_input(&revision.root, &revision.base_sha, &revision.head_sha, &revision.target_sha, &job.profile, adrs, &peers)?;
+                        input["verification"] = json!(verification);
                         if let Some(plan) = &revision.plan {
                             input["plan_version"] = json!(plan.version);
                             input["plan"] = json!(plan.plan);
@@ -704,6 +738,176 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
     Ok(result)
 }
 
+fn revision_input(
+    root: &str,
+    base: &str,
+    head: &str,
+    target: &str,
+    profile: &Profile,
+    adrs: Vec<Value>,
+    peers: &[Value],
+) -> Result<Value, &'static str> {
+    let (paths, truncated) = git::changed_paths(root, base, head, &profile.path_globs)?;
+    let (diff, diff_incomplete) = git::agent_diff(root, base, head, &profile.path_globs)?;
+    let mut input = json!({"base": base, "head": head, "target": target,
+        "changed_paths": paths, "changed_paths_truncated": truncated, "diff": diff, "diff_incomplete": diff_incomplete, "target_adrs": adrs});
+    if !peers.is_empty() {
+        input["peer_reviews"] = json!(peers);
+    }
+    Ok(input)
+}
+
+pub async fn review_snapshot(
+    config: &Config,
+    root: &str,
+    base: &str,
+    head: &str,
+    target: &str,
+) -> anyhow::Result<Vec<Check>> {
+    use futures_util::{StreamExt, stream};
+
+    let git_dir = git::common_dir(Path::new(root))
+        .ok_or_else(|| anyhow::anyhow!("Could not identify the Git repository."))?;
+    let git_dir_str = git_dir
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("Git directory is not UTF-8."))?;
+    let mut reviewers = select(
+        config,
+        Event::RevisionSubmitted,
+        true,
+        root,
+        &git_dir,
+        Some((base, head)),
+    )?;
+    let grouping = reviewers
+        .last()
+        .is_some_and(|workflow| workflow.agent == DUPLICATE_REVIEW)
+        .then(|| reviewers.pop())
+        .flatten();
+    if reviewers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let reviewers = &reviewers;
+    let mut completed: Vec<_> = stream::iter(reviewers.iter().copied().enumerate().map(
+        |(index, workflow)| async move {
+            let profile = &workflow.profile;
+            let result =
+                tokio::time::timeout(Duration::from_secs(profile.timeout_seconds.into()), async {
+                    let peers: Vec<_> = reviewers
+                        .iter()
+                        .filter(|peer| peer.agent != workflow.agent)
+                        .map(|peer| match &peer.profile.review_focus {
+                            Some(focus) => json!({"check": peer.agent, "focus": focus}),
+                            None => json!({"check": peer.agent}),
+                        })
+                        .collect();
+                    let (adrs, _) = read_adrs(root, target, &workflow.adr_paths, false)?;
+                    let mut input =
+                        revision_input(root, base, head, target, profile, adrs, &peers)?;
+                    input["review_kind"] = json!("planless");
+                    pi(config, profile, &input, git_dir_str, Some(head)).await
+                })
+                .await
+                .unwrap_or(Err("Agent run timed out."));
+            (index, review_check(workflow, result))
+        },
+    ))
+    .buffer_unordered(config.max_concurrent_checks as usize)
+    .collect()
+    .await;
+    completed.sort_by_key(|(index, _)| *index);
+    let mut checks: Vec<_> = completed.into_iter().map(|(_, check)| check).collect();
+
+    if let Some(workflow) = grouping {
+        let mut reviews: Vec<_> = checks
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, check)| !check.findings.is_empty())
+            .map(|(index, check)| {
+                (
+                    index,
+                    check.name.clone(),
+                    std::mem::take(&mut check.findings),
+                )
+            })
+            .collect();
+        let result = if reviews.is_empty() {
+            checks.push(Check {
+                status: Status::Skipped,
+                ..review_check(
+                    workflow,
+                    Ok(ReviewResult {
+                        summary: Some("No findings to group.".into()),
+                        findings: Vec::new(),
+                        relevant_adrs: Vec::new(),
+                        adr_references: BTreeMap::new(),
+                    }),
+                )
+            });
+            return Ok(checks);
+        } else {
+            tokio::time::timeout(
+                Duration::from_secs(workflow.profile.timeout_seconds.into()),
+                group_findings(config, &workflow.profile, &mut reviews),
+            )
+            .await
+            .unwrap_or(Err("Duplicate review timed out."))
+        };
+        for (review, (index, _, findings)) in reviews.into_iter().enumerate() {
+            if result
+                .as_ref()
+                .is_ok_and(|(_, changed)| changed.contains(&review))
+            {
+                checks[index].status = grouped_status(&findings);
+                checks[index].details = None;
+            }
+            checks[index].findings = findings;
+        }
+        checks.push(review_check(
+            workflow,
+            result.map(|(summary, _)| ReviewResult {
+                summary: Some(summary),
+                findings: Vec::new(),
+                relevant_adrs: Vec::new(),
+                adr_references: BTreeMap::new(),
+            }),
+        ));
+    }
+    Ok(checks)
+}
+
+fn review_check(workflow: &Workflow, result: Result<ReviewResult, &'static str>) -> Check {
+    let (status, details, findings, error) = match result {
+        Ok(result) => (
+            review_status(&result.findings),
+            result.summary,
+            result.findings,
+            None,
+        ),
+        Err(error) => (Status::Errored, None, Vec::new(), Some(error.into())),
+    };
+    Check {
+        name: workflow.agent.clone(),
+        kind: Kind::Agent,
+        status,
+        details,
+        model: Some(workflow.profile.model.clone()),
+        findings,
+        error,
+    }
+}
+
+fn review_status(findings: &[Finding]) -> Status {
+    if findings
+        .iter()
+        .any(|finding| finding.disposition.needs_action())
+    {
+        Status::Failed
+    } else {
+        Status::Passed
+    }
+}
+
 fn snapshot_adrs(
     job: &Job,
     root: &str,
@@ -716,12 +920,25 @@ fn snapshot_adrs(
         return Err("The recorded Git worktree is no longer in the configured repository.");
     }
     let commit = commit.ok_or("The recorded Git commit is missing.")?;
+    read_adrs(
+        root,
+        commit,
+        &job.adr_paths,
+        job.discover_adrs && job.adr_paths.is_empty(),
+    )
+}
+
+fn read_adrs(
+    root: &str,
+    commit: &str,
+    configured: &[String],
+    discover: bool,
+) -> Result<(Vec<Value>, bool), &'static str> {
     let mut adrs = Vec::new();
-    let discover = job.discover_adrs && job.adr_paths.is_empty();
     let (paths, mut truncated) = if discover {
         git::snapshot_adr_paths(root, commit)?
     } else {
-        (job.adr_paths.clone(), false)
+        (configured.to_vec(), false)
     };
     for path in paths {
         match git::snapshot_document(root, commit, &path) {

@@ -11,6 +11,7 @@ mod implementation;
 mod markdown;
 mod mcp;
 mod publication_reports;
+mod review_cli;
 mod revisions;
 mod store;
 mod web;
@@ -55,6 +56,8 @@ enum Command {
         #[arg(long)]
         no_worker: bool,
     },
+    /// Review a Git revision locally without the Factory server or database.
+    Review(review_cli::Args),
     /// Run the agent worker independently of the web server.
     Worker,
     /// Start the MCP server over standard input/output.
@@ -100,10 +103,14 @@ async fn main() -> anyhow::Result<()> {
         web: web_config,
         workflow,
     } = agent_config::FactoryConfig::discover(args.config.as_deref(), home.as_deref())?;
-    let store = store::Store::open(args.db.clone())
-        .with_context(|| format!("opening database {}", args.db.display()))?;
+    let open_store = || {
+        store::Store::open(args.db.clone())
+            .with_context(|| format!("opening database {}", args.db.display()))
+    };
     match command {
+        Command::Review(review) => review_cli::run(review, config).await?,
         Command::Web { no_worker } => {
+            let store = open_store()?;
             let listener = TcpListener::bind((args.bind, args.port))
                 .await
                 .context("binding review server")?;
@@ -159,6 +166,7 @@ async fn main() -> anyhow::Result<()> {
             served?;
         }
         Command::Worker => {
+            let store = open_store()?;
             if let Some(config) = config {
                 eprintln!("Software Factory agent worker running.");
                 check_worker::work(store, config).await;
@@ -167,8 +175,9 @@ async fn main() -> anyhow::Result<()> {
                 std::future::pending::<()>().await;
             }
         }
-        Command::Mcp => mcp::serve_stdio(store, base_url, config, workflow).await?,
+        Command::Mcp => mcp::serve_stdio(open_store()?, base_url, config, workflow).await?,
         Command::McpHttp { mcp_port } => {
+            let store = open_store()?;
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, mcp_port))
                 .await
                 .context("binding loopback MCP server")?;

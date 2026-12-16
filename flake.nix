@@ -48,12 +48,13 @@
                 ./Cargo.toml
                 ./Cargo.lock
                 ./src
+                ./tests
               ];
             };
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [ pkgs.pkg-config pkgs.makeBinaryWrapper ];
             TZDIR = "${pkgs.tzdata}/share/zoneinfo";
-            nativeCheckInputs = [ pkgs.git pkgs.difftastic ];
+            nativeCheckInputs = [ pkgs.git pkgs.difftastic pkgs.python3 ];
             FACTORY_TRACE_RENDERER = "${pkgs.librsvg}/bin/rsvg-convert";
             FACTORY_TRACE_FONTCONFIG = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
             buildInputs = [ pkgs.sqlite ];

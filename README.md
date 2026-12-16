@@ -135,6 +135,31 @@ The report agent uses `review_model` and compares the review trail with a bounde
 
 Revision status also returns `traceability_image_url` (`/revisions/{revision_id}/traceability.png`). This endpoint returns `409` unless the exact revision is the latest current human-approved revision. This includes planless revisions when their workflow requires human approval. The Pi skill requires a native GitHub attachment of that PNG when creating a PR; do not expose the private Factory service to GitHub. Reviewer names are configured Git attribution, not authenticated identities. Non-Nix installations need `rsvg-convert` on `PATH` and a fontconfig setup with DejaVu Sans.
 
+## Review a commit or GitHub PR from the CLI
+
+```sh
+software-factory --config /trusted/factory.toml review \
+  --repo /path/to/checkout --base origin/main --head HEAD --format markdown
+```
+
+`review` runs Pi directly with the configured reviewers, concurrency limit, and final grouping agent. It needs Git, Pi, and model credentials, but does not open SQLite, start a service, or use a shared worker. The command resolves both revisions and reviews the merge-base-to-head diff from a temporary checkout of the exact head, ignoring working-tree changes. No plan is required; the plan-alignment reviewer is not scheduled.
+
+Use `--format json` for the pinned commit IDs, per-check results, and grouped findings. `--format github-actions` appends Markdown to `GITHUB_STEP_SUMMARY` when set (otherwise it prints it), and emits one warning or notice per group when a source report points to a verified added line. Other groups still appear in the summary. Findings are advisory and do not fail the command. Agent errors, including a failed grouping run, produce a partial report and a nonzero exit status.
+
+For GitHub Actions, install the binary and Pi from trusted sources, supply the review config and credentials from outside the PR checkout, and fetch enough history to resolve the PR's exact base and head SHAs. With those prerequisites in place, the review step can use:
+
+```yaml
+- name: Factory code review
+  env:
+    BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  run: |
+    software-factory --config "$RUNNER_TEMP/factory.toml" review \
+      --base "$BASE_SHA" --head "$HEAD_SHA" --format github-actions
+```
+
+No PR write permission is needed. Only send source to an approved model provider. Do not execute code or load configuration from an untrusted PR in a job that holds review credentials; do not expose credentials to fork jobs.
+
 ## Adopt an existing GitHub PR
 
 On the web **Overview**, select **Adopt GitHub PR** and paste the PR URL. Factory reads the title, description and commit IDs with the host's authenticated GitHub CLI, and fetches the exact PR head and base into a managed checkout next to the database. Keep those checkouts when backing up the database. Use **Sync PR** on the latest review to fetch again. If the head or base changed, Factory opens a new revision and keeps the previous decision on its pinned snapshot. If unchanged, it keeps the current revision and queues any applicable checks that have not yet been recorded. After approving the latest revision, use **View traceability image** or **Download PNG** to manually attach it to the original PR. Factory does not post to GitHub.

@@ -453,9 +453,7 @@ fn diff_preview(
     path_globs: &[String],
     budget: (usize, usize),
 ) -> Result<ReviewPreview, &'static str> {
-    use std::{io::BufReader, process::Stdio};
-
-    let mut child = revision_diff_command(
+    let mut command = revision_diff_command(
         root,
         base,
         head,
@@ -466,12 +464,18 @@ fn diff_preview(
             "--dst-prefix=b/",
             "--submodule=short",
         ],
-    )?
-    .args(path_globs.iter().map(|glob| format!(":(top,glob){glob}")))
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .spawn()
-    .map_err(|_| SNAPSHOT_UNAVAILABLE)?;
+    )?;
+    command.args(path_globs.iter().map(|glob| format!(":(top,glob){glob}")));
+    read_diff(command, budget)
+}
+
+fn read_diff(mut command: Command, budget: (usize, usize)) -> Result<ReviewPreview, &'static str> {
+    use std::{io::BufReader, process::Stdio};
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| SNAPSHOT_UNAVAILABLE)?;
     let preview = child
         .stdout
         .take()
@@ -488,6 +492,69 @@ fn diff_preview(
         return Err(SNAPSHOT_UNAVAILABLE);
     }
     preview
+}
+
+/// Return head-side line ranges backed by a bounded patch for this exact path.
+pub fn added_review_lines(
+    root: &str,
+    base: &str,
+    head: &str,
+    path: &str,
+) -> Vec<std::ops::Range<u32>> {
+    if path.chars().any(char::is_control)
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Vec::new();
+    }
+    let Ok(mut command) = revision_diff_command(
+        root,
+        base,
+        head,
+        &[
+            "--patch",
+            "--no-renames",
+            "--unified=0",
+            "--inter-hunk-context=0",
+            "--dst-prefix=b/",
+            "--submodule=short",
+        ],
+    ) else {
+        return Vec::new();
+    };
+    command.arg(format!(":(top,literal){path}"));
+    let Ok(preview) = read_diff(command, (128 * 1024, 2_000)) else {
+        return Vec::new();
+    };
+    let header = format!("+++ b/{path}");
+    preview
+        .files
+        .iter()
+        .filter(|file| {
+            file.notice.is_none()
+                && file
+                    .text
+                    .lines()
+                    .take_while(|line| !line.starts_with("@@ "))
+                    .any(|line| line.trim_end_matches('\t') == header)
+                && !file
+                    .text
+                    .lines()
+                    .take_while(|line| !line.starts_with("@@ "))
+                    .any(|line| {
+                        (line.starts_with("index ") && line.ends_with(" 160000"))
+                            || line == "new file mode 160000"
+                    })
+        })
+        .flat_map(|file| file.text.lines())
+        .filter_map(|line| {
+            let (_, range) = line.strip_prefix("@@ -")?.split_once(" +")?;
+            let (range, _) = range.split_once(" @@")?;
+            let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+            let start: u32 = start.parse().ok()?;
+            let count: u32 = count.parse().ok()?;
+            Some(start..start.checked_add(count)?)
+        })
+        .collect()
 }
 
 pub fn review_patch(root: &str, base: &str, head: &str) -> Result<std::fs::File, &'static str> {
@@ -527,6 +594,43 @@ fn snapshot_git(root: &str) -> Command {
         .env("GIT_NO_LAZY_FETCH", "1")
         .args(["--no-pager", "--no-replace-objects"]);
     command
+}
+
+pub fn review_commits(
+    root: &str,
+    target: &str,
+    head: &str,
+) -> anyhow::Result<(String, String, String)> {
+    use anyhow::{Context, ensure};
+    let resolve = |revision: &str, label: &str| -> anyhow::Result<String> {
+        let output = snapshot_git(root)
+            .args([
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{revision}^{{commit}}"),
+            ])
+            .output()
+            .context("running Git")?;
+        let sha = std::str::from_utf8(&output.stdout)?.trim_end();
+        ensure!(
+            output.status.success() && full_sha(sha),
+            "Could not resolve {label} to a Git commit."
+        );
+        Ok(sha.to_owned())
+    };
+    let target = resolve(target, "--base")?;
+    let head = resolve(head, "--head")?;
+    let output = snapshot_git(root)
+        .args(["merge-base", "--all", &target, &head])
+        .output()
+        .context("running Git merge-base")?;
+    let base = std::str::from_utf8(&output.stdout)?.trim_end();
+    ensure!(
+        output.status.success() && full_sha(base),
+        "Base and head must share exactly one Git merge base. Fetch more history if the checkout is shallow."
+    );
+    Ok((base.to_owned(), head, target))
 }
 
 pub fn worktree_head(root: &str) -> Result<String, crate::store::Error> {
