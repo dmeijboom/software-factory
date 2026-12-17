@@ -41,6 +41,9 @@ pub struct Args {
     repo: PathBuf,
     #[arg(long, value_enum, default_value = "markdown")]
     format: Format,
+    /// Also write the structured JSON report to this file, including on agent errors.
+    #[arg(long)]
+    json_report: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -81,6 +84,12 @@ pub async fn run(args: Args, config: Option<Config>) -> anyhow::Result<()> {
         checks,
         groups,
     };
+    if let Some(path) = args.json_report {
+        let file = std::fs::File::create(&path)
+            .with_context(|| format!("creating review report {}", path.display()))?;
+        serde_json::to_writer(file, &report)
+            .with_context(|| format!("writing review report {}", path.display()))?;
+    }
     let mut stdout = std::io::stdout().lock();
     match args.format {
         Format::Json => {

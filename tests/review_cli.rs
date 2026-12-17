@@ -92,6 +92,7 @@ sys.stdin.read()
     let config = dir.path().join("factory.toml");
     fs::write(&config, &settings)?;
     let summary = dir.path().join("summary.md");
+    let json_report = dir.path().join("review.json");
     let review = |format: &str, standalone: bool| {
         let mut command = if standalone {
             Command::new(env!("CARGO_BIN_EXE_factory-review"))
@@ -110,6 +111,9 @@ sys.stdin.read()
             .args(["--base", "target", "--head", "feature", "--repo"])
             .arg(&root)
             .args(["--format", format]);
+        if format == "github-actions" {
+            command.arg("--json-report").arg(&json_report);
+        }
         if !standalone {
             command.env_remove("AGENTS_PORT");
         }
@@ -151,6 +155,10 @@ sys.stdin.read()
         "{}",
         String::from_utf8_lossy(&actions.stderr)
     );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&json_report)?)?,
+        report
+    );
     let annotations = String::from_utf8(actions.stdout)?;
     assert_eq!(annotations.lines().count(), 1);
     assert!(annotations.starts_with(
@@ -162,9 +170,9 @@ sys.stdin.read()
     assert!(markdown.contains("**passed**"));
 
     fs::write(&config, settings.replace("fixture/group", "fixture/broken"))?;
-    let failed = review("json", true)?;
+    let failed = review("github-actions", true)?;
     assert!(!failed.status.success());
-    let report: Value = serde_json::from_slice(&failed.stdout)?;
+    let report: Value = serde_json::from_slice(&fs::read(&json_report)?)?;
     assert!(
         report["groups"]
             .as_array()
