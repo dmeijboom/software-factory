@@ -408,13 +408,84 @@ fn finding_queue(
     let groups = crate::checks::finding_groups(checks);
     let count = |status| checks.iter().filter(|check| check.status == status).count();
     let selectable = revision.can_decide(id);
+    let selected = revision.selected_groups(&groups);
+    let excluded = |group: &crate::checks::FindingGroup| {
+        group.actionable
+            && selected
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(&group.id))
+    };
+    let excluded_count = groups.iter().filter(|group| excluded(group)).count();
     let actionable = groups.iter().filter(|group| group.actionable).count();
     let summary = [
-        (actionable, "failed", "need action"),
+        (actionable - excluded_count, "failed", "need action"),
         (groups.len() - actionable, "pending", "follow-up"),
         (count(Status::Passed), "passed", "passed"),
         (count(Status::Skipped), "skipped", "skipped"),
     ];
+    let row = |group: &crate::checks::FindingGroup| {
+        html! {
+            @let pick = selectable && group.actionable;
+            @let result = format!("finding-explanation-group-{}", group.id);
+            li.finding-group data-group=(group.id) {
+                @if pick {
+                    input type="hidden" form="revision-feedback-form" name=(format!("group-{}", group.id)) value="yes";
+                    button.finding-pickup type="button" data-pickup data-title=(&group.root_cause) aria-label=(format!("Exclude from requested changes: {}", group.root_cause)) title="Exclude from requested changes" { "×" }
+                }
+                details.agent-check data-check-name=(format!("finding-group-{}", group.id)) {
+                    summary.check-row {
+                        span.check-chevron aria-hidden="true" {}
+                        span.check-description { strong { (&group.root_cause) } }
+                        @if excluded(group) { (check_tag("advisory", "Excluded")) } @else {
+                            (check_tag(if group.actionable { "failed" } else { "pending" }, &format!("{} {}", group.reports.len(), if group.reports.len() == 1 { "report" } else { "reports" })))
+                        }
+                    }
+                    div.agent-check-details {
+                        div.finding-overview.has-explanation {
+                            (super::finding_explanation::button(path, "group", &group.id.to_string(), &result))
+                            @if let Some(summary) = &group.summary {
+                                p { (summary) }
+                            } @else if let Some(report) = group.reports.first() && let Some(paragraph) = report.finding.evidence.split("\n\n").next() {
+                                (crate::markdown::render_note(paragraph))
+                            }
+                            p.finding-sources.review-meta {
+                                "Sources: "
+                                @for (i, report) in group.reports.iter().enumerate() {
+                                    @if i > 0 { " · " }
+                                    a href=(format!("#finding-source-{}-{i}", group.id)) {
+                                        (crate::agent_config::builtin_title(&report.source.check).unwrap_or(&report.source.check))
+                                    }
+                                }
+                            }
+                        }
+                        (super::finding_explanation::panel(&result))
+                        ul.agent-findings {
+                            @for (i, report) in group.reports.iter().enumerate() {
+                                li.finding-report {
+                                    @let check = &report.source.check;
+                                    @let finding = &report.finding;
+                                    details.agent-check {
+                                        summary.check-row {
+                                            span.check-chevron aria-hidden="true" {}
+                                            span.check-description { strong { (crate::agent_config::builtin_title(check).unwrap_or(check)) } }
+                                            (check_tag("advisory", finding.severity.label()))
+                                        }
+                                        div.agent-check-details.finding-report-body id=(format!("finding-source-{}-{i}", group.id)) tabindex="-1" {
+                                            strong { (&finding.title) }
+                                            (finding_evidence(finding, patch))
+                                            @if let Some(source) = checks.iter().find(|source| source.kind == crate::checks::Kind::Agent && source.name == *check) {
+                                                (check_attribution(source))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
     html! {
         script src="/assets/finding-explanation.js" defer {}
         div.finding-queue-heading {
@@ -436,6 +507,7 @@ fn finding_queue(
                 } @else {
                     "The workflow can pick up actionable findings automatically. "
                 }
+                input type="hidden" form="revision-feedback-form" name="finding-selection" value="yes";
                 "Actionable findings are included by default. Use × to leave one out of requested changes."
             }
         }
@@ -448,72 +520,20 @@ fn finding_queue(
         @if groups.is_empty() {
             p.check-empty.review-meta { "No findings for this review." }
         } @else {
-            ul.check-rows id="included-findings" {
-                @for group in groups {
-                    @let pick = selectable && group.actionable;
-                    @let result = format!("finding-explanation-group-{}", group.id);
-                    li.finding-group data-group=(group.id) {
-                        @if pick {
-                            input type="hidden" form="revision-feedback-form" name=(format!("group-{}", group.id)) value="yes";
-                            button.finding-pickup type="button" data-pickup data-title=(&group.root_cause) aria-label=(format!("Exclude from requested changes: {}", group.root_cause)) title="Exclude from requested changes" { "×" }
-                        }
-                        details.agent-check data-check-name=(format!("finding-group-{}", group.id)) {
-                            summary.check-row {
-                                span.check-chevron aria-hidden="true" {}
-                                span.check-description { strong { (&group.root_cause) } }
-                                (check_tag(if group.actionable { "failed" } else { "pending" }, &format!("{} {}", group.reports.len(), if group.reports.len() == 1 { "report" } else { "reports" })))
-                            }
-                            div.agent-check-details {
-                                div.finding-overview.has-explanation {
-                                    (super::finding_explanation::button(path, "group", &group.id.to_string(), &result))
-                                    @if let Some(summary) = &group.summary {
-                                        p { (summary) }
-                                    } @else if let Some(report) = group.reports.first() && let Some(paragraph) = report.finding.evidence.split("\n\n").next() {
-                                        (crate::markdown::render_note(paragraph))
-                                    }
-                                    p.finding-sources.review-meta {
-                                        "Sources: "
-                                        @for (i, report) in group.reports.iter().enumerate() {
-                                            @if i > 0 { " · " }
-                                            a href=(format!("#finding-source-{}-{i}", group.id)) {
-                                                (crate::agent_config::builtin_title(&report.source.check).unwrap_or(&report.source.check))
-                                            }
-                                        }
-                                    }
-                                }
-                                (super::finding_explanation::panel(&result))
-                                ul.agent-findings {
-                                    @for (i, report) in group.reports.iter().enumerate() {
-                                        li.finding-report {
-                                            @let check = &report.source.check;
-                                            @let finding = &report.finding;
-                                            details.agent-check {
-                                                summary.check-row {
-                                                    span.check-chevron aria-hidden="true" {}
-                                                    span.check-description { strong { (crate::agent_config::builtin_title(check).unwrap_or(check)) } }
-                                                    (check_tag("advisory", finding.severity.label()))
-                                                }
-                                                div.agent-check-details.finding-report-body id=(format!("finding-source-{}-{i}", group.id)) tabindex="-1" {
-                                                    strong { (&finding.title) }
-                                                    (finding_evidence(finding, patch))
-                                                    @if let Some(source) = checks.iter().find(|source| source.kind == crate::checks::Kind::Agent && source.name == *check) {
-                                                        (check_attribution(source))
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+            ul.check-rows id="included-findings" hidden[groups.len() == excluded_count] {
+                @for group in groups.iter().filter(|group| !excluded(group)) {
+                    (row(group))
+                }
+            }
+            @if excluded_count > 0 || (selectable && actionable > 0) {
+                details.review-details.excluded-findings id="excluded-findings" hidden[excluded_count == 0] {
+                    summary { span { "Excluded findings (" span data-excluded-count { (excluded_count) } ")" } }
+                    ul.check-rows {
+                        @for group in groups.iter().filter(|group| excluded(group)) { (row(group)) }
                     }
                 }
             }
             @if selectable && actionable > 0 {
-                details.review-details.excluded-findings id="excluded-findings" hidden {
-                    summary { span { "Excluded findings (" span data-excluded-count { "0" } ")" } }
-                    ul.check-rows {}
-                }
                 p.visually-hidden id="finding-selection-status" role="status" {}
             }
         }
@@ -1285,13 +1305,14 @@ pub(super) async fn request_changes(
         .collect::<Result<Vec<_>, _>>()?;
     groups.sort_unstable();
     groups.dedup();
+    let has_selection = fields.contains_key("finding-selection") || !groups.is_empty();
     db.run(move |conn| {
         revisions::decide_with_groups(
             conn,
             id,
             Decision::ChangesRequested { feedback },
             &reviewer,
-            &groups,
+            has_selection.then_some(groups.as_slice()),
         )
     })
     .await?;

@@ -60,6 +60,14 @@ pub struct Entry {
     pub head_sha: String,
 }
 
+const SELECTED_FINDINGS: &str =
+    "Address only these selected finding groups (see the reviewed revision for evidence):\n";
+const REVIEWER_NOTES: &str = "\n\nReviewer notes:\n";
+
+fn selection_line(group: &checks::FindingGroup) -> String {
+    format!("\n- Group {}: {}", group.id, group.root_cause)
+}
+
 pub struct Revision {
     pub follow_ups: Vec<crate::follow_ups::FollowUp>,
     pub plan: Option<Version>,
@@ -85,11 +93,31 @@ pub struct Revision {
     legacy_checks: Vec<Check>,
     pub submitted_at: String,
     pub feedback: Option<String>,
+    selected_groups: Option<Vec<usize>>,
     pub reviewed_by: Option<String>,
     pub decided_at: Option<String>,
 }
 
 impl Revision {
+    pub(crate) fn selected_groups(&self, groups: &[checks::FindingGroup]) -> Option<Vec<usize>> {
+        if let Some(selected) = &self.selected_groups {
+            return Some(selected.clone());
+        }
+        // Older browser decisions only recorded the selection in generated feedback.
+        let mut remaining = self.feedback.as_deref()?.strip_prefix(SELECTED_FINDINGS)?;
+        let mut selected = Vec::new();
+        for group in groups.iter().filter(|group| group.actionable) {
+            if let Some(rest) = remaining.strip_prefix(&selection_line(group))
+                && (rest.is_empty() || rest.starts_with('\n'))
+            {
+                selected.push(group.id);
+                remaining = rest;
+            }
+        }
+        (!selected.is_empty() && (remaining.is_empty() || remaining.starts_with(REVIEWER_NOTES)))
+            .then_some(selected)
+    }
+
     pub fn verification(&self) -> Option<Verification> {
         self.verification.clone().or_else(|| {
             if self.legacy_checks.is_empty() {
@@ -199,7 +227,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         adoption,
         fixing,
         revision_limit_reached,
-        policy, planless, automatic_revisions_used, automatic_rework,
+        policy, planless, automatic_revisions_used, automatic_rework, selected_groups,
     ) = conn
         .query_row(
             "SELECT r.change_id, r.plan_version_id, r.target_branch, r.target_sha, r.base_sha,
@@ -208,7 +236,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                 COALESCE(r.fixing_until > unixepoch(), 0), r.revision_limit_reached,
                 w.policy, r.workflow_ticket_id IS NOT NULL,
                 (SELECT COUNT(*) FROM revisions prior WHERE prior.change_id = r.change_id
-                    AND prior.number <= r.number AND prior.automatic_rework = 1), r.automatic_rework
+                    AND prior.number <= r.number AND prior.automatic_rework = 1), r.automatic_rework, r.selected_groups_json
          FROM revisions r JOIN changes c ON c.id = r.change_id
          JOIN tickets t ON t.id = c.ticket_id
          LEFT JOIN workflow_runs w ON w.ticket_id = t.id
@@ -244,6 +272,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                     r.get(17)?,
                     if matches!(r.get_ref(18)?, rusqlite::types::ValueRef::Null) { crate::workflow::Policy::default() } else { checks::decode(r, 18)? },
                     r.get(19)?, r.get(20)?, r.get(21)?,
+                    if matches!(r.get_ref(22)?, rusqlite::types::ValueRef::Null) { None } else { Some(checks::decode(r, 22)?) },
                 ))
             },
         )
@@ -294,6 +323,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         verification,
         submitted_at,
         feedback,
+        selected_groups,
         reviewed_by,
         decided_at,
     })
@@ -305,7 +335,7 @@ pub fn decide(
     decision: Decision,
     reviewer: &str,
 ) -> Result<(), Error> {
-    decide_with_groups(conn, id, decision, reviewer, &[])
+    decide_with_groups(conn, id, decision, reviewer, None)
 }
 
 pub(crate) fn decide_with_groups(
@@ -313,12 +343,12 @@ pub(crate) fn decide_with_groups(
     id: i64,
     mut decision: Decision,
     reviewer: &str,
-    selected_groups: &[usize],
+    selected_groups: Option<&[usize]>,
 ) -> Result<(), Error> {
     let reviewer = store::validate_actor(reviewer)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let revision = get(&tx, id)?;
-    if !selected_groups.is_empty() {
+    if let Some(selected_groups) = selected_groups {
         let Decision::ChangesRequested { feedback } = &mut decision else {
             return Err(Error::Invalid(
                 "Finding groups can only be selected when requesting changes.",
@@ -330,18 +360,23 @@ pub(crate) fn decide_with_groups(
             ));
         }
         let groups = checks::finding_groups(&revision.checks);
-        let mut selected = String::from(
-            "Address only these selected finding groups (see the reviewed revision for evidence):\n",
-        );
+        let mut selected = if selected_groups.is_empty() {
+            store::validate_feedback(feedback.trim(), revision.adoption.is_some())?;
+            String::from(
+                "All actionable finding groups were excluded. Address only the reviewer notes below.",
+            )
+        } else {
+            String::from(SELECTED_FINDINGS)
+        };
         for id in selected_groups {
             let group = groups
                 .iter()
                 .find(|group| group.id == *id && group.actionable)
                 .ok_or(Error::Invalid("Unknown or non-actionable finding group."))?;
-            selected.push_str(&format!("\n- Group {}: {}", group.id, group.root_cause));
+            selected.push_str(&selection_line(group));
         }
         if !feedback.trim().is_empty() {
-            selected.push_str("\n\nReviewer notes:\n");
+            selected.push_str(REVIEWER_NOTES);
             selected.push_str(feedback.trim());
         }
         *feedback = selected;
@@ -372,8 +407,8 @@ pub(crate) fn decide_with_groups(
     }
     tx.execute(
         "UPDATE revisions SET state = ?1, feedback = ?2, reviewed_by = ?3,
-                              decided_at = CURRENT_TIMESTAMP WHERE id = ?4",
-        params![state, feedback, reviewer, id],
+                              decided_at = CURRENT_TIMESTAMP, selected_groups_json = ?5 WHERE id = ?4",
+        params![state, feedback, reviewer, id, selected_groups.map(|groups| serde_json::json!(groups).to_string())],
     )?;
     tx.commit()?;
     Ok(())

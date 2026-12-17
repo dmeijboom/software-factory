@@ -2068,22 +2068,71 @@ repositories = ["github:example/review-repo"]
         vec!["127.0.0.1:8401".into()],
         Some("Reviewer".into()),
     );
+    let request_changes = |body: String| {
+        browser.clone().oneshot(
+            Request::post(format!("/revisions/{first}/changes"))
+                .header("host", "127.0.0.1:8401")
+                .header("origin", "http://127.0.0.1:8401")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+    assert!(page.contains("name=\"finding-selection\" value=\"yes\""));
+    let actionable = automatic
+        .finding_groups
+        .iter()
+        .filter(|group| group.actionable)
+        .count();
+    assert!(actionable > 1);
+    assert_eq!(
+        request_changes("finding-selection=yes&feedback=Add+a+case".into())
+            .await?
+            .status(),
+        StatusCode::SEE_OTHER
+    );
+    let page = review_page(format!("/revisions/{first}")).await?;
+    assert!(page.contains(&format!(
+        "Excluded findings (<span data-excluded-count>{actionable}</span>)"
+    )));
+    assert!(!page.contains("need action"));
+    db.run(move |conn| {
+        conn.execute(
+            "UPDATE revisions SET state = 'pending', feedback = NULL, reviewed_by = NULL,
+            decided_at = NULL, selected_groups_json = NULL WHERE id = ?1",
+            [first],
+        )?;
+        Ok(())
+    })
+    .await?;
     for (group, expected) in [
         (0, StatusCode::UNPROCESSABLE_ENTITY),
         (selection, StatusCode::SEE_OTHER),
     ] {
-        let response = browser
-            .clone()
-            .oneshot(
-                Request::post(format!("/revisions/{first}/changes"))
-                    .header("host", "127.0.0.1:8401")
-                    .header("origin", "http://127.0.0.1:8401")
-                    .header("content-type", "application/x-www-form-urlencoded")
-                    .body(Body::from(format!("group-{group}=yes&feedback=Add+a+case")))?,
-            )
-            .await?;
+        let response = request_changes(format!(
+            "finding-selection=yes&group-{group}=yes&feedback=Add+a+case"
+        ))
+        .await?;
         assert_eq!(response.status(), expected);
     }
+    let assert_exclusions = |page: &str| {
+        assert!(page.contains(">1 need action</span>"));
+        let (included, excluded) = page.split_once("id=\"excluded-findings\"").unwrap();
+        assert!(included.contains(&format!("data-group=\"{selection}\"")));
+        assert!(!excluded.contains(&format!("data-group=\"{selection}\"")));
+        assert_eq!(excluded.matches(">Excluded</span>").count(), actionable - 1);
+        assert!(!excluded.contains("data-pickup"));
+    };
+    assert_exclusions(&review_page(format!("/revisions/{first}")).await?);
+    db.run(move |conn| {
+        conn.execute(
+            "UPDATE revisions SET selected_groups_json = NULL WHERE id = ?1",
+            [first],
+        )?;
+        Ok(())
+    })
+    .await?;
+    assert_exclusions(&review_page(format!("/revisions/{first}")).await?);
     let Decision::ChangesRequested { feedback } = poll(first).await?.decision else {
         panic!("expected human feedback")
     };
