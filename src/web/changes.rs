@@ -186,11 +186,7 @@ pub(crate) fn review_status(
         {
             let label = if revision.checks.iter().any(|check| check.status.pending()) {
                 "Checking"
-            } else if revision
-                .checks
-                .iter()
-                .any(|check| matches!(check.status, Status::Failed | Status::Errored))
-            {
+            } else if revision.checks_need_attention() {
                 "Findings need attention"
             } else {
                 return ("complete", "Complete", "outline");
@@ -203,12 +199,7 @@ pub(crate) fn review_status(
         "Checking"
     } else if revision.fixing {
         "Agent revising"
-    } else if revision.revision_limit_reached
-        || revision
-            .checks
-            .iter()
-            .any(|check| matches!(check.status, Status::Failed | Status::Errored))
-    {
+    } else if revision.checks_need_attention() {
         "Review needed"
     } else {
         "Ready for review"
@@ -415,28 +406,45 @@ fn finding_queue(
                 .as_ref()
                 .is_some_and(|ids| !ids.contains(&group.id))
     };
-    let excluded_count = groups.iter().filter(|group| excluded(group)).count();
+    let dismissed = |group: &crate::checks::FindingGroup| revision.dismissed_group(group.id);
+    let excluded_count = groups
+        .iter()
+        .filter(|group| excluded(group) && !dismissed(group))
+        .count();
+    let dismissed_count = groups.iter().filter(|group| dismissed(group)).count();
     let actionable = groups.iter().filter(|group| group.actionable).count();
     let summary = [
-        (actionable - excluded_count, "failed", "need action"),
+        (
+            actionable - excluded_count - dismissed_count,
+            "failed",
+            "need action",
+        ),
         (groups.len() - actionable, "pending", "follow-up"),
         (count(Status::Passed), "passed", "passed"),
         (count(Status::Skipped), "skipped", "skipped"),
     ];
     let row = |group: &crate::checks::FindingGroup| {
         html! {
+            @let budget = revision.finding_budgets.iter().find(|row| row.group_id == group.id);
             @let pick = selectable && group.actionable;
+            @let form_id = format!("finding-dismissal-{}", group.id);
+            @let action = if dismissed(group) { "Undo dismissal" } else { "Dismiss issue" };
             @let result = format!("finding-explanation-group-{}", group.id);
             li.finding-group data-group=(group.id) {
-                @if pick {
+                @if pick && !dismissed(group) {
                     input type="hidden" form="revision-feedback-form" name=(format!("group-{}", group.id)) value="yes";
-                    button.finding-pickup type="button" data-pickup data-title=(&group.root_cause) aria-label=(format!("Exclude from requested changes: {}", group.root_cause)) title="Exclude from requested changes" { "×" }
+                }
+                @if pick && budget.is_some() {
+                    button.finding-pickup type="submit" form=(&form_id) name="dismissed" value=(if dismissed(group) { "false" } else { "true" }) aria-label=(format!("{action}: {}", group.root_cause)) title=(action) {
+                        (if dismissed(group) { "Undo" } else { "×" })
+                    }
                 }
                 details.agent-check data-check-name=(format!("finding-group-{}", group.id)) {
                     summary.check-row {
                         span.check-chevron aria-hidden="true" {}
                         span.check-description { strong { (&group.root_cause) } }
-                        @if excluded(group) { (check_tag("advisory", "Excluded")) } @else {
+                        @if dismissed(group) { (check_tag("advisory", "Dismissed")) }
+                        @else if excluded(group) { (check_tag("advisory", "Excluded")) } @else {
                             (check_tag(if group.actionable { "failed" } else { "pending" }, &format!("{} {}", group.reports.len(), if group.reports.len() == 1 { "report" } else { "reports" })))
                         }
                     }
@@ -447,6 +455,19 @@ fn finding_queue(
                                 p { (summary) }
                             } @else if let Some(report) = group.reports.first() && let Some(paragraph) = report.finding.evidence.split("\n\n").next() {
                                 (crate::markdown::render_note(paragraph))
+                            }
+                            @if let Some(budget) = budget {
+                                p.review-meta {
+                                    (format!("Issue #{} · {} · {}/{} attempts", budget.root_cause_id, budget.classification, budget.attempts, budget.budget))
+                                    @match budget.human_decision.as_deref() {
+                                        Some("requested") => { " · Fix requested by reviewer" }
+                                        Some("accepted") => { " · Accepted by reviewer" }
+                                        _ => {}
+                                    }
+                                    @if !budget.dismissed && budget.human_decision.as_deref() != Some("accepted") && !budget.available() { " · Human decision needed" }
+                                }
+                            } @else if group.actionable && revision.adoption.is_none() {
+                                p.review-meta { "No unambiguous retry budget for this finding." }
                             }
                             p.finding-sources.review-meta {
                                 "Sources: "
@@ -483,6 +504,9 @@ fn finding_queue(
                         }
                     }
                 }
+                @if pick && let Some(budget) = budget {
+                    form id=(&form_id) method="post" action=(format!("{path}/findings/{}/dismiss", budget.root_cause_id)) {}
+                }
             }
         }
     };
@@ -502,13 +526,15 @@ fn finding_queue(
             p.finding-pickup-hint.review-meta {
                 @if revision.workflow.finding_pickup == crate::workflow::FindingPickup::Human {
                     "Waiting for a human decision. "
-                } @else if revision.revision_limit_reached {
-                    "Automatic revision limit reached. "
+                } @else if revision.churn_paused {
+                    "Automatic rework paused: three recent automated revisions mostly introduced findings without reducing them. "
+                } @else if revision.workflow.max_automatic_revisions == 0 || !revision.finding_budgets.iter().any(|budget| budget.available()) {
+                    "No actionable finding has an available automatic retry. "
                 } @else {
                     "The workflow can pick up actionable findings automatically. "
                 }
                 input type="hidden" form="revision-feedback-form" name="finding-selection" value="yes";
-                "Actionable findings are included by default. Use × to leave one out of requested changes."
+                "Actionable findings are included by default. Use × to dismiss an issue across revisions."
             }
         }
         @for check in checks.iter().filter(|check| matches!(check.status, Status::Failed | Status::Errored) && check.findings.is_empty()) {
@@ -520,21 +546,26 @@ fn finding_queue(
         @if groups.is_empty() {
             p.check-empty.review-meta { "No findings for this review." }
         } @else {
-            ul.check-rows id="included-findings" hidden[groups.len() == excluded_count] {
-                @for group in groups.iter().filter(|group| !excluded(group)) {
+            ul.check-rows id="included-findings" hidden[groups.len() == excluded_count + dismissed_count] {
+                @for group in groups.iter().filter(|group| !excluded(group) && !dismissed(group)) {
                     (row(group))
                 }
             }
-            @if excluded_count > 0 || (selectable && actionable > 0) {
-                details.review-details.excluded-findings id="excluded-findings" hidden[excluded_count == 0] {
+            @if excluded_count > 0 {
+                details.review-details.excluded-findings id="excluded-findings" {
                     summary { span { "Excluded findings (" span data-excluded-count { (excluded_count) } ")" } }
                     ul.check-rows {
                         @for group in groups.iter().filter(|group| excluded(group)) { (row(group)) }
                     }
                 }
             }
-            @if selectable && actionable > 0 {
-                p.visually-hidden id="finding-selection-status" role="status" {}
+            @if dismissed_count > 0 {
+                details.review-details.excluded-findings id="dismissed-findings" {
+                    summary { "Dismissed issues (" (dismissed_count) ")" }
+                    ul.check-rows {
+                        @for group in groups.iter().filter(|group| dismissed(group)) { (row(group)) }
+                    }
+                }
             }
         }
     }
@@ -1062,7 +1093,6 @@ fn render(
                     } @else if let Some(content) = tab_content {
                         (content)
                     } @else {
-                        script src="/assets/finding-selection.js" defer {}
                         (super::live_checks::view(&path, &revision.checks, review_checks(id, revision, patch.as_ref())))
                         (verification(revision))
                         (discussion(revision, comments))
@@ -1078,7 +1108,6 @@ fn render(
                         details.review-details open {
                             summary id="decision" { "Record a decision" }
                             div {
-                                @if revision.revision_limit_reached { p { "Automatic revision limit reached." } }
                                 @if !has_reviewer { p { (MISSING_REVIEWER) } }
                                 @if !can_approve { p { "Approval requires readable Git snapshots with changes." } }
                             }
@@ -1277,6 +1306,28 @@ pub(super) async fn approve(
     Extension(reviewer): Extension<Option<String>>,
 ) -> Result<Redirect, WebError> {
     record(db, id, Decision::Approved, reviewer_identity(reviewer)?).await
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct FindingDismissal {
+    dismissed: bool,
+}
+
+pub(super) async fn dismiss_finding(
+    State(db): State<Store>,
+    Path((id, issue)): Path<(i64, i64)>,
+    Extension(reviewer): Extension<Option<String>>,
+    Form(input): Form<FindingDismissal>,
+) -> Result<Redirect, WebError> {
+    let reviewer = reviewer_identity(reviewer)?;
+    db.run(move |conn| revisions::dismiss_finding(conn, id, issue, &reviewer, input.dismissed))
+        .await?;
+    let anchor = if input.dismissed {
+        "dismissed-findings"
+    } else {
+        "finding-groups"
+    };
+    Ok(Redirect::to(&format!("/revisions/{id}#{anchor}")))
 }
 
 pub(super) async fn request_changes(

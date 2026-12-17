@@ -452,7 +452,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read the latest code revision for a ticket, including its decision, reviewed head and target, and whether its plan is still current and approved. Null revision means none was submitted."
+        description = "Read the latest code revision for a ticket. Stage automatic_rework means the current revision is eligible for per-finding rework; final approval is separate. Null revision means none was submitted."
     )]
     async fn get_revision_status(
         &self,

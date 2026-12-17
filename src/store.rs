@@ -358,6 +358,8 @@ impl Store {
             include_str!("migrations/duplicate_checks.sql"),
             include_str!("migrations/finding_outcomes.sql"), // Retired; keep recorded outcomes and migration numbering.
             include_str!("migrations/revision_finding_selection.sql"),
+            include_str!("migrations/review_issues.sql"),
+            include_str!("migrations/review_issue_dismissals.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -367,6 +369,9 @@ impl Store {
         }
         for migration in migrations.iter().skip(version as usize) {
             tx.execute_batch(migration)?;
+        }
+        if version < 28 {
+            crate::review_issues::seed(&tx)?;
         }
         if version < migrations.len() as i64
             && tx

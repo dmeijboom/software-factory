@@ -13,6 +13,7 @@ mod markdown;
 mod mcp;
 mod publication_reports;
 mod review_cli;
+mod review_issues;
 mod revisions;
 mod store;
 mod web;

@@ -1407,14 +1407,16 @@ case "$*" in
     printf '%s' "$prompt" | python3 -c '
 import json, sys
 input = json.loads(json.load(sys.stdin)["message"])
-assert list(input) == ["findings"]
+assert list(input) == ["findings", "known_issues"]
 ids = {row["finding"]["title"]: row["id"] for row in input["findings"]}
 pairs = []
 if "Helm finding" in ids:
     assert len(ids) == 13
     pairs = [[ids["OWASP finding"], ids["ADR conflict"]], [ids["Helm follow-up"], ids["Helm finding"]]]
     assert all(kept < duplicate for duplicate, kept in pairs)
-text = json.dumps({"duplicates": pairs, "root_causes": [[kept, "Shared cause " + str(i)] for i, (_, kept) in enumerate(pairs)], "summaries": [[kept, "Shared impact " + str(i)] for i, (_, kept) in enumerate(pairs)]})
+kept = {title: i for title, i in ids.items() if i not in {duplicate for duplicate, _ in pairs}}
+shared = {i: "Shared cause " + str(n) for n, (_, i) in enumerate(pairs)}
+text = json.dumps({"duplicates": pairs, "root_causes": [[i, shared.get(i, title)] for title, i in kept.items()], "summaries": [[i, "Shared impact " + str(n)] for n, (_, i) in enumerate(pairs)], "keys": [[i, "fixture|review|" + title.lower().replace(" ", "-")] for title, i in kept.items()]})
 print(json.dumps({"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":text}]}}))
 ' || exit 1
     printf '%s\n' '{"type":"agent_settled","aborted":false}'
@@ -1653,6 +1655,7 @@ repositories = ["github:example/review-repo"]
                         idempotency_key: &str,
                         head_sha: &str| revisions::Submission {
         automatic_rework: false,
+        addressed_root_cause_ids: vec![],
         title: expected_revision.map(|_| "Fix the forwarding regression".to_owned()),
         ticket_id: "ticket-1".into(),
         plan_version_id: Some(plan_version_id),
@@ -1939,7 +1942,6 @@ repositories = ["github:example/review-repo"]
     for (activity, badge) in [
         ("fixing", "Agent revising"),
         ("waiting", "Review needed"),
-        ("revision_limit", "Review needed"),
         ("fixing", "Agent revising"),
     ] {
         let response = review_watch(
@@ -1954,14 +1956,20 @@ repositories = ["github:example/review-repo"]
         let body = revision_page().await?;
         assert!(body.contains(&format!(">{badge}</span>")));
         assert!(overview_has(badge).await?);
-        assert_eq!(
-            body.contains("Automatic revision limit reached."),
-            activity == "revision_limit"
-        );
+        assert!(!body.contains("Automatic revision limit reached."));
     }
+    let legacy_activity = review_watch(
+        &db,
+        serde_json::json!({
+            "kind":"revision", "ticket_id":"ticket-1", "revision_id":first,
+            "check_cursor":"", "activity":"revision_limit",
+        }),
+    )
+    .await?;
+    assert_eq!(legacy_activity.0, StatusCode::UNPROCESSABLE_ENTITY);
     db.run(move |conn| {
         conn.execute(
-            "UPDATE revisions SET fixing_until = unixepoch() - 1 WHERE id = ?1",
+            "UPDATE revisions SET fixing_until = unixepoch() - 1, revision_limit_reached = 1 WHERE id = ?1",
             [first],
         )?;
         Ok(())
@@ -2034,9 +2042,18 @@ repositories = ["github:example/review-repo"]
         );
     }
     let poll = |id| revisions::wait(&db, "ticket-1".into(), id, None, Duration::ZERO);
+    assert!(
+        !revision_page()
+            .await?
+            .contains("Automatic revision limit reached.")
+    );
     let automatic = poll(first).await?;
     assert_eq!(automatic.decision, Decision::Pending);
     assert!(automatic.can_auto_revise);
+    assert_eq!(automatic.stage, "automatic_rework");
+    let wire = serde_json::to_value(&automatic)?;
+    assert!(wire.get("automatic_revisions_used").is_none());
+    assert!(wire["workflow"].get("max_automatic_revisions").is_none());
     let picked = automatic
         .finding_groups
         .iter()
@@ -2044,6 +2061,12 @@ repositories = ["github:example/review-repo"]
         .unwrap();
     let selection = picked.id;
     let expected_cause = picked.root_cause.clone();
+    let issue_id = automatic
+        .finding_budgets
+        .iter()
+        .find(|row| row.group_id == selection)
+        .expect("budget for selected finding")
+        .root_cause_id;
     db.run(move |conn| {
         // Simulate a saved human-pickup workflow and an older automatic round.
         conn.execute(
@@ -2062,7 +2085,7 @@ repositories = ["github:example/review-repo"]
     let page = review_page(format!("/revisions/{first}")).await?;
     assert!(page.contains("Waiting for a human decision"));
     assert!(page.contains(&format!("name=\"group-{selection}\" value=\"yes\"")));
-    assert!(page.contains(&format!("Exclude from requested changes: {expected_cause}")));
+    assert!(page.contains(&format!("Dismiss issue: {expected_cause}")));
     let browser = web::router(
         db.clone(),
         vec!["127.0.0.1:8401".into()],
@@ -2078,6 +2101,59 @@ repositories = ["github:example/review-repo"]
                 .unwrap(),
         )
     };
+    let dismissal = |dismissed: bool, origin: &str| {
+        browser.clone().oneshot(
+            Request::post(format!("/revisions/{first}/findings/{issue_id}/dismiss"))
+                .header("host", "127.0.0.1:8401")
+                .header("origin", origin)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!("dismissed={dismissed}")))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        dismissal(true, "http://wrong.invalid").await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        dismissal(true, "http://127.0.0.1:8401").await?.status(),
+        StatusCode::SEE_OTHER
+    );
+    let dismissed = poll(first).await?;
+    assert_eq!(dismissed.decision, Decision::Pending);
+    assert!(
+        dismissed
+            .finding_budgets
+            .iter()
+            .any(|row| row.root_cause_id == issue_id && row.dismissed && !row.available())
+    );
+    assert!(
+        !dismissed
+            .finding_groups
+            .iter()
+            .find(|row| row.id == selection)
+            .unwrap()
+            .actionable
+    );
+    let dismissed_page = review_page(format!("/revisions/{first}")).await?;
+    assert!(dismissed_page.contains("Dismissed issues (1)"));
+    assert!(dismissed_page.contains(&format!("Undo dismissal: {expected_cause}")));
+    assert!(!dismissed_page.contains(&format!("name=\"group-{selection}\" value=\"yes\"")));
+    assert_eq!(
+        request_changes(format!("finding-selection=yes&group-{selection}=yes"))
+            .await?
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        dismissal(false, "http://127.0.0.1:8401").await?.status(),
+        StatusCode::SEE_OTHER
+    );
+    assert!(
+        !review_page(format!("/revisions/{first}"))
+            .await?
+            .contains("Dismissed issues (1)")
+    );
     assert!(page.contains("name=\"finding-selection\" value=\"yes\""));
     let actionable = automatic
         .finding_groups
@@ -2121,7 +2197,7 @@ repositories = ["github:example/review-repo"]
         assert!(included.contains(&format!("data-group=\"{selection}\"")));
         assert!(!excluded.contains(&format!("data-group=\"{selection}\"")));
         assert_eq!(excluded.matches(">Excluded</span>").count(), actionable - 1);
-        assert!(!excluded.contains("data-pickup"));
+        assert!(!excluded.contains("finding-pickup"));
     };
     assert_exclusions(&review_page(format!("/revisions/{first}")).await?);
     db.run(move |conn| {
@@ -2210,12 +2286,12 @@ repositories = ["github:example/review-repo"]
             )?;
             assert_eq!(second.revision_id, retry.revision_id);
             assert_eq!(second.number, 2);
-            assert_eq!(second.automatic_revisions_used, 1);
             let mut automatic = request(plan, Some(second.revision_id), "automatic", &next_head);
             automatic.automatic_rework = true;
+            automatic.addressed_root_cause_ids = vec![issue_id];
             assert!(matches!(
                 submit_revision(conn, automatic, SubmittedRoot, &config),
-                Err(Error::Conflict(message)) if message.contains("automatic code revision limit")
+                Err(Error::Conflict(message)) if message.contains("requires finished, current findings")
             ));
             assert_eq!(
                 second.title.as_deref(),
@@ -2265,6 +2341,21 @@ repositories = ["github:example/review-repo"]
     worker.abort();
     other_worker.abort();
     let runs = result??;
+    let status = poll(second).await?;
+    assert!(
+        status.can_auto_revise,
+        "the historical count must not block new findings"
+    );
+    assert_eq!(status.stage, "automatic_rework");
+    assert!(
+        status
+            .finding_budgets
+            .iter()
+            .any(|row| row.root_cause_id == issue_id
+                && row.human_decision.as_deref() == Some("requested")
+                && row.attempts == 1
+                && row.budget == 10)
+    );
     assert_eq!(runs.len(), 13);
     assert_eq!(
         runs.last().and_then(|check| check.details.as_deref()),
@@ -3520,6 +3611,7 @@ async fn configurable_workflows_record_only_the_selected_human_gates() -> anyhow
                         verification: None,
                         checks: vec![],
                         automatic_rework: false,
+                        addressed_root_cause_ids: vec![],
                     },
                     SubmittedRoot,
                     ClientIdentity {

@@ -93,26 +93,29 @@ for (const options of [{ wake_on_findings: false }, { continue_workflow: false }
   });
 }
 
-test("shows the default 5-revision limit and still wakes for a human decision", async () => {
+test("shows a limit for plans only and still wakes for a human decision", async () => {
   const f = fixture();
-  const result = await f.watch({ revision_limit_reached: true });
-  assert.equal(f.requests[0].activity, "revision_limit");
+  const result = await f.watch({ kind: "plan", id: 3, revision_limit_reached: true });
+  assert.equal(f.requests[0].activity, undefined);
+  assert.equal(f.requests[0].wake_on_findings, false);
   assert.match(result.content[0].text, /5-revision limit reached/);
-  assert.equal(f.status(), "Revision 7 · Review needed");
+  assert.equal(f.status(), "Plan 3 · 5-revision limit reached. Please review manually.");
   f.settle();
   f.requests[0].resolve(checks("failed", "failed"));
   await setImmediate();
-  assert.equal(f.status(), "Revision 7 · Review needed");
+  assert.equal(f.status(), "Plan 3 · 5-revision limit reached. Please review manually.");
   assert.equal(f.messages.length, 0);
   f.requests[1].resolve(update("decided"));
   await setImmediate();
   assert.match(f.messages[0].content, /browser decision/);
   assert.match(f.messages[0].content, /If the current decision is changes requested/);
-  assert.match(f.messages[0].content, /keeps the cumulative ticket budget/);
-  assert.match(f.messages[0].content, /Plan review retains its separate round budget/);
+  assert.match(f.messages[0].content, /Code review uses per-finding retry budgets/);
+  assert.doesNotMatch(f.messages[0].content, /cumulative ticket budget/);
   assert.equal(f.status(), undefined);
 
-  await f.watch({ id: 8 });
+  await f.watch({ id: 8, revision_limit_reached: true });
+  assert.equal(f.requests[2].activity, undefined);
+  assert.equal(f.requests[2].wake_on_findings, true);
   f.settle();
   assert.match(f.status(), /Revision 8 · Loading/);
   f.requests[2].resolve(checks("failed"));
@@ -201,7 +204,7 @@ test("an active review watch suppresses implementation continuation", async () =
 
 test("finishes a check-only workflow without claiming a browser approval", async () => {
   const f = fixture();
-  await f.watch({ max_automatic_revisions: 0, revision_limit_reached: true });
+  await f.watch({ wake_on_findings: false });
   assert.equal(f.requests[0].wake_on_findings, false);
   f.settle();
   f.requests[0].resolve(update("workflow_finished", { stage: "complete" }));

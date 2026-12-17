@@ -165,7 +165,11 @@ enum Work {
 
 fn claim(conn: &mut Connection, limit: u32) -> Result<Option<Work>, Error> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute("UPDATE checks SET status = 'errored', error = 'Worker stopped before recording a result.', lease_until = NULL WHERE kind = 'agent' AND status = 'running' AND lease_until <= unixepoch()", [])?;
+    let expired = tx.prepare("UPDATE checks SET status = 'errored', error = 'Worker stopped before recording a result.', lease_until = NULL WHERE kind = 'agent' AND status = 'running' AND lease_until <= unixepoch() RETURNING id")?
+        .query_map([], |row| row.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in expired {
+        crate::review_issues::record_check(&tx, id)?;
+    }
     tx.execute("UPDATE publication_reports SET status = 'errored', error = 'Worker stopped before recording a result.', lease_until = NULL WHERE status = 'running' AND lease_until <= unixepoch()", [])?;
     // A follow-up check needs the preceding check's finished findings.
     let job = tx
@@ -220,7 +224,7 @@ fn claim(conn: &mut Connection, limit: u32) -> Result<Option<Work>, Error> {
 }
 
 fn finish(
-    conn: &Connection,
+    conn: &mut Connection,
     id: i64,
     result: Result<ReviewResult, &'static str>,
 ) -> Result<(), Error> {
@@ -236,11 +240,15 @@ fn finish(
         ),
         Err(error) => (Status::Errored, None, None, Some(error), None),
     };
-    conn.execute(
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if tx.execute(
         "UPDATE checks SET status = ?2, details = ?3, findings_json = ?4, error = ?5, adr_references_json = ?6, lease_until = NULL
         WHERE id = ?1 AND status = 'running' AND lease_until > unixepoch()",
         params![id, status.as_str(), details, findings, error, adr_references],
-    )?;
+    )? == 1 {
+        crate::review_issues::record_check(&tx, id)?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -303,6 +311,8 @@ struct DuplicateResult {
     root_causes: Vec<(usize, String)>,
     #[serde(default)]
     summaries: Vec<(usize, String)>,
+    #[serde(default)]
+    keys: Vec<(usize, String)>,
 }
 
 fn duplicate_ids(text: &str, count: usize) -> Result<DuplicateResult, &'static str> {
@@ -350,6 +360,26 @@ fn duplicate_ids(text: &str, count: usize) -> Result<DuplicateResult, &'static s
             );
         }
     }
+    let mut keys = BTreeSet::new();
+    for (id, key) in &result.keys {
+        if !causes.contains(id)
+            || !keys.insert(id)
+            || key.len() > 256
+            || key.split('|').count() != 3
+            || key.split('|').any(|part| {
+                part.is_empty()
+                    || !part.bytes().all(|byte| {
+                        byte.is_ascii_lowercase()
+                            || byte.is_ascii_digit()
+                            || b"-_./:".contains(&byte)
+                    })
+            })
+        {
+            return Err(
+                "Use one key per root cause ID: component|invariant|mechanism, with lowercase slugs and at most 256 bytes.",
+            );
+        }
+    }
     Ok(result)
 }
 
@@ -374,6 +404,7 @@ async fn group_findings<T>(
     config: &Config,
     profile: &Profile,
     reviews: &mut [(T, String, Vec<Finding>)],
+    known_issues: &[Value],
 ) -> Result<(String, BTreeSet<usize>), &'static str> {
     let mut positions = Vec::new();
     for (review, (_, _, findings)) in reviews.iter().enumerate() {
@@ -386,6 +417,7 @@ async fn group_findings<T>(
             duplicates: Vec::new(),
             root_causes: Vec::new(),
             summaries: Vec::new(),
+            keys: Vec::new(),
         }
     } else {
         let findings: Vec<_> = positions
@@ -396,7 +428,7 @@ async fn group_findings<T>(
                 json!({"id": id, "check": name, "finding": findings[finding]})
             })
             .collect();
-        let input = json!({"findings": findings});
+        let input = json!({"findings": findings, "known_issues": known_issues});
         request_grouping(positions.len(), |feedback| {
             let mut input = input.clone();
             async move {
@@ -418,6 +450,10 @@ async fn group_findings<T>(
     for (id, summary) in grouped.summaries {
         let (review, finding) = positions[id];
         reviews[review].2[finding].root_cause_summary = Some(summary);
+    }
+    for (id, key) in grouped.keys {
+        let (review, finding) = positions[id];
+        reviews[review].2[finding].root_cause_key = Some(key);
     }
     for (duplicate, kept) in grouped.duplicates {
         let (review, finding) = positions[duplicate];
@@ -475,7 +511,12 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64)
             })
             .await
             .map_err(|_| "Could not load findings for duplicate review.")?;
-        let (summary, changed) = group_findings(config, &job.profile, &mut reviews).await?;
+        let known_issues = store
+            .run(move |conn| crate::review_issues::matching_context(conn, revision))
+            .await
+            .map_err(|_| "Could not load prior review issue identities.")?;
+        let (summary, changed) =
+            group_findings(config, &job.profile, &mut reviews, &known_issues).await?;
         let updates: Vec<_> = reviews
             .into_iter()
             .enumerate()
@@ -507,6 +548,7 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64)
                 tx.execute("UPDATE checks SET status = ?2, findings_json = ?3, details = NULL WHERE id = ?1",
                     params![review, status.as_str(), encode(&findings)?])?;
             }
+            crate::review_issues::record(&tx, revision)?;
         }
         tx.commit()?;
         Ok(())
@@ -873,7 +915,7 @@ pub async fn review_snapshot(
         } else {
             tokio::time::timeout(
                 Duration::from_secs(workflow.profile.timeout_seconds.into()),
-                group_findings(config, &workflow.profile, &mut reviews),
+                group_findings(config, &workflow.profile, &mut reviews, &[]),
             )
             .await
             .unwrap_or(Err("Duplicate review timed out."))
@@ -1266,6 +1308,7 @@ fn parse_findings(text: &str) -> Result<ReviewResult, &'static str> {
                 || finding.duplicate_of.is_some()
                 || finding.root_cause.is_some()
                 || finding.root_cause_summary.is_some()
+                || finding.root_cause_key.is_some()
                 || !valid(&finding.title, 256)
                 || !valid(&finding.evidence, 4096)
                 || finding

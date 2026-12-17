@@ -73,10 +73,6 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             "/assets/live-checks.js",
             get(async || js(include_str!("assets/live-checks.js"))),
         )
-        .route(
-            "/assets/finding-selection.js",
-            get(async || js(include_str!("assets/finding-selection.js"))),
-        )
         .route("/reviews/{version}/check-events", get(live_checks::plan))
         .route(
             "/revisions/{revision}/check-events",
@@ -118,6 +114,10 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
         .route("/revisions/{revision}/files", get(review_files::browse))
         .route("/revisions/{revision}/patch", get(changes::download_patch))
         .route("/revisions/{revision}/approve", post(changes::approve))
+        .route(
+            "/revisions/{revision}/findings/{issue}/dismiss",
+            post(changes::dismiss_finding),
+        )
         .route(
             "/revisions/{revision}/changes",
             post(changes::request_changes),

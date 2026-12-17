@@ -73,7 +73,6 @@ pub struct Revision {
     pub plan: Option<Version>,
     pub workflow: crate::workflow::Policy,
     pub planless: bool,
-    pub automatic_revisions_used: u32,
     automatic_rework: bool,
     pub ticket_id: String,
     pub repo: String,
@@ -88,7 +87,8 @@ pub struct Revision {
     pub source_branch: Option<String>,
     pub checks: Vec<Check>,
     pub fixing: bool,
-    pub revision_limit_reached: bool,
+    pub finding_budgets: Vec<crate::review_issues::Budget>,
+    pub churn_paused: bool,
     verification: Option<Verification>,
     legacy_checks: Vec<Check>,
     pub submitted_at: String,
@@ -99,6 +99,21 @@ pub struct Revision {
 }
 
 impl Revision {
+    pub(crate) fn dismissed_group(&self, id: usize) -> bool {
+        self.finding_budgets
+            .iter()
+            .any(|budget| budget.group_id == id && budget.dismissed)
+    }
+
+    pub(crate) fn checks_need_attention(&self) -> bool {
+        self.checks.iter().any(|check| {
+            check.status == checks::Status::Errored
+                || (check.status == checks::Status::Failed && check.findings.is_empty())
+        }) || checks::finding_groups(&self.checks)
+            .iter()
+            .any(|group| group.actionable && !self.dismissed_group(group.id))
+    }
+
     pub(crate) fn selected_groups(&self, groups: &[checks::FindingGroup]) -> Option<Vec<usize>> {
         if let Some(selected) = &self.selected_groups {
             return Some(selected.clone());
@@ -226,17 +241,14 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         root,
         adoption,
         fixing,
-        revision_limit_reached,
-        policy, planless, automatic_revisions_used, automatic_rework, selected_groups,
+        policy, planless, automatic_rework, selected_groups,
     ) = conn
         .query_row(
             "SELECT r.change_id, r.plan_version_id, r.target_branch, r.target_sha, r.base_sha,
                 r.head_sha, r.source_branch, r.submitted_at, r.feedback,
                 r.reviewed_by, r.decided_at, r.verification_json, t.id, t.repo, t.root, r.adoption_json,
-                COALESCE(r.fixing_until > unixepoch(), 0), r.revision_limit_reached,
-                w.policy, r.workflow_ticket_id IS NOT NULL,
-                (SELECT COUNT(*) FROM revisions prior WHERE prior.change_id = r.change_id
-                    AND prior.number <= r.number AND prior.automatic_rework = 1), r.automatic_rework, r.selected_groups_json
+                COALESCE(r.fixing_until > unixepoch(), 0),
+                w.policy, r.workflow_ticket_id IS NOT NULL, r.automatic_rework, r.selected_groups_json
          FROM revisions r JOIN changes c ON c.id = r.change_id
          JOIN tickets t ON t.id = c.ticket_id
          LEFT JOIN workflow_runs w ON w.ticket_id = t.id
@@ -269,10 +281,9 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
                         Some(checks::decode(r, 15)?)
                     },
                     r.get(16)?,
-                    r.get(17)?,
-                    if matches!(r.get_ref(18)?, rusqlite::types::ValueRef::Null) { crate::workflow::Policy::default() } else { checks::decode(r, 18)? },
-                    r.get(19)?, r.get(20)?, r.get(21)?,
-                    if matches!(r.get_ref(22)?, rusqlite::types::ValueRef::Null) { None } else { Some(checks::decode(r, 22)?) },
+                    if matches!(r.get_ref(17)?, rusqlite::types::ValueRef::Null) { crate::workflow::Policy::default() } else { checks::decode(r, 17)? },
+                    r.get(18)?, r.get(19)?,
+                    if matches!(r.get_ref(20)?, rusqlite::types::ValueRef::Null) { None } else { Some(checks::decode(r, 20)?) },
                 ))
             },
         )
@@ -302,7 +313,6 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         follow_ups: crate::follow_ups::list(conn, &ticket_id)?,
         workflow: policy,
         planless,
-        automatic_revisions_used,
         automatic_rework,
         plan: plan_id.map(|id| store::get(conn, id)).transpose()?,
         ticket_id,
@@ -318,7 +328,8 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
         source_branch,
         checks,
         fixing,
-        revision_limit_reached,
+        finding_budgets: crate::review_issues::budgets(conn, id)?,
+        churn_paused: crate::review_issues::churn_paused(conn, id)?,
         legacy_checks,
         verification,
         submitted_at,
@@ -371,7 +382,9 @@ pub(crate) fn decide_with_groups(
         for id in selected_groups {
             let group = groups
                 .iter()
-                .find(|group| group.id == *id && group.actionable)
+                .find(|group| {
+                    group.id == *id && group.actionable && !revision.dismissed_group(group.id)
+                })
                 .ok_or(Error::Invalid("Unknown or non-actionable finding group."))?;
             selected.push_str(&selection_line(group));
         }
@@ -405,11 +418,40 @@ pub(crate) fn decide_with_groups(
             "No changes between the recorded base and head.",
         ));
     }
+    crate::review_issues::record(&tx, id)?;
+    crate::review_issues::decide(&tx, id, state == "approved", selected_groups)?;
     tx.execute(
         "UPDATE revisions SET state = ?1, feedback = ?2, reviewed_by = ?3,
                               decided_at = CURRENT_TIMESTAMP, selected_groups_json = ?5 WHERE id = ?4",
         params![state, feedback, reviewer, id, selected_groups.map(|groups| serde_json::json!(groups).to_string())],
     )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn dismiss_finding(
+    conn: &mut Connection,
+    id: i64,
+    issue: i64,
+    reviewer: &str,
+    dismissed: bool,
+) -> Result<(), Error> {
+    let reviewer = store::validate_actor(reviewer)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let revision = get(&tx, id)?;
+    if !revision.can_decide(id) || crate::workflow::checking(&revision.checks) {
+        return Err(Error::Conflict(
+            "Only the latest pending revision with finished checks can change a dismissal.",
+        ));
+    }
+    if !revision
+        .finding_budgets
+        .iter()
+        .any(|budget| budget.root_cause_id == issue)
+    {
+        return Err(Error::Invalid("Issue does not belong to this revision."));
+    }
+    crate::review_issues::set_dismissed(&tx, issue, id, &reviewer, dismissed)?;
     tx.commit()?;
     Ok(())
 }
@@ -488,6 +530,9 @@ pub struct Submission {
     /// True for a resubmission driven by automated findings.
     #[serde(default)]
     pub automatic_rework: bool,
+    /// Stable root-cause IDs actually addressed by an automatic revision. Required for automatic rework.
+    #[serde(default)]
+    pub addressed_root_cause_ids: Vec<i64>,
     /// Revision history label (1–120 characters, one line). Agents should supply a fresh title based on what changed since the previous revision, or summarize the initial implementation for a first submission. If omitted, history shows the commit subject.
     pub title: Option<String>,
     /// Stable Kaneo ticket ID.
@@ -520,6 +565,12 @@ pub struct Submission {
 }
 
 #[derive(schemars::JsonSchema, serde::Serialize)]
+pub struct ReviewWorkflow {
+    pub stages: Vec<crate::workflow::Stage>,
+    pub finding_pickup: crate::workflow::FindingPickup,
+}
+
+#[derive(schemars::JsonSchema, serde::Serialize)]
 pub struct Status {
     pub follow_ups: Vec<crate::follow_ups::FollowUp>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -529,12 +580,13 @@ pub struct Status {
     pub number: i64,
     pub plan_version_id: Option<i64>,
     pub plan_current_and_approved: bool,
-    pub workflow: crate::workflow::Policy,
+    pub workflow: ReviewWorkflow,
     pub review_current: bool,
     pub stage: &'static str,
     pub can_auto_revise: bool,
     pub finding_groups: Vec<checks::FindingGroup>,
-    pub automatic_revisions_used: u32,
+    pub finding_budgets: Vec<crate::review_issues::Budget>,
+    pub churn_paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adoption: Option<crate::adoption::Source>,
     pub checks: Vec<Check>,
@@ -596,7 +648,11 @@ fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
     let review_current = id == latest.id && revision.reviewable();
     let finished = !crate::workflow::checking(&revision.checks);
     let finding_groups = if finished {
-        checks::finding_groups(&revision.checks)
+        let mut groups = checks::finding_groups(&revision.checks);
+        for group in &mut groups {
+            group.actionable &= !revision.dismissed_group(group.id);
+        }
+        groups
     } else {
         Vec::new()
     };
@@ -604,9 +660,13 @@ fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
         && revision.adoption.is_none()
         && revision.workflow.finding_pickup == crate::workflow::FindingPickup::Automatic
         && finished
-        && finding_groups.iter().any(|group| group.actionable)
+        && revision
+            .finding_budgets
+            .iter()
+            .any(|budget| budget.available())
         && decision == Decision::Pending
-        && revision.automatic_revisions_used < revision.workflow.max_automatic_revisions;
+        && !revision.churn_paused
+        && revision.workflow.max_automatic_revisions != 0;
     let stage = if !review_current {
         "superseded"
     } else {
@@ -614,7 +674,8 @@ fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
             Decision::Approved => "approved",
             Decision::ChangesRequested { .. } => "implement",
             Decision::Cancelled { .. } => "cancelled",
-            Decision::Pending if crate::workflow::checking(&revision.checks) => "agent_review",
+            Decision::Pending if !finished => "agent_review",
+            Decision::Pending if can_auto_revise => "automatic_rework",
             Decision::Pending
                 if revision
                     .workflow
@@ -622,32 +683,27 @@ fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
             {
                 "approve_revision"
             }
-            Decision::Pending
-                if revision.checks.iter().any(|check| {
-                    matches!(
-                        check.status,
-                        checks::Status::Failed | checks::Status::Errored
-                    )
-                }) =>
-            {
-                "attention"
-            }
+            Decision::Pending if revision.checks_need_attention() => "attention",
             Decision::Pending => "complete",
         }
     };
     Ok(Status {
-        workflow: revision.workflow.clone(),
+        workflow: ReviewWorkflow {
+            stages: revision.workflow.stages.clone(),
+            finding_pickup: revision.workflow.finding_pickup,
+        },
         review_current,
         stage,
         can_auto_revise,
         finding_groups,
-        automatic_revisions_used: revision.automatic_revisions_used,
+        churn_paused: revision.churn_paused,
         title: entry.title.clone(),
         revision_id: id,
         current_revision_id: latest.id,
         number: entry.number,
         plan_version_id: entry.plan_version_id,
         plan_current_and_approved: revision.current_approved_plan(),
+        finding_budgets: revision.finding_budgets,
         run: revision.run,
         adoption: revision.adoption,
         worktree_root: revision.root,
@@ -791,6 +847,15 @@ pub fn submit(
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
         )
         .optional()?;
+    let mut targets = input.addressed_root_cause_ids;
+    targets.sort_unstable();
+    if input.automatic_rework == targets.is_empty()
+        || targets.windows(2).any(|pair| pair[0] == pair[1])
+    {
+        return Err(Error::Invalid(
+            "Specify distinct addressed root-cause IDs exactly when submitting automatic rework.",
+        ));
+    }
     if let Some((id, same_payload)) = retry {
         let saved = get(&tx, id)?;
         if !same_payload
@@ -798,6 +863,7 @@ pub fn submit(
             || saved.verification != input.verification
             || saved.run.agent != run.agent
             || saved.automatic_rework != input.automatic_rework
+            || (input.automatic_rework && crate::review_issues::attempted_ids(&tx, id)? != targets)
         {
             return Err(Error::Conflict(
                 "This revision idempotency key was already used with a different payload.",
@@ -814,9 +880,6 @@ pub fn submit(
         .expected_revision
         .map(|id| status(&tx, id))
         .transpose()?;
-    let used = prior
-        .as_ref()
-        .map_or(0, |prior| prior.automatic_revisions_used);
     if policy.finding_pickup == crate::workflow::FindingPickup::Human
         && (input.automatic_rework
             || prior.as_ref().is_some_and(|prior| {
@@ -831,21 +894,22 @@ pub fn submit(
             "This workflow requires a human decision before rework.",
         ));
     }
-    if input.automatic_rework {
-        if used >= policy.max_automatic_revisions {
-            return Err(Error::Conflict(
-                "The ticket's automatic code revision limit was reached. Ask for a human decision.",
-            ));
-        }
-        if !prior.as_ref().is_some_and(|prior| {
-            prior.plan_version_id == input.plan_version_id && prior.can_auto_revise
-        }) {
-            return Err(Error::Conflict(
-                "Automatic rework requires finished actionable checks on the current revision.",
-            ));
-        }
+    if input.automatic_rework
+        && !prior.as_ref().is_some_and(|prior| {
+            prior.plan_version_id == input.plan_version_id
+                && prior.can_auto_revise
+                && targets.iter().all(|id| {
+                    prior
+                        .finding_budgets
+                        .iter()
+                        .any(|budget| budget.root_cause_id == *id && budget.available())
+                })
+        })
+    {
+        return Err(Error::Conflict(
+            "Automatic rework requires finished, current findings with available retry budgets.",
+        ));
     }
-    let used = used + u32::from(input.automatic_rework);
     if let Some(verification) = &input.verification {
         for id in &verification.earlier_revisions {
             if !tx.query_row(
@@ -877,9 +941,9 @@ pub fn submit(
     )?;
     let id = tx.query_row(
         "INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch,
-          target_sha, base_sha, head_sha, source_branch, verification_json, title, workflow_ticket_id, automatic_revisions, automatic_rework)
+          target_sha, base_sha, head_sha, source_branch, verification_json, title, workflow_ticket_id, automatic_rework)
          SELECT c.id, COALESCE((SELECT MAX(number) FROM revisions WHERE change_id = c.id), 0) + 1,
-                ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
+                ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12 FROM changes c WHERE c.ticket_id = ?1 RETURNING id",
         params![
             input.ticket_id,
             input.plan_version_id,
@@ -889,7 +953,7 @@ pub fn submit(
             snapshot.base,
             input.head_sha,
             snapshot.source,
-            verification_json, title, workflow_ticket, used, input.automatic_rework,
+            verification_json, title, workflow_ticket, input.automatic_rework,
         ],
         |row| row.get(0),
     )?;
@@ -899,6 +963,10 @@ pub fn submit(
     if let Some(config) = config.filter(|_| policy.has(crate::workflow::Stage::AgentReview)) {
         crate::check_worker::enqueue(&tx, config, RunOwner::Revision(id), root)?;
     }
+    if let Some(prior) = input.expected_revision {
+        crate::review_issues::attempts(&tx, prior, id, &targets, input.automatic_rework)?;
+    }
+    crate::review_issues::record(&tx, id)?;
     let submitted = status(&tx, id)?;
     tx.commit()?;
     Ok(submitted)
@@ -908,7 +976,6 @@ pub fn submit(
 #[serde(rename_all = "snake_case")]
 pub enum Activity {
     Fixing,
-    RevisionLimit,
     Waiting,
 }
 
@@ -931,13 +998,8 @@ pub fn record_activity(
     }
     // Pi renews this lease with each long poll (20 seconds plus reconnect time).
     tx.execute(
-        "UPDATE revisions SET fixing_until = CASE WHEN ?2 THEN unixepoch() + 60 END,
-         revision_limit_reached = ?3 WHERE id = ?1",
-        (
-            id,
-            matches!(activity, Activity::Fixing),
-            matches!(activity, Activity::RevisionLimit),
-        ),
+        "UPDATE revisions SET fixing_until = CASE WHEN ?2 THEN unixepoch() + 60 END WHERE id = ?1",
+        (id, matches!(activity, Activity::Fixing)),
     )?;
     tx.commit()?;
     Ok(())
