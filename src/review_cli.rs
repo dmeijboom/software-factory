@@ -1,7 +1,13 @@
-use std::{collections::BTreeMap, fmt::Write as _, io::Write as _, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    io::{Read, Write as _},
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::{
     agent_config::{Config, FactoryConfig},
@@ -44,6 +50,9 @@ pub struct Args {
     /// Also write the structured JSON report to this file, including on agent errors.
     #[arg(long)]
     json_report: Option<PathBuf>,
+    /// Independently recheck findings from a prior structured review report.
+    #[arg(long)]
+    previous_report: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -60,6 +69,204 @@ struct Report {
     target: String,
     checks: Vec<Check>,
     groups: Vec<FindingGroup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    follow_up: Option<FollowUp>,
+}
+
+#[derive(Deserialize)]
+struct PreviousReport {
+    head: String,
+    checks: Vec<Check>,
+    groups: Vec<PreviousGroup>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PreviousGroup {
+    id: usize,
+    root_cause: String,
+    reports: Vec<PreviousFinding>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PreviousFinding {
+    finding: checks::Finding,
+}
+
+#[derive(Serialize)]
+struct FollowUp {
+    previous_head: String,
+    omitted: usize,
+    findings: Vec<RecheckedFinding>,
+}
+
+#[derive(Serialize)]
+struct RecheckedFinding {
+    id: usize,
+    title: String,
+    status: RecheckStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence: Option<RecheckEvidence>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RecheckStatus {
+    StillPresent,
+    Resolved,
+    NotVerified,
+}
+
+impl RecheckStatus {
+    fn label(self) -> &'static str {
+        match self {
+            Self::StillPresent => "Still present",
+            Self::Resolved => "Resolved",
+            Self::NotVerified => "Not verified",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Verdict {
+    id: usize,
+    status: RecheckStatus,
+    evidence: Option<RecheckEvidence>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecheckEvidence {
+    path: String,
+    line: usize,
+    quote: String,
+    explanation: String,
+}
+
+fn completed(checks: &[Check]) -> bool {
+    checks
+        .iter()
+        .any(|check| matches!(check.status, Status::Passed | Status::Failed))
+        && checks
+            .iter()
+            .all(|check| check.status != Status::Errored && !check.status.pending())
+}
+
+fn read_previous(path: &Path, head: &str) -> Option<PreviousReport> {
+    const MAX: u64 = 512 * 1024;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX {
+        return None;
+    }
+    let report: PreviousReport = serde_json::from_slice(&bytes).ok()?;
+    let valid_head = report.head.len() == head.len()
+        && report.head != head
+        && report
+            .head
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let mut ids = std::collections::BTreeSet::new();
+    if !valid_head
+        || !report.groups.iter().all(|group| {
+            group.id > 0
+                && ids.insert(group.id)
+                && !group.root_cause.trim().is_empty()
+                && !group.reports.is_empty()
+        })
+    {
+        return None;
+    }
+    Some(report)
+}
+
+fn verify_evidence(root: &str, head: &str, evidence: &RecheckEvidence) -> bool {
+    evidence.line > 0
+        && evidence.path.len() <= 512
+        && evidence
+            .path
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | ".."))
+        && !evidence.path.chars().any(char::is_control)
+        && !evidence.quote.trim().is_empty()
+        && evidence.quote.len() <= 512
+        && !evidence.explanation.trim().is_empty()
+        && evidence.explanation.len() <= 512
+        && git::snapshot_document(root, head, &evidence.path).is_ok_and(|text| {
+            text.lines()
+                .nth(evidence.line - 1)
+                .is_some_and(|line| line.trim() == evidence.quote.trim())
+        })
+}
+
+async fn follow_up(
+    config: &Config,
+    root: &str,
+    head: &str,
+    checks: &[Check],
+    path: &Path,
+) -> Option<FollowUp> {
+    const LIMIT: usize = 16;
+    let mut previous = read_previous(path, head)?;
+    let omitted = previous.groups.len().saturating_sub(LIMIT);
+    previous.groups.truncate(LIMIT);
+    let mut verdicts = Vec::new();
+    if completed(checks)
+        && completed(&previous.checks)
+        && !previous.groups.is_empty()
+        && let Some(git_dir) = git::common_dir(Path::new(root))
+        && let Some(git_dir) = git_dir.to_str()
+    {
+        for group in &mut previous.groups {
+            group.reports.truncate(1);
+        }
+        let prompt = json!({"review_kind": "finding_recheck", "previous_head": previous.head, "head": head, "findings": previous.groups});
+        if let Some(answer) = check_worker::recheck_findings(config, &prompt, git_dir, head).await
+            && answer.len() <= 32 * 1024
+        {
+            verdicts = serde_json::from_str::<Vec<Verdict>>(&answer).unwrap_or_default();
+            if verdicts.len() > LIMIT {
+                verdicts.clear();
+            }
+        }
+    }
+    let findings = previous
+        .groups
+        .into_iter()
+        .map(|group| {
+            let mut matches = verdicts.iter().filter(|verdict| verdict.id == group.id);
+            let mut finding = RecheckedFinding {
+                id: group.id,
+                title: group.root_cause,
+                status: RecheckStatus::NotVerified,
+                evidence: None,
+            };
+            if let Some(verdict) = matches.next()
+                && matches.next().is_none()
+                && let Some(evidence) = &verdict.evidence
+                && !matches!(verdict.status, RecheckStatus::NotVerified)
+                && verify_evidence(root, head, evidence)
+            {
+                finding.status = verdict.status;
+                finding.evidence = Some(RecheckEvidence {
+                    path: evidence.path.clone(),
+                    line: evidence.line,
+                    quote: evidence.quote.clone(),
+                    explanation: evidence.explanation.clone(),
+                });
+            }
+            finding
+        })
+        .collect();
+    Some(FollowUp {
+        previous_head: previous.head,
+        omitted,
+        findings,
+    })
 }
 
 pub async fn run(args: Args, config: Option<Config>) -> anyhow::Result<()> {
@@ -77,12 +284,18 @@ pub async fn run(args: Args, config: Option<Config>) -> anyhow::Result<()> {
         Vec::new()
     };
     let groups = checks::finding_groups(&checks);
+    let follow_up = if let Some(path) = args.previous_report {
+        follow_up(&config, root, &head, &checks, &path).await
+    } else {
+        None
+    };
     let report = Report {
         base,
         head,
         target,
         checks,
         groups,
+        follow_up,
     };
     if let Some(path) = args.json_report {
         let file = std::fs::File::create(&path)
@@ -138,7 +351,9 @@ impl Report {
         }
         if self.checks.is_empty() {
             output.push_str("No checks ran (no changes or no matching reviewers).\n");
-            return output;
+            if self.follow_up.is_none() {
+                return output;
+            }
         }
         if self.groups.is_empty() {
             output.push_str("No findings reported.\n");
@@ -187,6 +402,37 @@ impl Report {
                 let _ = write!(output, " — {}", markdown_text(detail));
             }
             output.push('\n');
+        }
+        if let Some(follow_up) = &self.follow_up {
+            let _ = writeln!(
+                output,
+                "\n### Previous findings recheck (`{}`)\n",
+                follow_up.previous_head
+            );
+            for finding in &follow_up.findings {
+                let _ = writeln!(
+                    output,
+                    "- **{}**: {}",
+                    finding.status.label(),
+                    markdown_text(&finding.title)
+                );
+                if let Some(evidence) = &finding.evidence {
+                    let _ = writeln!(
+                        output,
+                        "  - {}:{} — {}",
+                        markdown_text(&evidence.path),
+                        evidence.line,
+                        markdown_text(&evidence.explanation)
+                    );
+                }
+            }
+            if follow_up.omitted > 0 {
+                let _ = writeln!(
+                    output,
+                    "- {} additional findings were not rechecked.",
+                    follow_up.omitted
+                );
+            }
         }
         output
     }

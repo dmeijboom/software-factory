@@ -54,7 +54,14 @@ if model['modelId'] == 'broken':
     sys.exit(1)
 print(json.dumps(dict(type='response', id='model', success=True)), flush=True)
 request = json.loads(json.loads(input())['message'])
-if model['modelId'] == 'group':
+if request.get('review_kind') == 'finding_recheck':
+    groups = request['findings']
+    assert pathlib.Path('feature,one.txt').read_text() == 'unchanged\nreviewed\n'
+    result = [dict(id=group['id'], status='resolved', evidence=dict(
+        path='feature,one.txt', line=2, quote='reviewed' if i == 0 else 'fabricated',
+        explanation='The corrected line is present in the new revision',
+    )) for i, group in enumerate(groups)]
+elif model['modelId'] == 'group':
     assert '--no-tools' in sys.argv and not list(pathlib.Path.cwd().iterdir())
     findings = request['findings']
     kept = {}
@@ -93,7 +100,7 @@ sys.stdin.read()
     fs::write(&config, &settings)?;
     let summary = dir.path().join("summary.md");
     let json_report = dir.path().join("review.json");
-    let review = |format: &str, standalone: bool| {
+    let review = |format: &str, standalone: bool, previous: Option<&std::path::Path>| {
         let mut command = if standalone {
             Command::new(env!("CARGO_BIN_EXE_factory-review"))
         } else {
@@ -111,6 +118,9 @@ sys.stdin.read()
             .args(["--base", "target", "--head", "feature", "--repo"])
             .arg(&root)
             .args(["--format", format]);
+        if let Some(previous) = previous {
+            command.arg("--previous-report").arg(previous);
+        }
         if format == "github-actions" {
             command.arg("--json-report").arg(&json_report);
         }
@@ -119,7 +129,7 @@ sys.stdin.read()
         }
         command.output()
     };
-    let json = review("json", true)?;
+    let json = review("json", true, None)?;
     ensure!(
         json.status.success(),
         "{}",
@@ -145,11 +155,41 @@ sys.stdin.read()
                 && check["name"] != "builtin:language-go")
     );
 
-    let legacy = review("json", false)?;
+    let previous_path = dir.path().join("previous.json");
+    let mut previous = report.clone();
+    previous["head"] = Value::String(base.clone());
+    fs::write(&previous_path, serde_json::to_vec(&previous)?)?;
+    let with_history = review("json", true, Some(&previous_path))?;
+    ensure!(
+        with_history.status.success(),
+        "{}",
+        String::from_utf8_lossy(&with_history.stderr)
+    );
+    let rechecked: Value = serde_json::from_slice(&with_history.stdout)?;
+    assert_eq!(report["groups"], rechecked["groups"]);
+    assert_eq!(report["checks"], rechecked["checks"]);
+    assert_eq!(rechecked["follow_up"]["findings"][0]["status"], "resolved");
+    assert_eq!(
+        rechecked["follow_up"]["findings"][1]["status"],
+        "not_verified"
+    );
+    previous["checks"][0]["status"] = Value::String("errored".into());
+    fs::write(&previous_path, serde_json::to_vec(&previous)?)?;
+    let partial = review("json", true, Some(&previous_path))?;
+    let partial: Value = serde_json::from_slice(&partial.stdout)?;
+    assert_eq!(
+        partial["follow_up"]["findings"][0]["status"],
+        "not_verified"
+    );
+    fs::remove_file(&previous_path)?;
+    let missing = review("json", true, Some(&previous_path))?;
+    assert_eq!(json.stdout, missing.stdout);
+
+    let legacy = review("json", false, None)?;
     assert!(legacy.status.success());
     assert_eq!(json.stdout, legacy.stdout);
 
-    let actions = review("github-actions", true)?;
+    let actions = review("github-actions", true, None)?;
     ensure!(
         actions.status.success(),
         "{}",
@@ -170,7 +210,7 @@ sys.stdin.read()
     assert!(markdown.contains("**passed**"));
 
     fs::write(&config, settings.replace("fixture/group", "fixture/broken"))?;
-    let failed = review("github-actions", true)?;
+    let failed = review("github-actions", true, None)?;
     assert!(!failed.status.success());
     let report: Value = serde_json::from_slice(&fs::read(&json_report)?)?;
     assert!(
