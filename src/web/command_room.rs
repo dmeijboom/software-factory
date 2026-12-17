@@ -30,10 +30,9 @@ pub(super) async fn page(State(db): State<Store>) -> Result<Html<String>, WebErr
     Ok(review_layout(
         "Command Room",
         html! {
-            header.review-header {
-                nav.review-crumbs aria-label="Breadcrumb" { a href="/" { "Reviews" } }
+            header.review-header.command-room-heading {
                 h1 { "Command Room" }
-                p.review-meta { "Open Factory workflows and reviews, with your next actions first." }
+                (connection_status())
             }
             (live_view(command_room, "/command-room/events"))
         },
@@ -48,6 +47,7 @@ pub(super) async fn workflow_page(State(db): State<Store>) -> Result<Html<String
         "Reviews · Board",
         html! {
             (crate::directory::overview_header(true))
+            (connection_status())
             (live_view(board, "/command-room/events?board=true"))
         },
         false,
@@ -55,9 +55,14 @@ pub(super) async fn workflow_page(State(db): State<Store>) -> Result<Html<String
     ))
 }
 
-fn live_view(content: Markup, events: &str) -> Markup {
+fn connection_status() -> Markup {
     html! {
         p.command-room-connection.review-meta id="command-room-connection" role="status" { "Snapshot · connecting for live updates…" }
+    }
+}
+
+fn live_view(content: Markup, events: &str) -> Markup {
+    html! {
         noscript { p.review-meta { "Live updates require JavaScript. Reload for the latest snapshot." } }
         div id="command-room-board" data-events=(events) { (content) }
         script src="/assets/command-room.js" defer {}
@@ -112,7 +117,13 @@ struct Board {
 
 #[derive(PartialEq)]
 struct Activity {
+    id: i64,
     label: String,
+    harness: Option<String>,
+    reviewer: Option<String>,
+    context: String,
+    model: Option<String>,
+    outcomes: Vec<(String, i64)>,
     title: String,
     href: Option<String>,
     at: String,
@@ -133,17 +144,58 @@ async fn snapshot(db: &Store, board: bool) -> Result<Board, Error> {
 fn activity(conn: &Connection) -> Result<Vec<Activity>, Error> {
     let mut statement = conn.prepare(
         "SELECT a.label, COALESCE(r.title, json_extract(r.adoption_json, '$.title'),
-        v.ticket_title, v.ticket_key, a.ticket_id), a.occurred_at, a.revision_id, a.plan_id, COALESCE(r.number, v.number)
+        v.ticket_title, v.ticket_key, a.ticket_id), a.occurred_at, a.revision_id, a.plan_id, COALESCE(r.number, v.number),
+        t.repo, COALESCE(v.ticket_key, a.ticket_id), p.agent_name, p.agent_model,
+        CASE WHEN r.id IS NULL THEN v.reviewed_by ELSE r.reviewed_by END, a.id
         FROM command_room_activity a
         LEFT JOIN versions v ON v.id = a.plan_id
         LEFT JOIN revisions r ON r.id = a.revision_id
+        JOIN tickets t ON t.id = a.ticket_id
+        LEFT JOIN run_provenance p ON p.revision_id = r.id OR (r.id IS NULL AND p.plan_version_id = v.id)
         ORDER BY a.id DESC LIMIT 5",
     )?;
     let rows = statement.query_map([], |row| {
         let revision: Option<i64> = row.get(3)?;
         let plan: Option<i64> = row.get(4)?;
+        let label: String = row.get(0)?;
+        let mut outcomes = Vec::new();
+        let (harness, reviewer, model) = match label.as_str() {
+            "Plan submitted" | "Revision submitted" => {
+                let agent = row
+                    .get::<_, Option<String>>(8)?
+                    .filter(|s| !crate::harness::is_plan_review_bridge(s));
+                (agent, None, row.get(9)?)
+            }
+            "Plan checks finished" | "Code checks finished" => {
+                let mut query = conn.prepare(
+                    "SELECT count(*), status FROM checks WHERE kind = 'agent'
+                    AND (revision_id = ?1 OR plan_version_id = ?2) GROUP BY status ORDER BY status",
+                )?;
+                outcomes = query
+                    .query_map((revision, plan.filter(|_| revision.is_none())), |r| {
+                        Ok((r.get(1)?, r.get(0)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                (Some("pi".into()), None, None)
+            }
+            "Plan approved"
+            | "Code approved"
+            | "Plan changes requested"
+            | "Code changes requested" => (None, row.get(10)?, None),
+            _ => (None, None, None),
+        };
         Ok(Activity {
-            label: row.get(0)?,
+            id: row.get(11)?,
+            label,
+            harness,
+            reviewer,
+            model,
+            outcomes,
+            context: format!(
+                "{} · {}",
+                crate::git::repository(&row.get::<_, String>(6)?).name,
+                row.get::<_, String>(7)?
+            ),
             title: row.get(1)?,
             at: row.get(2)?,
             number: row.get(5)?,
@@ -167,21 +219,47 @@ impl Board {
         html! {
             div.command-room-top {
                 div data-room-panel="next" {
-                    (card(Some("command-room-panel"), Some("command-room-next"), html! {
+                    (card(Some("command-room-panel command-room-next-panel"), Some("command-room-next"), html! {
                         h2 id="command-room-next" { "Do next" }
-                        p.review-meta { "Blockers first, then reviews and publication." }
+                        (badge(next.len(), "outline", None))
                     }, html! {
-                        @if next.is_empty() {
-                            p.command-room-panel-empty.review-meta { "Nothing needs your attention right now." }
-                        } @else {
-                            (queue_rows(next.iter().take(3).copied()))
-                            @if next.len() > 3 {
-                                details.command-room-more id="command-room-more" {
-                                    summary {
-                                        span.command-room-more-closed { "Show " (next.len() - 3) " more" }
-                                        span.command-room-more-open { "Show fewer" }
+                        div.command-room-focus {
+                            @if next.is_empty() {
+                                div.command-room-spotlight { h3 { "All caught up" } p.review-meta { "Nothing needs your attention right now." } }
+                            } @else {
+                                @for row in &next {
+                                    article.command-room-spotlight data-spotlight=(&row.ticket) {
+                                        (row.status_pill())
+                                        h3 { (&row.title) }
+                                        p.review-meta { (&row.context) }
+                                        p.command-room-reason {
+                                            @if let Some(title) = row.revision_title.as_ref().filter(|t| *t != &row.title) {
+                                                @if row.status == "Review code" { "The current revision, “" (title) "”, is waiting for a review decision." }
+                                                @else { "Revision: “" (title) "”. " (row.reason()) }
+                                            } @else { (row.reason()) }
+                                        }
+                                        @if let Some((href, _)) = &row.link { (button_link(row.action(), href, None)) }
                                     }
-                                    (queue_rows(next.iter().skip(3).copied()))
+                                }
+                            }
+                        }
+                        @if next.len() > 1 {
+                            div.command-room-switcher hidden {
+                                div.command-room-queue-heading {
+                                    h3 { "Action queue" }
+                                    div.command-room-pager hidden {
+                                        button.btn type="button" data-size="sm" data-variant="outline" data-step="-1" aria-label="Previous queue page" { "←" }
+                                        span.review-meta data-page-label role="status" {}
+                                        button.btn type="button" data-size="sm" data-variant="outline" data-step="1" aria-label="Next queue page" { "→" }
+                                    }
+                                }
+                                div.command-room-gallery {
+                                    @for row in &next {
+                                        button type="button" data-pick=(&row.ticket) title=(&row.title) {
+                                            small { (row.status) }
+                                            strong { (&row.title) }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -189,28 +267,39 @@ impl Board {
                 }
                 div data-room-panel="activity" {
                     (card(Some("command-room-panel"), Some("command-room-activity"), html! {
-                        h2 id="command-room-activity" { "Recent activity" }
-                        p.review-meta { "Latest updates across Factory." }
+                        h2 id="command-room-activity" { "Room chat" }
+                        p.review-meta { "Recent activity · read-only" }
                     }, html! {
                         @if self.activity.is_empty() {
                             p.command-room-panel-empty.review-meta { "No activity recorded yet." }
                         } @else {
                             ul.command-room-feed {
-                                @for item in &self.activity {
-                                    li {
-                                        div.command-room-event {
-                                            span {
-                                                strong { (&item.label) }
-                                                @if let Some(number) = item.number {
-                                                    span.review-meta { " · v" (number) }
+                                @for item in self.activity.iter().rev() {
+                                    li data-event-id=(item.id) {
+                                        @let agent = item.harness.as_deref().map(crate::harness::Harness::from_client);
+                                        div.comment-avatar {
+                                            @if let Some(agent) = &agent { (agent.icon()) }
+                                            @else if item.reviewer.is_some() { (super::components::reviewer_icon()) }
+                                            @else { span.wordmark-icon aria-hidden="true" { "SF" } }
+                                        }
+                                        div.command-room-message {
+                                            div.command-room-event {
+                                                strong { (agent.as_ref().map(|a| a.name).or(item.reviewer.as_deref()).unwrap_or("Factory")) }
+                                                (super::timestamp(&item.at))
+                                            }
+                                            p { (&item.label) @if let Some(number) = item.number { " · v" (number) } }
+                                            @if let Some(href) = &item.href { a href=(href) { (&item.title) } }
+                                            @else { span { (&item.title) } }
+                                            @if let Some(model) = &item.model { p.review-meta { "Model · " (model) } }
+                                            @if !item.outcomes.is_empty() {
+                                                div.command-room-outcomes {
+                                                    @for (status, count) in &item.outcomes {
+                                                        @let state = match status.as_str() { "passed" => "approved", "failed" | "errored" => "blocked", _ => "waiting" };
+                                                        (badge(format!("{count} {status}"), "outline", Some(state)))
+                                                    }
                                                 }
                                             }
-                                            span.review-meta { (super::timestamp(&item.at)) }
-                                        }
-                                        @if let Some(href) = &item.href {
-                                            a href=(href) { (&item.title) }
-                                        } @else {
-                                            span { (&item.title) }
+                                            p.review-meta { (&item.context) }
                                         }
                                     }
                                 }
@@ -237,33 +326,13 @@ impl Board {
                         @for row in rows {
                             (card(Some("command-room-session"), None, html! {
                                 (row.status_pill())
-                                h3 { (&row.title) }
+                                h3 { (row.revision_title.as_ref().unwrap_or(&row.title)) }
                                 p.review-meta { (&row.context) }
                             }, html! {
                                 @if let Some(detail) = &row.detail { p.review-meta { (detail) } }
                                 @if let Some((href, label)) = &row.link { (button_link(label, href, None)) }
                             }))
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn queue_rows<'a>(rows: impl Iterator<Item = &'a Session>) -> Markup {
-    html! {
-        ol.command-room-queue {
-            @for row in rows {
-                li {
-                    div {
-                        (row.status_pill())
-                        h3 { (&row.title) }
-                        p.review-meta { (&row.context) }
-                        p.command-room-reason { (row.reason()) }
-                    }
-                    @if let Some((href, _)) = &row.link {
-                        (button_link(row.action(), href, None))
                     }
                 }
             }
@@ -280,9 +349,11 @@ enum Lane {
 
 #[derive(PartialEq)]
 struct Session {
+    ticket: String,
     lane: Lane,
     status: &'static str,
     title: String,
+    revision_title: Option<String>,
     context: String,
     detail: Option<String>,
     link: Option<(String, &'static str)>,
@@ -374,15 +445,17 @@ fn sessions(conn: &Connection) -> Result<Vec<Session>, Error> {
     let mut sessions = Vec::new();
     for candidate in candidates {
         let (ticket, repo, plan, title, key, revision, policy, blocker) = candidate?;
-        let key = key.unwrap_or(ticket);
+        let key = key.unwrap_or_else(|| ticket.clone());
         let mut row = Session {
+            ticket,
             lane: Lane::Waiting,
             status: if policy.has(Stage::Plan) {
                 "Awaiting plan"
             } else {
                 "Awaiting revision"
             },
-            title: title.unwrap_or_else(|| key.clone()),
+            revision_title: None,
+            title: title.clone().unwrap_or_else(|| key.clone()),
             context: format!("{} · {key}", crate::git::repository(&repo).name),
             detail: blocker,
             link: None,
@@ -391,10 +464,13 @@ fn sessions(conn: &Connection) -> Result<Vec<Session>, Error> {
             let review = revisions::get(conn, id)?;
             let entry = review.history.first().ok_or(Error::NotFound)?;
             if entry.plan_version_id == plan && review.reviewable() {
-                row.title = entry
+                row.revision_title = entry
                     .title
                     .clone()
+                    .or_else(|| review.adoption.as_ref().map(|source| source.title.clone()));
+                row.title = title
                     .or_else(|| review.adoption.as_ref().map(|source| source.title.clone()))
+                    .or_else(|| row.revision_title.clone())
                     .unwrap_or(row.title);
                 row.link = Some((format!("/revisions/{id}"), "Open code review"));
                 row.detail = None;
@@ -451,7 +527,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queue_ranks_blockers_before_reviews_and_limits_results() {
+    fn spotlight_prioritizes_blockers_then_oldest_reviews() {
         let sessions = [
             (Lane::Attention, "Ready to publish", "Publish this"),
             (Lane::Attention, "Review plan", "Newer approval"),
@@ -461,9 +537,11 @@ mod tests {
         ]
         .into_iter()
         .map(|(lane, status, title)| Session {
+            ticket: title.into(),
             lane,
             status,
             title: title.into(),
+            revision_title: None,
             context: String::new(),
             detail: None,
             link: None,
@@ -475,13 +553,15 @@ mod tests {
         }
         .render()
         .into_string();
-        let (_, queue) = board.split_once("class=\"command-room-queue\"").unwrap();
-        let (queue, remainder) = queue.split_once("</ol>").unwrap();
-        let positions = ["Unblock this", "Older approval", "Newer approval"]
-            .map(|title| queue.find(title).unwrap());
-        assert!(positions[0] < positions[1] && positions[1] < positions[2]);
-        assert!(!queue.contains("Publish this") && !queue.contains("Still running"));
-        assert!(remainder.contains("<details") && remainder.contains("Show 1 more"));
-        assert!(remainder.contains("Publish this") && !remainder.contains("Still running"));
+        let positions = [
+            "Unblock this",
+            "Older approval",
+            "Newer approval",
+            "Publish this",
+        ]
+        .map(|title| board.find(&format!("data-spotlight=\"{title}\"")).unwrap());
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(board.matches("data-pick=").count(), 4);
+        assert!(!board.contains("Still running"));
     }
 }

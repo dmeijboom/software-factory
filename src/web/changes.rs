@@ -684,17 +684,9 @@ fn comment(
             let harness = crate::harness::Harness::from_client(client);
             (harness.name, harness.icon(), "Agent comment")
         }
-        CommentAuthor::Reviewer(name) => (
-            name,
-            html! {
-                span.reviewer-icon aria-hidden="true" {
-                    svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" {
-                        circle cx="12" cy="8" r="3.5" {} path d="M4.5 20c0-4 3.4-6.5 7.5-6.5s7.5 2.5 7.5 6.5" {}
-                    }
-                }
-            },
-            "Reviewer comment",
-        ),
+        CommentAuthor::Reviewer(name) => {
+            (name, super::components::reviewer_icon(), "Reviewer comment")
+        }
     };
     html! {
         article.evidence-comment id=(id) aria-label=(label) {

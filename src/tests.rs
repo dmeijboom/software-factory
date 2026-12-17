@@ -3629,6 +3629,7 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     );
     let html = String::from_utf8(to_bytes(page.into_body(), 100_000).await?.to_vec())?;
     assert!(html.contains("Review &lt;this&gt;"));
+    assert!(html.contains("data-harness=\"pi\"") && html.contains("test/model"));
     assert!(html.contains(&format!("href=\"/reviews/{version}\"")));
     assert!(!html.contains("Awaiting submission"));
     let list = app.clone().oneshot(request("/")?).await?;
@@ -3675,6 +3676,7 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     stream = incoming;
     assert!(event.contains("Review plan"));
     assert_eq!(event.matches("Plan checks finished").count(), 1);
+    assert!(event.contains("data-event-id=\"1\"") && event.contains("data-event-id=\"2\""));
     let (_, board_event) = next(board_stream).await?;
     assert!(board_event.contains("Review plan") && !board_event.contains("Plan checks finished"));
     db.run(move |conn| {
@@ -3702,11 +3704,25 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     let board = app.clone().oneshot(request("/workflows")?).await?;
     let board = String::from_utf8(to_bytes(board.into_body(), 100_000).await?.to_vec())?;
     assert!(board.contains(blocked_pill));
-    let reloaded = app.oneshot(request("/command-room")?).await?;
+    let reloaded = app.clone().oneshot(request("/command-room")?).await?;
     let html = String::from_utf8(to_bytes(reloaded.into_body(), 100_000).await?.to_vec())?;
     assert!(html.contains("Do next") && html.contains("Recent activity"));
     assert!(html.contains("Plan checks finished") && html.contains("Plan approved"));
     assert!(html.contains("Europe/Amsterdam"));
+    assert!(html.contains("2 passed") && html.contains("<strong>Reviewer</strong>"));
+    db.run(move |conn| {
+        conn.execute("INSERT INTO changes (id, ticket_id) VALUES (1, 'ticket-1')", [])?;
+        conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha, title) VALUES (1, 1, ?1, 'r1', 'main', 'target', 'base', 'head', 'Fix <edge>')", [version])?;
+        Ok(())
+    }).await?;
+    let page = app.oneshot(request("/command-room")?).await?;
+    let html = String::from_utf8(to_bytes(page.into_body(), 100_000).await?.to_vec())?;
+    assert!(html.contains("<h3>Review &lt;this&gt;</h3>"));
+    assert!(
+        html.contains(
+            "The current revision, “Fix &lt;edge&gt;”, is waiting for a review decision."
+        )
+    );
     Ok(())
 }
 
