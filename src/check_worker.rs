@@ -306,12 +306,14 @@ struct DuplicateResult {
 }
 
 fn duplicate_ids(text: &str, count: usize) -> Result<DuplicateResult, &'static str> {
-    let invalid = "Pi returned invalid duplicate references.";
-    let result: DuplicateResult = serde_json::from_str(text).map_err(|_| invalid)?;
+    let result: DuplicateResult = serde_json::from_str(text)
+        .map_err(|_| "Return only a JSON object with the specified fields and types.")?;
     let mut duplicates = BTreeSet::new();
     for &(duplicate, kept) in &result.duplicates {
         if duplicate >= count || kept >= duplicate || !duplicates.insert(duplicate) {
-            return Err(invalid);
+            return Err(
+                "Use each duplicate ID only once, within the supplied IDs, and point it to an earlier ID.",
+            );
         }
     }
     if result
@@ -319,7 +321,7 @@ fn duplicate_ids(text: &str, count: usize) -> Result<DuplicateResult, &'static s
         .iter()
         .any(|(_, kept)| duplicates.contains(kept))
     {
-        return Err(invalid);
+        return Err("Point duplicates directly to kept findings, never to other duplicates.");
     }
     let mut causes = BTreeSet::new();
     for (id, cause) in &result.root_causes {
@@ -330,7 +332,9 @@ fn duplicate_ids(text: &str, count: usize) -> Result<DuplicateResult, &'static s
             || cause.len() > 256
             || cause.chars().any(char::is_control)
         {
-            return Err(invalid);
+            return Err(
+                "Use only kept IDs in root_causes, once per ID, with nonblank single-line titles of at most 256 bytes and no control characters.",
+            );
         }
     }
     let mut summaries = BTreeSet::new();
@@ -341,10 +345,29 @@ fn duplicate_ids(text: &str, count: usize) -> Result<DuplicateResult, &'static s
             || summary.len() > 640
             || summary.chars().any(char::is_control)
         {
-            return Err(invalid);
+            return Err(
+                "Use only IDs with a root_cause in summaries, once per ID, with nonblank single-line summaries of at most 640 bytes and no control characters.",
+            );
         }
     }
     Ok(result)
+}
+
+async fn request_grouping<F>(
+    count: usize,
+    mut answer: impl FnMut(Option<&'static str>) -> F,
+) -> Result<DuplicateResult, &'static str>
+where
+    F: Future<Output = Result<String, &'static str>>,
+{
+    let mut feedback = None;
+    loop {
+        let text = answer(feedback).await?;
+        match duplicate_ids(&text, count) {
+            Ok(grouping) => return Ok(grouping),
+            Err(reason) => feedback = Some(reason),
+        }
+    }
 }
 
 async fn group_findings<T>(
@@ -373,15 +396,17 @@ async fn group_findings<T>(
                 json!({"id": id, "check": name, "finding": findings[finding]})
             })
             .collect();
-        let text = pi_answer(
-            config,
-            profile,
-            &json!({"findings": findings}),
-            None,
-            &profile.prompt,
-        )
-        .await?;
-        duplicate_ids(&text, positions.len())?
+        let input = json!({"findings": findings});
+        request_grouping(positions.len(), |feedback| {
+            let mut input = input.clone();
+            async move {
+                if let Some(reason) = feedback {
+                    input["retry"] = json!(format!("The previous grouping was rejected. {reason}"));
+                }
+                pi_answer(config, profile, &input, None, &profile.prompt).await
+            }
+        })
+        .await?
     };
     let summary = format!("Duplicate findings flagged: {}.", grouped.duplicates.len());
     let mut changed = BTreeSet::new();
@@ -1305,6 +1330,35 @@ mod tests {
             assert!(duplicate_ids(&format!(r#"{{"duplicates":{pairs}}}"#), 3).is_err());
         }
         assert!(parse_findings(r#"{"findings":[{"disposition":"duplicate","severity":"high","title":"Issue","evidence":"Evidence"}]}"#).is_err());
+    }
+
+    #[tokio::test]
+    async fn grouping_retries_invalid_answers_with_feedback() -> anyhow::Result<()> {
+        let mut attempts = [
+            (None, "not JSON"),
+            (
+                Some("Return only a JSON object with the specified fields and types."),
+                r#"{"duplicates":[[1,0],[2,1]]}"#,
+            ),
+            (
+                Some("Point duplicates directly to kept findings, never to other duplicates."),
+                r#"{"duplicates":[[1,0],[2,0]]}"#,
+            ),
+        ]
+        .into_iter();
+        let result = super::request_grouping(3, |feedback| {
+            let attempt = attempts.next();
+            async move {
+                let (expected, answer) = attempt.ok_or("Unexpected retry")?;
+                assert_eq!(feedback, expected);
+                Ok(answer.to_owned())
+            }
+        })
+        .await
+        .map_err(anyhow::Error::msg)?;
+        assert_eq!(result.duplicates, vec![(1, 0), (2, 0)]);
+        assert!(attempts.next().is_none());
+        Ok(())
     }
 
     #[test]
