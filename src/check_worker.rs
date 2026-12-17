@@ -1010,6 +1010,32 @@ pub async fn explain_finding(config: &Config, input: &Value) -> Result<String, &
     Ok(answer.to_owned())
 }
 
+pub(crate) async fn recheck_findings(
+    config: &Config,
+    input: &Value,
+    git_dir: &str,
+    head: &str,
+) -> Option<String> {
+    let mut profile = config.publication_report.clone();
+    profile.tools = vec![
+        crate::agent_config::Tool::Read,
+        crate::agent_config::Tool::Grep,
+    ];
+    tokio::time::timeout(
+        Duration::from_secs(profile.timeout_seconds.into()),
+        pi_answer(
+            config,
+            &profile,
+            input,
+            Some((git_dir, head)),
+            include_str!("prompts/recheck-findings.md"),
+        ),
+    )
+    .await
+    .ok()?
+    .ok()
+}
+
 async fn pi_answer(
     config: &Config,
     profile: &Profile,

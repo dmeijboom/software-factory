@@ -151,6 +151,8 @@ You can also run it without installing with `nix run .#factory-review -- --base 
 
 Use `--format json` for the pinned commit IDs, per-check results, and grouped findings. `--format github-actions` appends Markdown to `GITHUB_STEP_SUMMARY` when set (otherwise it prints it), and emits one warning or notice per group when a source report points to a verified added line. Other groups still appear in the summary. Add `--json-report /path/to/report.json` to save the structured result alongside any output format without running the review twice. Findings are advisory and do not fail the command. Agent errors, including a failed grouping run, produce a partial report and a nonzero exit status.
 
+Pass `--previous-report <path>` to recheck grouped findings from one earlier structured report after the fresh review. Baseline reviewers never see the earlier report. The optional JSON `follow_up` section records explicit `still_present`, `resolved`, or `not_verified` verdicts. An affirmative verdict requires a model explanation and a line quote verified against the current commit; missing or incomplete checks, missing evidence, and recheck failures never imply resolution. The caller is responsible for authenticating the previous report and binding it to the same PR.
+
 For GitHub Actions, install the binary and Pi from trusted sources, supply the review config and credentials from outside the PR checkout, and fetch enough history to resolve the PR's exact base and head SHAs. With those prerequisites in place, the review step can use:
 
 ```yaml
