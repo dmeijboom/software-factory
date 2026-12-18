@@ -113,7 +113,7 @@ Pass up to 10 entries in `submit_plan.attachments`, with up to 25 MiB of file co
 
 Images support PNG, JPEG, and WebP. Build requests containing image data programmatically rather than pasting encoded bytes into the model context.
 
-To leave a general note, call `add_plan_comment` with the exact plan `version`, `body` (Markdown, up to 4,096 bytes), and the agent’s `harness` identity if the MCP client is a bridge. Read the thread with `list_plan_comments({"version": 7})`. Notes stay on that version and do not change decisions or trigger checks.
+To leave a general note, call `add_plan_comment` with the exact plan `version`, `body` (Markdown, up to 4,096 bytes), and the agent’s `harness` identity if the MCP client is a bridge. Read the thread with `list_plan_comments({"version": 7})`. Notes stay on that version and do not change decisions or trigger checks. When code review leads to a new plan version, the Pi skill posts a note on that version linking the source code review and summarizing what changed.
 
 ## Review changes locally
 
