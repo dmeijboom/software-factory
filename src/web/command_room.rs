@@ -1,3 +1,5 @@
+pub(crate) mod slack;
+
 use std::{convert::Infallible, time::Duration};
 
 use axum::{
@@ -135,14 +137,20 @@ async fn snapshot(db: &Store, board: bool) -> Result<Board, Error> {
         let tx = conn.transaction()?;
         Ok(Board {
             sessions: sessions(&tx)?,
-            activity: if board { Vec::new() } else { activity(&tx)? },
+            activity: if board {
+                Vec::new()
+            } else {
+                activity(&tx, None)?
+            },
         })
     })
     .await
 }
 
-fn activity(conn: &Connection) -> Result<Vec<Activity>, Error> {
-    let mut statement = conn.prepare(
+fn activity(conn: &Connection, after: Option<i64>) -> Result<Vec<Activity>, Error> {
+    let order = if after.is_some() { "ASC" } else { "DESC" };
+    let limit = if after.is_some() { 20 } else { 5 };
+    let mut statement = conn.prepare(&format!(
         "SELECT a.label, COALESCE(r.title, json_extract(r.adoption_json, '$.title'),
         v.ticket_title, v.ticket_key, a.ticket_id), a.occurred_at, a.revision_id, a.plan_id, COALESCE(r.number, v.number),
         t.repo, COALESCE(v.ticket_key, a.ticket_id), p.agent_name, p.agent_model,
@@ -152,9 +160,9 @@ fn activity(conn: &Connection) -> Result<Vec<Activity>, Error> {
         LEFT JOIN revisions r ON r.id = a.revision_id
         JOIN tickets t ON t.id = a.ticket_id
         LEFT JOIN run_provenance p ON p.revision_id = r.id OR (r.id IS NULL AND p.plan_version_id = v.id)
-        ORDER BY a.id DESC LIMIT 5",
-    )?;
-    let rows = statement.query_map([], |row| {
+        WHERE a.id > ?1 ORDER BY a.id {order} LIMIT ?2",
+    ))?;
+    let rows = statement.query_map((after.unwrap_or(0), limit), |row| {
         let revision: Option<i64> = row.get(3)?;
         let plan: Option<i64> = row.get(4)?;
         let label: String = row.get(0)?;

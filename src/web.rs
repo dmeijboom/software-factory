@@ -1,6 +1,7 @@
 mod adopt;
 pub(crate) mod changes;
 mod command_room;
+pub(crate) use command_room::slack;
 pub(crate) mod components;
 mod diff;
 mod finding_explanation;

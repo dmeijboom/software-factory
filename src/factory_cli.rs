@@ -129,6 +129,9 @@ pub async fn run_factory() -> anyhow::Result<()> {
             let worker = config
                 .filter(|_| !no_worker)
                 .map(|config| tokio::spawn(check_worker::work(store.clone(), config)));
+            let slack =
+                web::slack::start(&store, &base_url, web_config.slack_webhook_file.as_deref())
+                    .await;
             let mut router = web::router(store, allowed_hosts, git::reviewer_name())
                 .layer(axum::Extension(web_config));
             if let Some(config) = review_checks {
@@ -144,6 +147,9 @@ pub async fn run_factory() -> anyhow::Result<()> {
             };
             if let Some(worker) = worker {
                 worker.abort();
+            }
+            if let Some(slack) = slack {
+                slack.abort();
             }
             served?;
         }

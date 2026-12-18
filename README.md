@@ -33,6 +33,12 @@ Use the same `--review-host` (`AGENTS_REVIEW_HOST`), `--port` (`AGENTS_PORT`), a
 
 To also allow a trusted LAN, set `lan_bind` to the server's private LAN IPv4 address in the local Factory config (under `[web]` in `~/.config/software-factory/factory.toml`) and restart `factory-web`. With a non-loopback primary listener, Factory listens on that additional address at the same port and accepts its exact Host and same-origin requests. NetBird remains the canonical review URL, and MCP stays on loopback. Only enable this on a trusted network: LAN clients can read reviews and record decisions without authentication.
 
+## Mirror Room chat to Slack
+
+Enable [Incoming Webhooks](https://api.slack.com/messaging/webhooks) in a Slack app and create a webhook for the channel you want. Put the URL in a private file and set `slack_webhook_file = "/absolute/path/to/slack-webhook"` under `[web]` in the trusted `factory.toml`, then restart `factory-web`. Alternatively set `AGENTS_SLACK_WEBHOOK_URL` in the **web server's environment**; it takes precedence over the file. Leave both unset to disable mirroring. Treat the URL as a secret; don't commit it. The webhook's Slack configuration selects the channel.
+
+Factory posts new Room chat activity from the shared database, even when nobody has the Command Room open. Existing events aren't replayed. Delivery is best effort: failures are logged without the webhook URL and aren't retried, and activity while the web server is offline isn't sent. Messages include activity titles, repository and ticket context, and review links when available, so use a channel allowed to see that information. Review links still require access to your Factory host.
+
 ## Connect Pi in a ticket workspace
 
 From this checkout, run one reusable MCP server in a second terminal:

@@ -378,6 +378,7 @@ pub struct FactoryConfig {
 pub struct WebConfig {
     private_repos: Vec<String>,
     pub lan_bind: Option<Ipv4Addr>,
+    pub slack_webhook_file: Option<PathBuf>,
 }
 
 impl WebConfig {
