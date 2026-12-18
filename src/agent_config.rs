@@ -609,11 +609,15 @@ impl Config {
                 .with_context(|| format!("unknown agent: {}", rule.agent))?
                 .clone();
             if let Some(&(event, enabled)) = builtin_agents.get(rule.agent.as_str()) {
-                ensure!(rule.on == event, "{} requires {event:?}", rule.agent);
+                ensure!(
+                    rule.on == event || rule.agent == DUPLICATE_REVIEW,
+                    "{} requires {event:?}",
+                    rule.agent
+                );
                 if !enabled {
                     continue;
                 }
-                scoped.insert(rule.agent.clone());
+                scoped.insert((rule.agent.clone(), rule.on));
             }
             ensure!(
                 rule.on != Event::PlanSubmitted || profile.tools.is_empty(),
@@ -658,14 +662,24 @@ impl Config {
             });
         }
         for (name, (event, enabled)) in builtin_agents {
-            if enabled && !scoped.contains(name) {
-                workflows.push(Workflow {
-                    event,
-                    agent: name.to_owned(),
-                    profile: profiles.remove(name).context("missing built-in profile")?,
-                    repositories: Vec::new(),
-                    adr_paths: Vec::new(),
-                });
+            let events = if name == DUPLICATE_REVIEW {
+                &[event, Event::PlanSubmitted][..]
+            } else {
+                std::slice::from_ref(&event)
+            };
+            for &event in events {
+                if enabled && !scoped.contains(&(name.to_owned(), event)) {
+                    workflows.push(Workflow {
+                        event,
+                        agent: name.to_owned(),
+                        profile: profiles
+                            .get(name)
+                            .context("missing built-in profile")?
+                            .clone(),
+                        repositories: Vec::new(),
+                        adr_paths: Vec::new(),
+                    });
+                }
             }
         }
         validate_settings("publication-report", review_model, 180)?;
@@ -776,7 +790,15 @@ repositories = ["github:example/grouped"]
             .agents
             .context("missing config")?;
         assert_eq!(config.max_concurrent_checks, 2);
-        assert_eq!(config.workflows.len(), 11);
+        assert_eq!(config.workflows.len(), 12);
+        assert!(
+            config
+                .workflows
+                .iter()
+                .any(|workflow| workflow.agent == DUPLICATE_REVIEW
+                    && workflow.event == Event::PlanSubmitted
+                    && workflow.repositories.is_empty())
+        );
         let grouping = config
             .workflows
             .iter()

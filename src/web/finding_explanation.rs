@@ -27,8 +27,9 @@ impl Default for Slot {
 }
 
 #[derive(Deserialize)]
-pub(super) struct CheckSelection {
-    check: String,
+pub(super) struct PlanSelection {
+    check: Option<String>,
+    group: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -67,16 +68,14 @@ pub(super) async fn plan(
     Path(id): Path<i64>,
     Extension(slot): Extension<Slot>,
     config: Option<Extension<Arc<Config>>>,
-    Form(selection): Form<CheckSelection>,
+    Form(selection): Form<PlanSelection>,
 ) -> Response {
-    explain(
-        db,
-        RunOwner::Plan(id),
-        slot,
-        config,
-        Selection::Check(selection.check),
-    )
-    .await
+    let selection = match (selection.check, selection.group) {
+        (Some(check), None) => Selection::Check(check),
+        (None, Some(group)) => Selection::Group(group),
+        _ => return (StatusCode::BAD_REQUEST, "Select one check or group.").into_response(),
+    };
+    explain(db, RunOwner::Plan(id), slot, config, selection).await
 }
 
 pub(super) async fn revision(

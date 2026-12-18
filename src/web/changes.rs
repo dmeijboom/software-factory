@@ -292,6 +292,11 @@ pub(super) fn check_results(checks: &[Check], path: &str) -> maud::Markup {
     } else {
         "Check results"
     };
+    let grouped = pending == 0
+        && checks.iter().any(|check| {
+            check.name == crate::agent_config::DUPLICATE_REVIEW && check.status == Status::Passed
+        })
+        && checks.iter().any(|check| !check.findings.is_empty());
     card(
         Some("check-card"),
         Some("check-results"),
@@ -308,7 +313,20 @@ pub(super) fn check_results(checks: &[Check], path: &str) -> maud::Markup {
                 }
             }
         },
-        html! { div { (check_rows(&ordered, None, (pending == 0).then_some(path))) } },
+        html! {
+            script src="/assets/finding-explanation.js" defer {}
+            @if grouped {
+                div.review-results-panel {
+                    (finding_queue(checks, None, path, None))
+                    details.review-details {
+                        summary { "Individual checks" }
+                        (check_rows(&ordered, None, Some(path)))
+                    }
+                }
+            } @else {
+                div { (check_rows(&ordered, None, (pending == 0).then_some(path))) }
+            }
+        },
     )
 }
 
@@ -318,7 +336,6 @@ fn check_rows(
     explanation_path: Option<&str>,
 ) -> maud::Markup {
     html! {
-        script src="/assets/finding-explanation.js" defer {}
         @if ordered.is_empty() {
             p.check-empty.review-meta { "No checks for this review." }
         } @else {
@@ -388,13 +405,14 @@ pub(super) fn review_checks(
             (check_rows(&ordered, patch, None))
         }
     } else {
-        finding_queue(revision, id, &path, patch)
+        finding_queue(&revision.checks, Some((revision, id)), &path, patch)
     };
     card(
         Some("check-card"),
         Some("review-results"),
         html! { h2.check-eyebrow id="review-results" { "Review results" } },
         html! {
+            script src="/assets/finding-explanation.js" defer {}
             div.review-results-panel {
                 (content)
                 @if !pending && let Some((pr_url, head)) = adoption {
@@ -406,23 +424,24 @@ pub(super) fn review_checks(
 }
 
 fn finding_queue(
-    revision: &Revision,
-    id: i64,
+    checks: &[Check],
+    review: Option<(&Revision, i64)>,
     path: &str,
     patch: Option<(&str, &super::diff::Patch<'_>)>,
 ) -> maud::Markup {
-    let checks = &revision.checks;
     let groups = crate::checks::finding_groups(checks);
     let count = |status| checks.iter().filter(|check| check.status == status).count();
-    let selectable = revision.can_decide(id);
-    let selected = revision.selected_groups(&groups);
+    let selectable = review.is_some_and(|(revision, id)| revision.can_decide(id));
+    let selected = review.and_then(|(revision, _)| revision.selected_groups(&groups));
     let excluded = |group: &crate::checks::FindingGroup| {
         group.actionable
             && selected
                 .as_ref()
                 .is_some_and(|ids| !ids.contains(&group.id))
     };
-    let dismissed = |group: &crate::checks::FindingGroup| revision.dismissed_group(group.id);
+    let dismissed = |group: &crate::checks::FindingGroup| {
+        review.is_some_and(|(revision, _)| revision.dismissed_group(group.id))
+    };
     let excluded_count = groups
         .iter()
         .filter(|group| excluded(group) && !dismissed(group))
@@ -441,7 +460,7 @@ fn finding_queue(
     ];
     let row = |group: &crate::checks::FindingGroup| {
         html! {
-            @let budget = revision.finding_budgets.iter().find(|row| row.group_id == group.id);
+            @let budget = review.and_then(|(revision, _)| revision.finding_budgets.iter().find(|row| row.group_id == group.id));
             @let pick = selectable && group.actionable;
             @let form_id = format!("finding-dismissal-{}", group.id);
             @let action = if dismissed(group) { "Undo dismissal" } else { "Dismiss issue" };
@@ -482,7 +501,7 @@ fn finding_queue(
                                     }
                                     @if !budget.dismissed && budget.human_decision.as_deref() != Some("accepted") && !budget.available() { " · Human decision needed" }
                                 }
-                            } @else if group.actionable && revision.adoption.is_none() {
+                            } @else if group.actionable && review.is_some_and(|(revision, _)| revision.adoption.is_none()) {
                                 p.review-meta { "No unambiguous retry budget for this finding." }
                             }
                             p.finding-sources.review-meta {
@@ -527,7 +546,6 @@ fn finding_queue(
         }
     };
     html! {
-        script src="/assets/finding-explanation.js" defer {}
         div.finding-queue-heading {
             h3.check-heading id="finding-groups" tabindex="-1" { "Findings by root cause" }
             @if summary.iter().any(|(count, _, _)| *count > 0) {
@@ -538,7 +556,7 @@ fn finding_queue(
                 }
             }
         }
-        @if selectable && actionable > 0 {
+        @if selectable && actionable > 0 && let Some((revision, _)) = review {
             p.finding-pickup-hint.review-meta {
                 @if revision.workflow.finding_pickup == crate::workflow::FindingPickup::Human {
                     "Waiting for a human decision. "

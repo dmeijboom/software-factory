@@ -77,12 +77,13 @@ pub fn enqueue(
         .as_ref()
         .map(|(base, head)| (base.as_str(), head.as_str()));
     for workflow in select(config, event, without_plan, root, &git_dir, snapshot)? {
-        if let (DUPLICATE_REVIEW, Some(revision)) = (workflow.agent.as_str(), revision) {
+        if workflow.agent == DUPLICATE_REVIEW {
             conn.execute(
-                "INSERT OR IGNORE INTO checks (revision_id, kind, name, status, profile_json, git_dir, adr_paths_json)
-                 SELECT ?1, 'agent', ?2, 'queued', ?3, ?4, '[]'
-                 WHERE EXISTS (SELECT 1 FROM checks WHERE revision_id = ?1 AND kind = 'agent' AND name <> ?2)",
-                params![revision, DUPLICATE_REVIEW, encode(&workflow.profile)?, git_dir.to_str()],
+                "INSERT OR IGNORE INTO checks (plan_version_id, revision_id, kind, name, status, profile_json, git_dir, adr_paths_json)
+                 SELECT ?1, ?2, 'agent', ?3, 'queued', ?4, ?5, '[]'
+                 WHERE EXISTS (SELECT 1 FROM checks WHERE (plan_version_id = ?1 OR revision_id = ?2) AND kind = 'agent' AND name <> ?3)
+                 AND NOT EXISTS (SELECT 1 FROM checks WHERE (plan_version_id = ?1 OR revision_id = ?2) AND kind = 'agent' AND name = ?3)",
+                params![plan, revision, DUPLICATE_REVIEW, encode(&workflow.profile)?, git_dir.to_str()],
             )?;
         } else {
             conn.execute("INSERT INTO checks (plan_version_id, revision_id, kind, name, status, profile_json, git_dir, adr_paths_json) SELECT ?1, ?2, 'agent', ?3, 'queued', ?4, ?5, ?6 WHERE NOT EXISTS (SELECT 1 FROM checks WHERE kind = 'agent' AND name = ?3 AND (plan_version_id = ?1 OR revision_id = ?2))", params![plan, revision, workflow.agent, encode(&workflow.profile)?, git_dir.to_str(), encode(&workflow.adr_paths)?])?;
@@ -142,9 +143,7 @@ fn select<'a>(
         }
         selected.push(workflow);
     }
-    if event == Event::RevisionSubmitted {
-        selected.extend(grouping);
-    }
+    selected.extend(grouping);
     Ok(selected)
 }
 
@@ -186,7 +185,8 @@ fn claim(conn: &mut Connection, limit: u32) -> Result<Option<Work>, Error> {
             WHERE queued.kind = 'agent' AND queued.status = 'queued'
             AND (queued.name <> ?3 OR NOT EXISTS (
                 SELECT 1 FROM checks sibling
-                WHERE sibling.revision_id = queued.revision_id AND sibling.id <> queued.id
+                WHERE (sibling.revision_id = queued.revision_id OR sibling.plan_version_id = queued.plan_version_id)
+                AND sibling.id <> queued.id
                 AND sibling.status IN ('queued', 'running')
             ))
             AND NOT EXISTS (
@@ -285,10 +285,8 @@ pub async fn work(store: Store, config: Config) {
 }
 
 async fn run_job(store: Store, config: Arc<Config>, job: Job) {
-    if job.flag_duplicates
-        && let RunOwner::Revision(revision) = job.owner
-    {
-        run_duplicates(&store, &config, job, revision).await;
+    if job.flag_duplicates {
+        run_duplicates(&store, &config, job).await;
         return;
     }
     let id = job.id;
@@ -490,17 +488,18 @@ fn grouped_status(findings: &[Finding]) -> Status {
     }
 }
 
-async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64) {
+async fn run_duplicates(store: &Store, config: &Config, job: Job) {
     let id = job.id;
+    let (plan, revision) = job.owner.ids();
     let result = async {
         let mut reviews = store
             .run(move |conn| {
                 Ok(conn
                     .prepare(
-                        "SELECT id, name, findings_json FROM checks WHERE revision_id = ?1
-                 AND status IN ('failed', 'passed') AND findings_json IS NOT NULL ORDER BY id",
+                        "SELECT id, name, findings_json FROM checks WHERE (plan_version_id = ?1 OR revision_id = ?2)
+                 AND kind = 'agent' AND status IN ('failed', 'passed') AND findings_json IS NOT NULL ORDER BY id",
                     )?
-                    .query_map([revision], |row| {
+                    .query_map((plan, revision), |row| {
                         Ok((
                             row.get::<_, i64>(0)?,
                             row.get::<_, String>(1)?,
@@ -511,10 +510,14 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64)
             })
             .await
             .map_err(|_| "Could not load findings for duplicate review.")?;
-        let known_issues = store
-            .run(move |conn| crate::review_issues::matching_context(conn, revision))
-            .await
-            .map_err(|_| "Could not load prior review issue identities.")?;
+        let known_issues = if let Some(revision) = revision {
+            store
+                .run(move |conn| crate::review_issues::matching_context(conn, revision))
+                .await
+                .map_err(|_| "Could not load prior review issue identities.")?
+        } else {
+            Vec::new()
+        };
         let (summary, changed) =
             group_findings(config, &job.profile, &mut reviews, &known_issues).await?;
         let updates: Vec<_> = reviews
@@ -545,10 +548,12 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job, revision: i64)
         )? == 1 {
             for (review, findings) in updates {
                 let status = grouped_status(&findings);
-                tx.execute("UPDATE checks SET status = ?2, findings_json = ?3, details = NULL WHERE id = ?1",
+                tx.execute("UPDATE checks SET status = ?2, findings_json = ?3, details = CASE WHEN plan_version_id IS NOT NULL THEN details END WHERE id = ?1",
                     params![review, status.as_str(), encode(&findings)?])?;
             }
-            crate::review_issues::record(&tx, revision)?;
+            if let Some(revision) = revision {
+                crate::review_issues::record(&tx, revision)?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -643,7 +648,7 @@ fn previous_plan_review(conn: &Connection, check_id: i64) -> rusqlite::Result<Op
          JOIN versions ON versions.id = current.plan_version_id
          JOIN checks prior ON prior.plan_version_id = versions.previous_version
                           AND prior.kind = 'agent' AND prior.name = current.name
-         WHERE current.id = ?1 AND prior.status = 'failed' AND prior.findings_json IS NOT NULL",
+         WHERE current.id = ?1 AND prior.status IN ('failed', 'duplicate') AND prior.findings_json IS NOT NULL",
         [check_id],
         |row| Ok(json!({"plan_version": row.get::<_, i64>(0)?, "findings": decode::<Vec<Finding>>(row, 1)?})),
     ).optional()

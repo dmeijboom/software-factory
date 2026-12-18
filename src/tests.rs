@@ -1410,6 +1410,9 @@ input = json.loads(json.load(sys.stdin)["message"])
 assert list(input) == ["findings", "known_issues"]
 ids = {row["finding"]["title"]: row["id"] for row in input["findings"]}
 pairs = []
+if "Plan duplicate" in ids:
+    primary = "Draft finding" if "Draft finding" in ids else "Plan finding"
+    pairs = [[ids["Plan duplicate"], ids[primary]]]
 if "Helm finding" in ids:
     assert len(ids) == 13
     pairs = [[ids["OWASP finding"], ids["ADR conflict"]], [ids["Helm follow-up"], ids["Helm finding"]]]
@@ -1581,6 +1584,9 @@ extra=''
 if [ "$title" = 'Helm finding' ]; then
   extra=',{\"disposition\":\"follow_up\",\"severity\":\"medium\",\"title\":\"Helm follow-up\",\"evidence\":\"Optional improvement.\"}'
 fi
+case "$title" in
+    'Draft finding'|'Plan finding') extra=',{\"title\":\"Plan duplicate\",\"severity\":\"medium\",\"disposition\":\"needs_action\",\"evidence\":\"Same risk, different evidence.\"}' ;;
+esac
 printf '%s\n' '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"{\"summary\":\"A focused <summary>.\",\"findings\":[{\"severity\":\"medium\",\"disposition\":\"'"$disposition"'\",\"title\":\"'"$title"'\",\"evidence\":\"<not HTML>.\\n\\n**Fix:** Check the result.\",\"change_evidence\":\"This submission changes feature.txt.\",\"path\":\"feature.txt\",\"line\":1,\"adr\":\"ADR.md\"}'"$extra"']}"}]}}'
 printf '%s\n' '{"type":"agent_settled","aborted":false}'
 IFS= read -r end || exit 0
@@ -1733,7 +1739,7 @@ repositories = ["github:example/review-repo"]
                 )?;
                 assert_eq!(retry.version, plan);
                 let runs = checks::list(conn, store::RunOwner::Plan(plan))?;
-                assert_eq!(runs.len(), 2);
+                assert_eq!(runs.len(), 3);
                 assert!(runs.iter().all(|run| run.status == Status::Queued));
                 assert!(revisions::latest_status(conn, "ticket-1")?.is_none());
                 assert!(matches!(
@@ -2025,16 +2031,27 @@ repositories = ["github:example/review-repo"]
         let runs = db
             .run(move |conn| Ok(checks::list(conn, store::RunOwner::Plan(id))?))
             .await?;
-        assert_eq!(runs.len(), 2);
+        assert_eq!(runs.len(), 3);
         let check = &runs[0];
         assert_eq!(check.name, "builtin:adr-review");
         assert_eq!(check.status, Status::Passed, "{:?}", check.error);
         assert!(check.findings.is_empty());
         assert_eq!(runs[1].status, Status::Failed, "{:?}", runs[1].error);
         assert_eq!(runs[1].findings[0].title, finding);
+        assert_eq!(runs[2].name, crate::agent_config::DUPLICATE_REVIEW);
+        assert_eq!(runs[2].status, Status::Passed, "{:?}", runs[2].error);
+        let groups = checks::finding_groups(&runs);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].root_cause, "Shared cause 0");
+        assert_eq!(groups[0].reports.len(), 2);
         let body = review_page(format!("/reviews/{id}?tab=checks")).await?;
         for value in [
             "Automated checks",
+            "Findings by root cause",
+            "Shared cause 0",
+            "Shared impact 0",
+            "2 reports",
+            "Individual checks",
             "<dt>Model</dt><dd><code>fixture/review-model</code>",
             "1 failed",
             "data-check-state=\"failed\">1 finding</span>",
