@@ -282,6 +282,20 @@ pub(super) fn check_results(checks: &[Check], path: &str) -> maud::Markup {
         Status::Passed | Status::Skipped => 2,
         Status::Duplicate => 3,
     });
+    let grouped = pending == 0
+        && checks.iter().any(|check| {
+            check.name == crate::agent_config::DUPLICATE_REVIEW && check.status == Status::Passed
+        })
+        && checks.iter().any(|check| !check.findings.is_empty());
+    if grouped {
+        return review_results_card(html! {
+            (finding_queue(checks, None, path, None))
+            details.review-details {
+                summary { "Individual checks" }
+                (check_rows(&ordered, None, Some(path)))
+            }
+        });
+    }
     let headline = if total(Status::Failed) + total(Status::Errored) > 0 {
         "Checks need attention"
     } else if pending > 0 {
@@ -292,11 +306,6 @@ pub(super) fn check_results(checks: &[Check], path: &str) -> maud::Markup {
     } else {
         "Check results"
     };
-    let grouped = pending == 0
-        && checks.iter().any(|check| {
-            check.name == crate::agent_config::DUPLICATE_REVIEW && check.status == Status::Passed
-        })
-        && checks.iter().any(|check| !check.findings.is_empty());
     card(
         Some("check-card"),
         Some("check-results"),
@@ -315,17 +324,7 @@ pub(super) fn check_results(checks: &[Check], path: &str) -> maud::Markup {
         },
         html! {
             script src="/assets/finding-explanation.js" defer {}
-            @if grouped {
-                div.review-results-panel {
-                    (finding_queue(checks, None, path, None))
-                    details.review-details {
-                        summary { "Individual checks" }
-                        (check_rows(&ordered, None, Some(path)))
-                    }
-                }
-            } @else {
-                div { (check_rows(&ordered, None, (pending == 0).then_some(path))) }
-            }
+            div { (check_rows(&ordered, None, (pending == 0).then_some(path))) }
         },
     )
 }
@@ -407,18 +406,22 @@ pub(super) fn review_checks(
     } else {
         finding_queue(&revision.checks, Some((revision, id)), &path, patch)
     };
+    review_results_card(html! {
+        (content)
+        @if !pending && let Some((pr_url, head)) = adoption {
+            (check_export(pr_url, head, &revision.checks))
+        }
+    })
+}
+
+fn review_results_card(content: maud::Markup) -> maud::Markup {
     card(
         Some("check-card"),
         Some("review-results"),
         html! { h2.check-eyebrow id="review-results" { "Review results" } },
         html! {
             script src="/assets/finding-explanation.js" defer {}
-            div.review-results-panel {
-                (content)
-                @if !pending && let Some((pr_url, head)) = adoption {
-                    (check_export(pr_url, head, &revision.checks))
-                }
-            }
+            div.review-results-panel { (content) }
         },
     )
 }

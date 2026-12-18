@@ -2046,14 +2046,14 @@ repositories = ["github:example/review-repo"]
         assert_eq!(groups[0].reports.len(), 2);
         let body = review_page(format!("/reviews/{id}?tab=checks")).await?;
         for value in [
-            "Automated checks",
+            "Review results",
             "Findings by root cause",
             "Shared cause 0",
             "Shared impact 0",
             "2 reports",
             "Individual checks",
             "<dt>Model</dt><dd><code>fixture/review-model</code>",
-            "1 failed",
+            "1 need action",
             "data-check-state=\"failed\">1 finding</span>",
             "A focused &lt;summary&gt;.",
             finding,
@@ -2062,6 +2062,8 @@ repositories = ["github:example/review-repo"]
         ] {
             assert!(body.contains(value), "missing {value}");
         }
+        assert!(!body.contains("Checks need attention"));
+        assert_eq!(body.matches("class=\"check-summary\"").count(), 1);
         assert!(body.contains("ADR review"));
         assert!(body.contains("<span class=\"plan-attachment-name\">ADR.md</span>"));
         assert!(body.contains("<p>approved constraint</p>"));
