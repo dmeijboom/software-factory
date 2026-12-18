@@ -360,6 +360,7 @@ impl Store {
             include_str!("migrations/revision_finding_selection.sql"),
             include_str!("migrations/review_issues.sql"),
             include_str!("migrations/review_issue_dismissals.sql"),
+            include_str!("migrations/review_parity.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -554,11 +555,11 @@ pub fn submit(
                 && version.kaneo == input.kaneo
                 && version.agent == run.agent
                 && version.automatic_rework == input.automatic_rework
-                && attachments::list(&tx, id)?
+                && attachments::list(&tx, RunOwner::Plan(id))?
                     == match supplied_attachments {
                         Some(attachments) => attachments,
                         None => previous
-                            .map(|id| attachments::list(&tx, id))
+                            .map(|id| attachments::list(&tx, RunOwner::Plan(id)))
                             .transpose()?
                             .unwrap_or_default(),
                     }
@@ -649,11 +650,11 @@ pub fn submit(
         Some(attachments) => attachments,
         None => input
             .expected_version
-            .map(|id| attachments::list(&tx, id))
+            .map(|id| attachments::list(&tx, RunOwner::Plan(id)))
             .transpose()?
             .unwrap_or_default(),
     };
-    attachments::save(&tx, id, &attachments)?;
+    attachments::save(&tx, RunOwner::Plan(id), &attachments)?;
     run.save(&tx, RunOwner::Plan(id))?;
     if let Some(config) = config.filter(|_| policy.has(crate::workflow::Stage::ApprovePlan)) {
         crate::check_worker::enqueue(&tx, config, RunOwner::Plan(id), &input.workspace.root)?;
@@ -879,7 +880,7 @@ fn version_from_row(conn: &Connection, row: &Row<'_>) -> rusqlite::Result<Versio
         mcp_client: provenance.mcp_client,
         reviewed_by: row.get(18)?,
         plan: row.get(7)?,
-        attachments: attachments::summaries(conn, row.get(0)?)?,
+        attachments: attachments::summaries(conn, RunOwner::Plan(row.get(0)?))?,
         decision,
         previous_decision,
         submitted_at: row.get(10)?,

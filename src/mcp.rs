@@ -168,13 +168,27 @@ struct CommentThread {
     revision_id: i64,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct PlanCommentInput {
+    /// Exact database plan version ID, not its display number.
+    version: i64,
+    /// General Markdown comment, up to 4,096 bytes.
+    body: String,
+    harness: Option<ClientIdentity>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PlanCommentThread {
+    version: i64,
+}
+
 #[derive(Serialize, JsonSchema)]
 struct PostedComment {
     comment_id: i64,
 }
 #[derive(Serialize, JsonSchema)]
 struct Comments {
-    comments: Vec<revisions::Comment>,
+    comments: Vec<crate::comments::Comment>,
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -378,7 +392,12 @@ impl Server {
         let (author, _) = submission_identities(input.harness.as_ref(), &context)?;
         self.store
             .run(move |conn| {
-                revisions::add_comment(conn, input.revision_id, &author.name, &input.body)
+                crate::comments::add(
+                    conn,
+                    crate::store::RunOwner::Revision(input.revision_id),
+                    &author.name,
+                    &input.body,
+                )
             })
             .await
             .map(|comment_id| Json(PostedComment { comment_id }))
@@ -393,7 +412,46 @@ impl Server {
         Parameters(input): Parameters<CommentThread>,
     ) -> Result<Json<Comments>, ErrorData> {
         self.store
-            .run(move |conn| revisions::comments(conn, input.revision_id))
+            .run(move |conn| {
+                crate::comments::list(conn, crate::store::RunOwner::Revision(input.revision_id))
+            })
+            .await
+            .map(|comments| Json(Comments { comments }))
+            .map_err(tool_error)
+    }
+
+    #[tool(
+        description = "Append a general Markdown comment to an exact plan version. Does not start a check or change the decision. Returns the comment ID."
+    )]
+    async fn add_plan_comment(
+        &self,
+        Parameters(input): Parameters<PlanCommentInput>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<PostedComment>, ErrorData> {
+        let (author, _) = submission_identities(input.harness.as_ref(), &context)?;
+        self.store
+            .run(move |conn| {
+                crate::comments::add(
+                    conn,
+                    crate::store::RunOwner::Plan(input.version),
+                    &author.name,
+                    &input.body,
+                )
+            })
+            .await
+            .map(|comment_id| Json(PostedComment { comment_id }))
+            .map_err(tool_error)
+    }
+
+    #[tool(description = "Read general agent comments on an exact plan version in posting order.")]
+    async fn list_plan_comments(
+        &self,
+        Parameters(input): Parameters<PlanCommentThread>,
+    ) -> Result<Json<Comments>, ErrorData> {
+        self.store
+            .run(move |conn| {
+                crate::comments::list(conn, crate::store::RunOwner::Plan(input.version))
+            })
             .await
             .map(|comments| Json(Comments { comments }))
             .map_err(tool_error)

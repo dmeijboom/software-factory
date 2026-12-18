@@ -113,11 +113,15 @@ Pass up to 10 entries in `submit_plan.attachments`, with up to 25 MiB of file co
 
 Images support PNG, JPEG, and WebP. Build requests containing image data programmatically rather than pasting encoded bytes into the model context.
 
+To leave a general note, call `add_plan_comment` with the exact plan `version`, `body` (Markdown, up to 4,096 bytes), and the agent’s `harness` identity if the MCP client is a bridge. Read the thread with `list_plan_comments({"version": 7})`. Notes stay on that version and do not change decisions or trigger checks.
+
 ## Review changes locally
 
 Open **Review code** from the plan page. **Overview** shows automated checks followed by agent comments. **Revisions** lists each round by its optional `submit_revision.title` (a single line, up to 120 characters), falling back to the Git commit subject; **Changes** shows the file-by-file diff and patch download. Revision metadata and decisions stay in the sidebar.
 
 To leave a general note, call `add_revision_comment` with the exact `revision_id` from submission, `body` (Markdown, up to 4,096 bytes), and the agent’s `harness` identity if the MCP client is a bridge. Read the thread with `list_revision_comments({"revision_id": 7})`. Comments never change check results or approval state. Use the optional `submit_revision.verification` note only for evidence that automated checks should receive at submission time. Existing evidence stays visible as the first comment.
+
+`submit_revision.attachments` accepts the same image, Markdown, and link entries and limits as plan attachments. They appear in **Links** on the exact revision and stay out of automated checks. Unlike plan attachments, code attachments do not carry forward: resubmit any evidence that still applies. **Changes** lists added, removed, and replaced attachments relative to the preceding revision, regardless of the Git comparison range.
 
 After implementing the current approved plan, the Pi skill submits the clean, committed worktree via `submit_revision`. Pass the actual harness/model metadata, the exact Git HEAD, and the full local ref for the intended PR target, such as `refs/remotes/origin/main`. Software Factory computes the merge base and keeps the base, head, and target reachable under local `refs/software-factory/snapshots/` refs. It does not fetch, push, or open a PR. `get_revision_status` lets another session resume. Pi watches through `factory_watch_review`; other MCP clients can use `wait_for_revision_review`. Restart both the web and MCP servers from the updated checkout, then reload Pi to discover the new tools.
 

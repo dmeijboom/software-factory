@@ -8,10 +8,11 @@ use super::{
     html, review_layout, review_tab, reviewer_identity, run_facts,
 };
 use crate::{
+    attachments,
     checks::{Check, Disposition, Status},
     publication_reports::{self, Report},
     revisions::{self, Revision},
-    store::{Decision, Error, REVIEW_STATES, Store},
+    store::{Decision, Error, REVIEW_STATES, RunOwner, Store},
 };
 
 #[derive(Default, Eq, PartialEq, serde::Deserialize)]
@@ -71,7 +72,7 @@ pub(super) async fn review(
     Extension(reviewer): Extension<Option<String>>,
     Query(mut query): Query<ReviewQuery>,
 ) -> Result<Response, WebError> {
-    let (revision, diff, can_approve, comments, tab_content, query) = db
+    let (revision, diff, can_approve, comments, tab_content, links, query) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let revision = revisions::get(&tx, id)?;
@@ -91,9 +92,23 @@ pub(super) async fn review(
             let show_changes = query.tab == Tab::Changes;
             let show_overview = query.tab == Tab::Overview;
             let comments = if show_overview {
-                revisions::comments(&tx, id)?
+                crate::comments::list(&tx, RunOwner::Revision(id))?
             } else {
                 Vec::new()
+            };
+            let links = if show_overview {
+                let summaries = attachments::summaries(&tx, RunOwner::Revision(id))?;
+                let documents = super::review_attachments::Documents::revision(&tx, id)?;
+                let (markup, diagrams) = super::review_attachments::overview(&format!("/revisions/{id}"), &summaries, &documents);
+                let images = summaries.iter().any(|entry| entry.media_type.as_deref().is_some_and(|mime| mime.starts_with("image/")));
+                ReviewLinks { markup, diagrams, images }
+            } else if let Some(previous) = revision.previous(id).filter(|_| show_changes) {
+                ReviewLinks {
+                    markup: super::review_attachments::changes(&attachments::list(&tx, RunOwner::Revision(previous.id))?, &attachments::list(&tx, RunOwner::Revision(id))?),
+                    ..ReviewLinks::default()
+                }
+            } else {
+                ReviewLinks::default()
             };
             tx.commit()?;
             let can_approve = revision.has_changes() == Ok(true);
@@ -117,7 +132,7 @@ pub(super) async fn review(
                 ))),
                 _ => None,
             };
-            Ok((revision, diff, can_approve, comments, tab_content, query))
+            Ok((revision, diff, can_approve, comments, tab_content, links, query))
         })
         .await?;
     render(
@@ -125,6 +140,7 @@ pub(super) async fn review(
         &revision,
         &comments,
         tab_content,
+        links,
         diff,
         can_approve,
         reviewer.is_some(),
@@ -693,16 +709,6 @@ enum CommentAuthor<'a> {
     Reviewer(&'a str),
 }
 
-pub(super) fn reviewer_comment(author: &str, at: Option<&str>, body: &str) -> maud::Markup {
-    comment(
-        "reviewer-feedback",
-        CommentAuthor::Reviewer(author),
-        at,
-        body,
-        html! {},
-    )
-}
-
 fn comment(
     id: &str,
     author: CommentAuthor<'_>,
@@ -750,23 +756,22 @@ fn verification(revision: &Revision) -> maud::Markup {
     }
 }
 
-fn discussion(revision: &Revision, comments: &[revisions::Comment]) -> maud::Markup {
+pub(super) fn discussion(
+    comments: &[crate::comments::Comment],
+    feedback: Option<(&str, Option<&str>, &str)>,
+) -> maud::Markup {
     let mut thread: Vec<_> = comments
         .iter()
         .map(|item| {
             (
-                item.created_at.as_str(),
+                Some(item.created_at.as_str()),
                 format!("comment-{}", item.id),
                 CommentAuthor::Agent(&item.author),
                 item.body.as_str(),
             )
         })
         .collect();
-    if let (Some(by), Some(at), Some(body)) = (
-        &revision.reviewed_by,
-        &revision.decided_at,
-        revision.feedback.as_deref().filter(|body| !body.is_empty()),
-    ) {
+    if let Some((by, at, body)) = feedback.filter(|(_, _, body)| !body.is_empty()) {
         thread.push((
             at,
             "reviewer-feedback".into(),
@@ -775,7 +780,7 @@ fn discussion(revision: &Revision, comments: &[revisions::Comment]) -> maud::Mar
         ));
     }
     thread.sort_by_key(|(at, ..)| *at);
-    html! { @for (at, id, author, body) in thread { (comment(&id, author, Some(at), body, html! {})) } }
+    html! { @for (at, id, author, body) in thread { (comment(&id, author, at, body, html! {})) } }
 }
 
 fn finding_breakdown(findings: &[crate::checks::Finding]) -> String {
@@ -949,11 +954,19 @@ fn finding_evidence(
     }
 }
 
+#[derive(Default)]
+struct ReviewLinks {
+    markup: maud::Markup,
+    diagrams: bool,
+    images: bool,
+}
+
 fn render(
     id: i64,
     revision: &Revision,
-    comments: &[revisions::Comment],
+    comments: &[crate::comments::Comment],
     tab_content: Option<maud::Markup>,
+    links: ReviewLinks,
     diff: Option<Result<crate::git::ReviewPreview, &str>>,
     can_approve: bool,
     has_reviewer: bool,
@@ -998,9 +1011,10 @@ fn render(
     let plan_document = plan
         .filter(|_| query.tab == Tab::Plan)
         .map(|plan| crate::markdown::render(&plan.plan));
-    let diagrams = plan_document
-        .as_ref()
-        .is_some_and(|(_, diagrams)| *diagrams);
+    let diagrams = links.diagrams
+        || plan_document
+            .as_ref()
+            .is_some_and(|(_, diagrams)| *diagrams);
     let page = review_layout(
         title,
         html! {
@@ -1079,6 +1093,7 @@ fn render(
                             p.review-meta { "No changes between the recorded base and head." }
                         }
 
+                        (links.markup)
                     } @else if let (Some(plan), Some((document, _))) = (plan, plan_document) {
                         div.plan-review-source {
                             (button_link(html! { "Open plan v" (plan.number) " review" span aria-hidden="true" { "→" } }, &format!("/reviews/{}", plan.version), None))
@@ -1091,7 +1106,9 @@ fn render(
                     } @else {
                         (super::live_checks::view(&path, &revision.checks, review_checks(id, revision, patch.as_ref())))
                         (verification(revision))
-                        (discussion(revision, comments))
+                        (links.markup)
+                        @let feedback = revision.reviewed_by.as_deref().zip(revision.decided_at.as_deref()).zip(revision.feedback.as_deref()).map(|((by, at), body)| (by, Some(at), body));
+                        (discussion(comments, feedback))
                     }
                 }, html! {
                     (super::components::follow_ups(&revision.follow_ups))
@@ -1136,7 +1153,7 @@ fn render(
         diagrams,
         "Change review",
     );
-    Ok(super::document_response(page, diagrams, false))
+    Ok(super::document_response(page, diagrams, links.images))
 }
 
 fn retro_summary(summary: &str) -> maud::Markup {

@@ -1,53 +1,8 @@
+use crate::attachments;
 use crate::checks::{self, Check, Kind};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::store::{self, ClientIdentity, Decision, Error, RunOwner, RunProvenance, Version};
-
-#[derive(serde::Serialize, schemars::JsonSchema)]
-pub struct Comment {
-    pub id: i64,
-    pub author: String,
-    pub body: String,
-    pub created_at: String,
-}
-
-pub fn add_comment(
-    conn: &Connection,
-    revision: i64,
-    author: &str,
-    body: &str,
-) -> Result<i64, Error> {
-    let author = store::validate_actor(author)?;
-    if body.trim().is_empty() || body.len() > 4096 {
-        return Err(Error::Invalid(
-            "Supply a Markdown comment of 1–4,096 bytes.",
-        ));
-    }
-    let rows = conn.execute("INSERT INTO revision_comments (revision_id, author, body) SELECT id, ?2, ?3 FROM revisions WHERE id = ?1", params![revision, author, body])?;
-    if rows == 0 {
-        return Err(Error::NotFound);
-    }
-    Ok(conn.last_insert_rowid())
-}
-
-pub fn comments(conn: &Connection, revision: i64) -> Result<Vec<Comment>, Error> {
-    conn.query_row("SELECT 1 FROM revisions WHERE id = ?1", [revision], |_| {
-        Ok(())
-    })
-    .optional()?
-    .ok_or(Error::NotFound)?;
-    let mut stmt = conn.prepare("SELECT id, author, body, created_at FROM revision_comments WHERE revision_id = ?1 ORDER BY id")?;
-    Ok(stmt
-        .query_map([revision], |row| {
-            Ok(Comment {
-                id: row.get(0)?,
-                author: row.get(1)?,
-                body: row.get(2)?,
-                created_at: row.get(3)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?)
-}
 
 pub struct Entry {
     pub published_pr_url: Option<String>,
@@ -559,6 +514,9 @@ pub struct Submission {
     pub agent_reasoning: Option<String>,
     /// Self-reported verification for the exact submitted head, not Factory-run checks.
     pub verification: Option<Verification>,
+    /// Human-only images, Markdown, and external links for this exact revision. Not carried forward.
+    #[serde(default)]
+    pub attachments: Vec<attachments::Input>,
     #[schemars(skip)]
     #[serde(default)]
     pub checks: Vec<Check>,
@@ -572,6 +530,7 @@ pub struct ReviewWorkflow {
 
 #[derive(schemars::JsonSchema, serde::Serialize)]
 pub struct Status {
+    pub attachments: Vec<attachments::Summary>,
     pub follow_ups: Vec<crate::follow_ups::FollowUp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -623,10 +582,10 @@ impl Revision {
 
 pub(crate) fn status(conn: &Connection, id: i64) -> Result<Status, Error> {
     let revision = get(conn, id)?;
-    revision_status(id, revision)
+    revision_status(conn, id, revision)
 }
 
-fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
+fn revision_status(conn: &Connection, id: i64, revision: Revision) -> Result<Status, Error> {
     let verification = revision.verification();
     let latest = revision.history.first().ok_or(Error::NotFound)?;
     let entry = revision
@@ -688,6 +647,7 @@ fn revision_status(id: i64, revision: Revision) -> Result<Status, Error> {
         }
     };
     Ok(Status {
+        attachments: attachments::summaries(conn, RunOwner::Revision(id))?,
         workflow: ReviewWorkflow {
             stages: revision.workflow.stages.clone(),
             finding_pickup: revision.workflow.finding_pickup,
@@ -781,6 +741,7 @@ pub fn submit(
             ));
         }
     }
+    let supplied_attachments = attachments::validate(input.attachments)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let plan;
     let started;
@@ -859,6 +820,7 @@ pub fn submit(
     if let Some((id, same_payload)) = retry {
         let saved = get(&tx, id)?;
         if !same_payload
+            || attachments::list(&tx, RunOwner::Revision(id))? != supplied_attachments
             || saved.legacy_checks != input.checks
             || saved.verification != input.verification
             || saved.run.agent != run.agent
@@ -869,7 +831,7 @@ pub fn submit(
                 "This revision idempotency key was already used with a different payload.",
             ));
         }
-        return revision_status(id, saved);
+        return revision_status(&tx, id, saved);
     }
     if latest_id(&tx, &input.ticket_id)? != input.expected_revision {
         return Err(Error::Conflict(
@@ -957,6 +919,7 @@ pub fn submit(
         ],
         |row| row.get(0),
     )?;
+    attachments::save(&tx, RunOwner::Revision(id), &supplied_attachments)?;
     run.save(&tx, RunOwner::Revision(id))?;
     checks::save_submitted(&tx, RunOwner::Revision(id), &input.checks)?;
     git::retain_snapshot(root, &[&snapshot.target, &snapshot.base, &input.head_sha])?;

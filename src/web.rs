@@ -5,7 +5,7 @@ pub(crate) mod components;
 mod diff;
 mod finding_explanation;
 mod live_checks;
-mod plan_attachments;
+mod review_attachments;
 mod review_files;
 mod traceability;
 
@@ -93,7 +93,7 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
         .route("/reviews/{version}", get(review))
         .route(
             "/reviews/{version}/attachments/{position}",
-            get(plan_attachments::image),
+            get(review_attachments::image),
         )
         .route("/reviews/{version}/approve", post(approve))
         .route("/reviews/{version}/changes", post(request_changes))
@@ -111,6 +111,10 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             get(traceability::download),
         )
         .route("/revisions/{revision}", get(changes::review))
+        .route(
+            "/revisions/{revision}/attachments/{position}",
+            get(review_attachments::revision_image),
+        )
         .route("/revisions/{revision}/files", get(review_files::browse))
         .route("/revisions/{revision}/patch", get(changes::download_patch))
         .route("/revisions/{revision}/approve", post(changes::approve))
@@ -381,7 +385,10 @@ fn review_body(
 }
 
 fn plan_title(version: &Version) -> &str {
-    version.kaneo.title.as_deref()
+    version
+        .kaneo
+        .title
+        .as_deref()
         .or_else(|| version.plan.lines().next()?.trim().strip_prefix("# "))
         .or(version.kaneo.ticket_key.as_deref())
         .unwrap_or(&version.ticket_id)
@@ -409,7 +416,7 @@ async fn review(
     Extension(reviewer): Extension<Option<String>>,
     Query(query): Query<PlanQuery>,
 ) -> Result<Response, WebError> {
-    let (version, history, revisions, documents, plan_diff) = db
+    let (version, history, revisions, documents, comments, plan_diff) = db
         .run(move |conn| {
             let tx = conn.transaction()?;
             let version = store::get(&tx, id)?;
@@ -418,16 +425,21 @@ async fn review(
                 .remove(&version.ticket_id)
                 .unwrap_or_default();
             let documents = if query.tab == PlanTab::Overview {
-                plan_attachments::Documents::load(&tx, id)?
+                review_attachments::Documents::plan(&tx, id)?
             } else {
-                plan_attachments::Documents::default()
+                review_attachments::Documents::default()
+            };
+            let comments = if query.tab == PlanTab::Overview {
+                crate::comments::list(&tx, store::RunOwner::Plan(id))?
+            } else {
+                Vec::new()
             };
             let comparison = if query.tab == PlanTab::Changes {
                 if let Some((previous, text)) = store::previous_plan(&tx, id)? {
                     Some((
                         text,
-                        attachments::list(&tx, previous)?,
-                        attachments::list(&tx, id)?,
+                        attachments::list(&tx, store::RunOwner::Plan(previous))?,
+                        attachments::list(&tx, store::RunOwner::Plan(id))?,
                     ))
                 } else {
                     None
@@ -438,9 +450,9 @@ async fn review(
             tx.commit()?;
             let plan_diff = comparison.map(|(previous, before, after)| PlanDiff {
                 text: crate::git::plan_diff(&previous, &version.plan),
-                attachments: plan_attachments::changes(&before, &after),
+                attachments: review_attachments::changes(&before, &after),
             });
-            Ok((version, history, revisions, documents, plan_diff))
+            Ok((version, history, revisions, documents, comments, plan_diff))
         })
         .await?;
     Ok(render_review(
@@ -449,6 +461,7 @@ async fn review(
         &revisions,
         query.tab,
         &documents,
+        &comments,
         plan_diff,
         reviewer.is_some(),
     ))
@@ -464,7 +477,8 @@ fn render_review(
     history: &[store::VersionEntry],
     revisions: &[crate::revisions::Entry],
     tab: PlanTab,
-    documents: &plan_attachments::Documents,
+    documents: &review_attachments::Documents,
+    comments: &[crate::comments::Comment],
     plan_diff: Option<PlanDiff>,
     has_reviewer: bool,
 ) -> Response {
@@ -500,7 +514,8 @@ fn render_review(
     let (content, diagrams) = match tab {
         PlanTab::Overview => {
             let (plan, diagrams) = markdown::render(&version.plan);
-            let (attachments, attachment_diagrams) = plan_attachments::overview(version, documents);
+            let (attachments, attachment_diagrams) =
+                review_attachments::overview(&path, &version.attachments, documents);
             (
                 html! {
                     @if !version.checks.is_empty() { (live_checks::view(&path, &version.checks, changes::check_results(&version.checks, &path))) }
@@ -508,9 +523,11 @@ fn render_review(
                         div.plan-markdown { (plan) }
                     }
                     (attachments)
-                    @if let Decision::ChangesRequested { feedback } = review {
-                        (changes::reviewer_comment(version.reviewed_by.as_deref().unwrap_or("Reviewer"), version.decided_at.as_deref(), feedback))
-                    }
+                    @let feedback = match review {
+                        Decision::ChangesRequested { feedback } => Some((version.reviewed_by.as_deref().unwrap_or("Reviewer"), version.decided_at.as_deref(), feedback.as_str())),
+                        _ => None,
+                    };
+                    (changes::discussion(comments, feedback))
                 },
                 diagrams || attachment_diagrams,
             )
@@ -754,7 +771,11 @@ fn decision_card(
     has_reviewer: bool,
 ) -> Markup {
     decision_panel(
-        if pending { "Record a decision" } else { "Plan actions" },
+        if pending {
+            "Record a decision"
+        } else {
+            "Plan actions"
+        },
         html! {
             @if pending { div {
                 @if !has_reviewer { p { (MISSING_REVIEWER) } }

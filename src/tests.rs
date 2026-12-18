@@ -1034,12 +1034,12 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
                 ).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
                 checks::save_submitted(conn, store::RunOwner::Revision(number), &submitted)?;
             }
-            assert!(matches!(revisions::add_comment(conn, 2, "pi", " "), Err(Error::Invalid(_))));
-            assert!(matches!(revisions::add_comment(conn, 42, "pi", "note"), Err(Error::NotFound)));
-            let first = revisions::add_comment(conn, 2, "codex", "**Review note**")?;
-            let second = revisions::add_comment(conn, 2, "pi", "Follow-up")?;
-            assert_eq!(revisions::comments(conn, 2)?.iter().map(|c| c.id).collect::<Vec<_>>(), [first, second]);
-            assert!(revisions::comments(conn, 1)?.is_empty());
+            assert!(matches!(crate::comments::add(conn, store::RunOwner::Revision(2), "pi", " "), Err(Error::Invalid(_))));
+            assert!(matches!(crate::comments::add(conn, store::RunOwner::Revision(42), "pi", "note"), Err(Error::NotFound)));
+            let first = crate::comments::add(conn, store::RunOwner::Revision(2), "codex", "**Review note**")?;
+            let second = crate::comments::add(conn, store::RunOwner::Revision(2), "pi", "Follow-up")?;
+            assert_eq!(crate::comments::list(conn, store::RunOwner::Revision(2))?.iter().map(|c| c.id).collect::<Vec<_>>(), [first, second]);
+            assert!(crate::comments::list(conn, store::RunOwner::Revision(1))?.is_empty());
             Ok(plan)
         })
         .await?;
@@ -1677,6 +1677,19 @@ repositories = ["github:example/review-repo"]
             .into(),
             earlier_revisions: expected_revision.into_iter().collect(),
         }),
+        attachments: if expected_revision.is_none() {
+            vec![
+                crate::attachments::Input::Image {
+                    name: "Before screenshot.png".into(),
+                    media_type: crate::attachments::ImageType::Png,
+                    base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0yQAAAAASUVORK5CYII=".into(),
+                },
+                crate::attachments::Input::Markdown { name: "Run notes".into(), content: "## Human-only evidence".into() },
+                crate::attachments::Input::Link { name: "Demo URL".into(), url: "https://example.test/demo".into() },
+            ]
+        } else {
+            Vec::new()
+        },
         checks: Vec::new(),
     };
     let dir_for_unmatched = tempfile::tempdir()?;
@@ -1773,6 +1786,14 @@ repositories = ["github:example/review-repo"]
                     &config,
                 )?;
                 assert_eq!(first.revision_id, retry.revision_id);
+                assert_eq!(first.attachments, retry.attachments);
+                assert_eq!(first.attachments.len(), 3);
+                let mut changed_retry = request(plan, None, "first", &head);
+                changed_retry.attachments.clear();
+                assert!(matches!(
+                    submit_revision(conn, changed_retry, SubmittedRoot, &config),
+                    Err(Error::Conflict(_))
+                ));
                 let runs = checks::list(conn, store::RunOwner::Revision(first.revision_id))?;
                 assert_eq!(runs.len(), 6);
                 assert!(
@@ -1859,6 +1880,30 @@ repositories = ["github:example/review-repo"]
         }
     };
     let revision_page = || review_page(format!("/revisions/{first}"));
+    let overview = revision_page().await?;
+    for value in [
+        "Before screenshot.png",
+        "<h2>Human-only evidence</h2>",
+        "https://example.test/demo",
+    ] {
+        assert!(overview.contains(value), "missing {value}");
+    }
+    let image = web::router(db.clone(), vec!["127.0.0.1:8401".into()], None)
+        .oneshot(
+            Request::get(format!("/revisions/{first}/attachments/0"))
+                .header("host", "127.0.0.1:8401")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(image.status(), StatusCode::OK);
+    assert_eq!(image.headers()["content-type"], "image/png");
+    assert_eq!(image.headers()["x-content-type-options"], "nosniff");
+    assert!(
+        to_bytes(image.into_body(), 262_144)
+            .await?
+            .starts_with(b"\x89PNG")
+    );
+
     let overview_has = |label| {
         let page = review_page("/".into());
         async move {
@@ -2286,6 +2331,7 @@ repositories = ["github:example/review-repo"]
             )?;
             assert_eq!(second.revision_id, retry.revision_id);
             assert_eq!(second.number, 2);
+            assert!(second.attachments.is_empty());
             let mut automatic = request(plan, Some(second.revision_id), "automatic", &next_head);
             automatic.automatic_rework = true;
             automatic.addressed_root_cause_ids = vec![issue_id];
@@ -2301,6 +2347,17 @@ repositories = ["github:example/review-repo"]
             Ok(second.revision_id)
         })
         .await?;
+    assert!(
+        !review_page(format!("/revisions/{second}"))
+            .await?
+            .contains("Before screenshot.png")
+    );
+    assert!(
+        review_page(format!("/revisions/{second}?tab=changes"))
+            .await?
+            .contains("Removed: </strong>Before screenshot.png")
+    );
+    assert!(revision_page().await?.contains("Before screenshot.png"));
     let worker = tokio::spawn(check_worker::work(db.clone(), worker_config.clone()));
     let other_worker = tokio::spawn(check_worker::work(db.clone(), worker_config));
     let slots = tokio::time::timeout(Duration::from_secs(4), async {
@@ -3302,6 +3359,28 @@ async fn plan_attachments_follow_the_exact_version_and_show_above_feedback() -> 
                 Decision::request_changes("Please add keyboard coverage.")?,
                 "Reviewer",
             )?;
+            assert!(matches!(
+                crate::comments::add(conn, store::RunOwner::Plan(first.version), "pi", " "),
+                Err(Error::Invalid(_))
+            ));
+            assert!(matches!(
+                crate::comments::add(conn, store::RunOwner::Plan(i64::MAX), "pi", "note"),
+                Err(Error::NotFound)
+            ));
+            let note = crate::comments::add(
+                conn,
+                store::RunOwner::Plan(first.version),
+                "pi",
+                "**Plan-only note**",
+            )?;
+            assert_eq!(
+                crate::comments::list(conn, store::RunOwner::Plan(first.version))?[0].id,
+                note
+            );
+            assert!(matches!(
+                store::get(conn, first.version)?.decision,
+                Decision::ChangesRequested { .. }
+            ));
             let second = submit(conn, submission("inherit", Some(first.version), PLAN))?;
             assert_eq!(second.attachments, first.attachments);
             let mut revision = submission("change-attachments", Some(second.version), PLAN);
@@ -3354,6 +3433,12 @@ async fn plan_attachments_follow_the_exact_version_and_show_above_feedback() -> 
         body.find("plan-attachments-heading")
             .zip(body.find("reviewer-feedback"))
             .is_some_and(|(files, feedback)| files < feedback)
+    );
+    assert!(body.contains("<strong>Plan-only note</strong>"));
+    let next = get(format!("/reviews/{}", ids[1])).await?;
+    assert!(
+        !String::from_utf8(to_bytes(next.into_body(), 262_144).await?.to_vec())?
+            .contains("Plan-only note")
     );
     assert!(body.contains("<h2 id=\"plan-attachments-heading\">Links</h2>"));
     assert_eq!(body.matches("class=\"plan-attachment-link\"").count(), 3);
@@ -3609,6 +3694,7 @@ async fn configurable_workflows_record_only_the_selected_human_gates() -> anyhow
                         agent_session_id: None,
                         agent_reasoning: None,
                         verification: None,
+                        attachments: Vec::new(),
                         checks: vec![],
                         automatic_rework: false,
                         addressed_root_cause_ids: vec![],

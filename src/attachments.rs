@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::store::{Error, http_url};
+use crate::store::{Error, RunOwner, http_url};
 
 const MAX_BYTES: usize = 25 * 1024 * 1024;
 // Base64 plus room for the plan, escaped Markdown, and the JSON-RPC envelope.
@@ -74,7 +74,9 @@ pub struct Attachment {
 
 pub fn validate(input: Vec<Input>) -> Result<Vec<Attachment>, Error> {
     if input.len() > 10 {
-        return Err(Error::Invalid("A plan supports at most 10 attachments."));
+        return Err(Error::Invalid(
+            "A submission supports at most 10 attachments.",
+        ));
     }
     let mut total = 0;
     let mut names = HashSet::new();
@@ -82,7 +84,7 @@ pub fn validate(input: Vec<Input>) -> Result<Vec<Attachment>, Error> {
         let (name, media_type, url, data) = match input {
             Input::Image { name, media_type, base64 } => {
                 if base64.len() > 4 * (MAX_BYTES - total).div_ceil(3) {
-                    return Err(Error::Invalid("Plan attachment files can total at most 25 MiB."));
+                    return Err(Error::Invalid("Attachment files can total at most 25 MiB."));
                 }
                 let bytes = STANDARD.decode(base64).map_err(|_| Error::Invalid("Image attachments require standard padded Base64."))?;
                 if !media_type.matches(&bytes) {
@@ -109,21 +111,33 @@ pub fn validate(input: Vec<Input>) -> Result<Vec<Attachment>, Error> {
         }
         total += data.as_ref().map_or(0, Vec::len);
         if total > MAX_BYTES {
-            return Err(Error::Invalid("Plan attachment files can total at most 25 MiB."));
+            return Err(Error::Invalid("Attachment files can total at most 25 MiB."));
         }
         Ok(Attachment { summary: Summary { name, media_type, url }, data })
     }).collect()
 }
 
-pub fn save(conn: &Connection, version: i64, attachments: &[Attachment]) -> rusqlite::Result<()> {
-    let mut statement = conn.prepare(
-        "INSERT INTO plan_attachments (version_id, position, name, media_type, url, data)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-    )?;
+fn scope(owner: RunOwner) -> (&'static str, &'static str, i64) {
+    match owner {
+        RunOwner::Plan(id) => ("plan_attachments", "version_id", id),
+        RunOwner::Revision(id) => ("revision_attachments", "revision_id", id),
+    }
+}
+
+pub fn save(
+    conn: &Connection,
+    owner: RunOwner,
+    attachments: &[Attachment],
+) -> rusqlite::Result<()> {
+    let (table, key, id) = scope(owner);
+    let mut statement = conn.prepare(&format!(
+        "INSERT INTO {table} ({key}, position, name, media_type, url, data)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+    ))?;
     for (position, attachment) in attachments.iter().enumerate() {
         let summary = &attachment.summary;
         statement.execute(params![
-            version,
+            id,
             position as i64,
             summary.name,
             summary.media_type,
@@ -142,30 +156,47 @@ fn summary(row: &Row<'_>) -> rusqlite::Result<Summary> {
     })
 }
 
-pub fn summaries(conn: &Connection, version: i64) -> rusqlite::Result<Vec<Summary>> {
-    conn.prepare("SELECT name, media_type, url FROM plan_attachments WHERE version_id = ?1 ORDER BY position")?
-        .query_map([version], summary)?.collect()
+pub fn summaries(conn: &Connection, owner: RunOwner) -> rusqlite::Result<Vec<Summary>> {
+    let (table, key, id) = scope(owner);
+    conn.prepare(&format!(
+        "SELECT name, media_type, url FROM {table} WHERE {key} = ?1 ORDER BY position"
+    ))?
+    .query_map([id], summary)?
+    .collect()
 }
 
-pub fn list(conn: &Connection, version: i64) -> rusqlite::Result<Vec<Attachment>> {
-    conn.prepare("SELECT name, media_type, url, data FROM plan_attachments WHERE version_id = ?1 ORDER BY position")?
-        .query_map([version], |row| Ok(Attachment { summary: summary(row)?, data: row.get(3)? }))?.collect()
+pub fn list(conn: &Connection, owner: RunOwner) -> rusqlite::Result<Vec<Attachment>> {
+    let (table, key, id) = scope(owner);
+    conn.prepare(&format!(
+        "SELECT name, media_type, url, data FROM {table} WHERE {key} = ?1 ORDER BY position"
+    ))?
+    .query_map([id], |row| {
+        Ok(Attachment {
+            summary: summary(row)?,
+            data: row.get(3)?,
+        })
+    })?
+    .collect()
 }
 
-pub fn markdown(conn: &Connection, version: i64) -> rusqlite::Result<Vec<(i64, String)>> {
-    conn.prepare("SELECT position, CAST(data AS TEXT) FROM plan_attachments WHERE version_id = ?1 AND media_type = 'text/markdown'")?
-        .query_map([version], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+pub fn markdown(conn: &Connection, owner: RunOwner) -> rusqlite::Result<Vec<(i64, String)>> {
+    let (table, key, id) = scope(owner);
+    conn.prepare(&format!("SELECT position, CAST(data AS TEXT) FROM {table} WHERE {key} = ?1 AND media_type = 'text/markdown'"))?
+        .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
 }
 
 pub fn image(
     conn: &Connection,
-    version: i64,
+    owner: RunOwner,
     position: i64,
 ) -> rusqlite::Result<Option<(String, Vec<u8>)>> {
+    let (table, key, id) = scope(owner);
     conn.query_row(
-        "SELECT media_type, data FROM plan_attachments WHERE version_id = ?1 AND position = ?2
-         AND media_type IN ('image/png', 'image/jpeg', 'image/webp')",
-        params![version, position],
+        &format!(
+            "SELECT media_type, data FROM {table} WHERE {key} = ?1 AND position = ?2
+         AND media_type IN ('image/png', 'image/jpeg', 'image/webp')"
+        ),
+        params![id, position],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()

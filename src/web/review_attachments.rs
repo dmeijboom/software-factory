@@ -9,15 +9,30 @@ use maud::{Markup, html};
 
 use crate::{
     attachments, markdown,
-    store::{Error, Store, Version},
+    store::{Error, RunOwner, Store},
 };
 
 pub(super) async fn image(
     State(db): State<Store>,
     Path((version, position)): Path<(i64, i64)>,
 ) -> Result<Response, super::WebError> {
+    image_response(db, RunOwner::Plan(version), position).await
+}
+
+pub(super) async fn revision_image(
+    State(db): State<Store>,
+    Path((revision, position)): Path<(i64, i64)>,
+) -> Result<Response, super::WebError> {
+    image_response(db, RunOwner::Revision(revision), position).await
+}
+
+async fn image_response(
+    db: Store,
+    owner: RunOwner,
+    position: i64,
+) -> Result<Response, super::WebError> {
     let (mime, data) = db
-        .run(move |conn| attachments::image(conn, version, position)?.ok_or(Error::NotFound))
+        .run(move |conn| attachments::image(conn, owner, position)?.ok_or(Error::NotFound))
         .await?;
     Ok((
         [
@@ -36,15 +51,22 @@ pub(super) struct Documents {
 }
 
 impl Documents {
-    pub(super) fn load(conn: &rusqlite::Connection, version: i64) -> rusqlite::Result<Self> {
+    pub(super) fn plan(conn: &rusqlite::Connection, version: i64) -> rusqlite::Result<Self> {
         use rusqlite::OptionalExtension;
         Ok(Self {
-            submitted: attachments::markdown(conn, version)?,
+            submitted: attachments::markdown(conn, RunOwner::Plan(version))?,
             adrs: conn.query_row(
                 "SELECT adr_references_json FROM checks WHERE plan_version_id = ?1 AND name = ?2 AND adr_references_json IS NOT NULL",
                 rusqlite::params![version, crate::agent_config::ADR_REVIEW],
                 |row| crate::checks::decode(row, 0),
             ).optional()?.unwrap_or_default(),
+        })
+    }
+
+    pub(super) fn revision(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<Self> {
+        Ok(Self {
+            submitted: attachments::markdown(conn, RunOwner::Revision(id))?,
+            ..Self::default()
         })
     }
 }
@@ -68,14 +90,18 @@ fn document_link(name: &str, source: &str, diagrams: &mut bool) -> Markup {
     }
 }
 
-pub(super) fn overview(version: &Version, documents: &Documents) -> (Markup, bool) {
+pub(super) fn overview(
+    path: &str,
+    summaries: &[attachments::Summary],
+    documents: &Documents,
+) -> (Markup, bool) {
     let mut diagrams = false;
     let markup = html! {
-        @if !version.attachments.is_empty() || !documents.adrs.is_empty() {
+        @if !summaries.is_empty() || !documents.adrs.is_empty() {
             section.plan-attachments aria-labelledby="plan-attachments-heading" {
                 h2 id="plan-attachments-heading" { "Links" }
                 ul.plan-attachment-list {
-                    @for (position, attachment) in version.attachments.iter().enumerate() {
+                    @for (position, attachment) in summaries.iter().enumerate() {
                         li {
                             @if let Some(source) = documents.submitted.iter().find_map(|(index, source)| (*index == position as i64).then_some(source)) {
                                 (document_link(&attachment.name, source, &mut diagrams))
@@ -90,7 +116,7 @@ pub(super) fn overview(version: &Version, documents: &Documents) -> (Markup, boo
                                     span.visually-hidden { " (external link)" }
                                 }
                             } @else {
-                                @let src = format!("/reviews/{}/attachments/{position}", version.version);
+                                @let src = format!("{path}/attachments/{position}");
                                 a.plan-attachment-link href=(&src) title=(&attachment.name) {
                                     span.plan-attachment-preview {
                                         img.plan-attachment-thumbnail src=(&src) alt="" loading="lazy";
