@@ -979,13 +979,7 @@ fn render(
     };
     let title = adoption
         .map(|source| source.title.as_str())
-        .or_else(|| {
-            let plan = plan?;
-            plan.kaneo
-                .title
-                .as_deref()
-                .or(plan.kaneo.ticket_key.as_deref())
-        })
+        .or_else(|| plan.map(super::plan_title))
         .unwrap_or(&revision.ticket_id);
     let path = format!("/revisions/{id}");
     let patch = diff
@@ -1011,7 +1005,11 @@ fn render(
         title,
         html! {
             @let ticket = adoption.map(|source| &source.kaneo).or_else(|| plan.map(|plan| &plan.kaneo));
-            (super::review_header(title, (ticket.and_then(|t| t.ticket_key.as_deref()).unwrap_or(&revision.ticket_id), ticket.and_then(|t| t.url.as_deref())), repository, plan, format!("Code r{}", entry.number), status, html! {}))
+            (super::review_header(title, (ticket.and_then(|t| t.ticket_key.as_deref()).unwrap_or(&revision.ticket_id), ticket.and_then(|t| t.url.as_deref())), repository, plan, format!("Code r{}", entry.number), status, html! {
+                @if let Some(plan) = plan {
+                    (button_link(html! { "Review plan" span aria-hidden="true" { "→" } }, &format!("/reviews/{}", plan.version), Some("related-review-link")))
+                }
+            }))
             @if let Some(plan) = superseded_plan {
                 (review_notice(
                     "A newer plan supersedes this review",
@@ -1024,8 +1022,16 @@ fn render(
                 @let latest_url = revision.history.first().filter(|_| !latest).map(|current| format!("/revisions/{}", current.id));
                 (review_notice("This revision is read-only", None, latest_url.as_deref().map(|url| (url, "Open latest revision"))))
             }
-            div.review-grid {
-                div.review-content {
+            (super::review_body(
+                [(&link(&Tab::Overview), query.tab == Tab::Overview), (&link(&Tab::Revisions), query.tab == Tab::Revisions), (&link(&Tab::Changes), query.tab == Tab::Changes)],
+                revision.history.len(), html! {
+                    @if plan.is_some() {
+                        (review_tab("Plan", &link(&Tab::Plan), query.tab == Tab::Plan, None))
+                    }
+                    @if entry.published_pr_url.is_some() {
+                        (review_tab("Retro", &link(&Tab::Retro), query.tab == Tab::Retro, None))
+                    }
+                }, html! {
                     @if let Some(source) = adoption {
                         div.related-review {
                             (badge("Adopted from GitHub", "outline", None))
@@ -1043,17 +1049,7 @@ fn render(
                             }
                         }
                     }
-                    nav.review-tabs.revision-tabs aria-label="Revision content" {
-                        (review_tab("Overview", &link(&Tab::Overview), query.tab == Tab::Overview, None))
-                        (review_tab("Revisions", &link(&Tab::Revisions), query.tab == Tab::Revisions, Some(revision.history.len())))
-                        @if plan.is_some() {
-                            (review_tab("Plan", &link(&Tab::Plan), query.tab == Tab::Plan, None))
-                        }
-                        (review_tab("Changes", &link(&Tab::Changes), query.tab == Tab::Changes, None))
-                        @if entry.published_pr_url.is_some() {
-                            (review_tab("Retro", &link(&Tab::Retro), query.tab == Tab::Retro, None))
-                        }
-                    }
+                }, html! {
                     @if query.tab == Tab::Changes {
                         @let target = revision.target_branch.trim_start_matches("refs/heads/").trim_start_matches("refs/remotes/");
                         div.changes-toolbar {
@@ -1097,34 +1093,26 @@ fn render(
                         (verification(revision))
                         (discussion(revision, comments))
                     }
-                }
-                div.review-aside.review-sidebar {
+                }, html! {
                     (super::components::follow_ups(&revision.follow_ups))
                     @if let Some(by) = &revision.reviewed_by {
                         @let feedback_url = (revision.feedback.as_ref().is_some_and(|body| !body.is_empty()) && query.tab != Tab::Overview).then(|| format!("{path}#reviewer-feedback"));
                         (super::review_decision(label, Some(by), revision.decided_at.as_deref(), feedback_url.as_deref()))
                     }
                     @if revision.can_decide(id) {
-                        details.review-details open {
-                            summary id="decision" { "Record a decision" }
+                        (super::decision_panel("Record a decision", html! {
                             div {
                                 @if !has_reviewer { p { (MISSING_REVIEWER) } }
                                 @if !can_approve { p { "Approval requires readable Git snapshots with changes." } }
                             }
-                            div {
-                                form.decision-actions id="revision-feedback-form" method="post" action=(format!("{path}/changes")) {
-                                    div.field {
-                                        label.label for="feedback" { "Feedback" }
-                                        textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" placeholder=(if adoption.is_some() { "Optional for adopted PRs" } else { "Select findings or enter feedback" }) {}
-                                    }
-                                    div.review-buttons {
-                                        (submit_button("Request changes", ButtonStyle::Primary, None, !has_reviewer))
-                                        @let waiting = crate::workflow::checking(&revision.checks);
-                                        button.btn type="submit" formaction=(format!("{path}/approve")) data-variant="outline" disabled[!can_approve || !has_reviewer || waiting] data-enable-after-checks[query.tab == Tab::Overview && can_approve && has_reviewer && waiting] { "Approve revision" }
-                                    }
-                                }
+                        }, html! {
+                            form.decision-actions id="revision-feedback-form" method="post" action=(format!("{path}/changes")) {
+                                @let waiting = crate::workflow::checking(&revision.checks);
+                                (super::decision_feedback(if adoption.is_some() { "Optional for adopted PRs" } else { "Select findings or enter feedback" }, has_reviewer, html! {
+                                    button.btn type="submit" formaction=(format!("{path}/approve")) data-variant="outline" disabled[!can_approve || !has_reviewer || waiting] data-enable-after-checks[query.tab == Tab::Overview && can_approve && has_reviewer && waiting] { "Approve revision" }
+                                }))
                             }
-                        }
+                        }))
                     }
                     details.review-details.revision-details {
                         summary { @if adoption.is_some() { "Pull request details" } @else { "Agent details" } }
@@ -1143,8 +1131,7 @@ fn render(
                         div { (snapshot_bar(revision)) }
                     }
 
-                }
-            }
+            }))
         },
         diagrams,
         "Change review",

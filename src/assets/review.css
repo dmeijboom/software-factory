@@ -159,13 +159,11 @@ main.shell {
 }
 
 @media (min-width: 52rem) {
-  .review-header:has(.review-code-action), .review-grid:has(.review-aside) {
+  .review-grid {
     display: grid;
     column-gap: 1.25rem;
     grid-template-columns: minmax(0, 1fr) minmax(17rem, 20rem);
   }
-  .review-header:has(.review-code-action) > :not(.review-context) { grid-column: 1 / -1; }
-  .review-header:has(.review-code-action) > .review-context { grid-column: 1; }
 }
 
 .plan-text {
@@ -448,7 +446,7 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
   .directory-adopted .directory-stage h3 { display: block; }
 }
 
-.review-code-action { margin-inline-start: auto; }
+.related-review-link { margin-inline-start: auto; }
 
 .review-context {
   display: flex;
@@ -698,8 +696,8 @@ main.shell:has(.directory-heading) { padding-top: clamp(1.5rem, 3vw, 2.5rem); }
 .overview-tabs a[aria-current] { border-color: var(--foreground); }
 .overview-tabs a:hover { color: var(--foreground); background: var(--muted); }
 @media (max-width: 30rem) {
-  .revision-tabs { flex-wrap: wrap; gap: .375rem; }
-  .revision-tabs a { padding-inline: .375rem; }
+  .review-page-tabs { flex-wrap: wrap; gap: .375rem; }
+  .review-page-tabs a { padding-inline: .375rem; }
 }
 
 [data-check-state="passed"] {

@@ -355,6 +355,38 @@ pub(crate) fn review_tab(label: &str, href: &str, selected: bool, count: Option<
     }
 }
 
+fn review_body(
+    tabs: [(&str, bool); 3],
+    history_count: usize,
+    extra_tabs: Markup,
+    before_tabs: Markup,
+    content: Markup,
+    sidebar: Markup,
+) -> Markup {
+    html! {
+        div.review-grid {
+            div.review-content {
+                (before_tabs)
+                nav.review-tabs.review-page-tabs aria-label="Review content" {
+                    @for ((label, count), (href, selected)) in [("Overview", None), ("History", Some(history_count)), ("Changes", None)].into_iter().zip(tabs) {
+                        (review_tab(label, href, selected, count))
+                    }
+                    (extra_tabs)
+                }
+                (content)
+            }
+            div.review-aside.review-sidebar { (sidebar) }
+        }
+    }
+}
+
+fn plan_title(version: &Version) -> &str {
+    version.kaneo.title.as_deref()
+        .or_else(|| version.plan.lines().next()?.trim().strip_prefix("# "))
+        .or(version.kaneo.ticket_key.as_deref())
+        .unwrap_or(&version.ticket_id)
+}
+
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum PlanTab {
@@ -459,12 +491,7 @@ fn render_review(
         .ticket_key
         .as_deref()
         .unwrap_or(&version.ticket_id);
-    let title = version
-        .kaneo
-        .title
-        .as_deref()
-        .or_else(|| version.plan.lines().next()?.trim().strip_prefix("# "))
-        .unwrap_or(key);
+    let title = plan_title(version);
     let repo = crate::git::repository(&version.workspace.repo);
     let git_commit = version.workspace.commit.as_deref();
     let path = format!("/reviews/{}", version.version);
@@ -513,22 +540,15 @@ fn render_review(
         html! {
             (review_header(title, (key, version.kaneo.url.as_deref()), repository, None, format!("Plan v{}", version.number), status, html! {
                 @if let Some(revision) = revisions.iter().find(|r| r.plan_version_id == Some(version.version)) {
-                    (button_link(html! { "Review code" span aria-hidden="true" { "→" } }, &format!("/revisions/{}", revision.id), Some("review-code-action")))
+                    (button_link(html! { "Review code" span aria-hidden="true" { "→" } }, &format!("/revisions/{}", revision.id), Some("related-review-link")))
                 }
             }))
             @if !current {
                 (review_notice("This version is read-only", None, Some((&format!("/reviews/{}", version.current_version), "Open current version"))))
             }
-            div.review-grid {
-                div.review-content {
-                    nav.review-tabs aria-label="Plan content" {
-                        (review_tab("Overview", &path, tab == PlanTab::Overview, None))
-                        (review_tab("Versions", &versions_path, tab == PlanTab::Versions, Some(history.len())))
-                        (review_tab("Changes", &changes_path, tab == PlanTab::Changes, None))
-                    }
-                    (content)
-                }
-                div.review-aside.review-sidebar {
+            (review_body(
+                [(&path, tab == PlanTab::Overview), (&versions_path, tab == PlanTab::Versions), (&changes_path, tab == PlanTab::Changes)],
+                history.len(), html! {}, html! {}, content, html! {
                         (components::follow_ups(&version.follow_ups))
                         @if let Decision::Cancelled { by, at, reason } = &version.decision {
                             (card(None, Some("cancelled"), html! {
@@ -550,7 +570,8 @@ fn render_review(
                             _ => None,
                         };
                         @if let Some(label) = outcome {
-                            (review_decision(label, version.reviewed_by.as_deref(), version.decided_at.as_deref(), None))
+                            @let feedback_url = (tab != PlanTab::Overview && matches!(review, Decision::ChangesRequested { .. })).then(|| format!("{path}#reviewer-feedback"));
+                            (review_decision(label, version.reviewed_by.as_deref(), version.decided_at.as_deref(), feedback_url.as_deref()))
                         }
                         @if cancellable { (decision_card(&path, version.number, pending, git_commit.is_some(), has_reviewer)) }
                         details.review-details.revision-details {
@@ -567,8 +588,7 @@ fn render_review(
                                 div { dt { "Commit" } dd { @if let Some(commit) = git_commit { (commit_chip(commit)) } @else { "Not recorded" } } }
                             } }
                         }
-                }
-            }
+            }))
         },
         diagrams,
     );
@@ -703,6 +723,29 @@ fn review_decision(
     )
 }
 
+fn decision_panel(label: &str, notices: Markup, form: Markup) -> Markup {
+    html! {
+        details.review-details open {
+            summary id="decision" { (label) }
+            (notices)
+            div { (form) }
+        }
+    }
+}
+
+fn decision_feedback(placeholder: &str, has_reviewer: bool, approve: Markup) -> Markup {
+    html! {
+        div.field {
+            label.label for="feedback" { "Feedback" }
+            textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" placeholder=(placeholder) {}
+        }
+        div.review-buttons {
+            (submit_button("Request changes", ButtonStyle::Primary, None, !has_reviewer))
+            (approve)
+        }
+    }
+}
+
 fn decision_card(
     path: &str,
     number: i64,
@@ -710,42 +753,33 @@ fn decision_card(
     git_bound: bool,
     has_reviewer: bool,
 ) -> Markup {
-    html! {
-        details.review-details open {
-            summary id="decision" { @if pending { "Record a decision" } @else { "Plan actions" } }
+    decision_panel(
+        if pending { "Record a decision" } else { "Plan actions" },
+        html! {
             @if pending { div {
                 @if !has_reviewer { p { (MISSING_REVIEWER) } }
-                @if !git_bound {
-                    p { "Submit a Git-based revision to enable approval." }
-                }
+                @if !git_bound { p { "Submit a Git-based revision to enable approval." } }
             } }
-            div {
-                form.decision-actions method="post" action=(format!("{path}/changes")) {
-                    @if pending {
+        },
+        html! {
+            form.decision-actions method="post" action=(format!("{path}/changes")) {
+                @if pending {
+                    (decision_feedback("Required when requesting changes", has_reviewer, submit_button(format_args!("Approve version {number}"), ButtonStyle::Outline, Some(&format!("{path}/approve")), !git_bound || !has_reviewer)))
+                }
+                details.cancel-panel {
+                    summary.btn role="button" data-variant="outline" data-size="sm" { "Cancel plan" }
+                    div.cancel-confirmation {
+                        p.review-meta { "Cancellation is final. It revokes approval but won’t undo work already started." }
                         div.field {
-                            label.label for="feedback" { "Feedback" }
-                            textarea.textarea id="feedback" name="feedback" rows="4" maxlength="4096" placeholder="Required when requesting changes" {}
+                            label.label for="cancel-reason" { "Reason (optional)" }
+                            textarea.textarea id="cancel-reason" name="reason" rows="3" maxlength="1024" {}
                         }
-                        div.review-buttons {
-                            (submit_button("Request changes", ButtonStyle::Primary, None, !has_reviewer))
-                            (submit_button(format_args!("Approve version {number}"), ButtonStyle::Outline, Some(&format!("{path}/approve")), !git_bound || !has_reviewer))
-                        }
-                    }
-                    details.cancel-panel {
-                        summary.btn role="button" data-variant="outline" data-size="sm" { "Cancel plan" }
-                        div.cancel-confirmation {
-                            p.review-meta { "Cancellation is final. It revokes approval but won’t undo work already started." }
-                            div.field {
-                                label.label for="cancel-reason" { "Reason (optional)" }
-                                textarea.textarea id="cancel-reason" name="reason" rows="3" maxlength="1024" {}
-                            }
-                            (submit_button("Confirm cancellation", ButtonStyle::Destructive, Some(&format!("{path}/cancel")), !has_reviewer))
-                        }
+                        (submit_button("Confirm cancellation", ButtonStyle::Destructive, Some(&format!("{path}/cancel")), !has_reviewer))
                     }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 fn version_history(version: &Version, history: &[store::VersionEntry]) -> Markup {

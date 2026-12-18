@@ -220,7 +220,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(body.contains("&lt;script&gt;test&lt;/script&gt;"));
     assert!(body.contains("/assets/mermaid.js"));
     assert!(body.contains(&format!("href=\"{root}\" aria-current=\"page\">Overview")));
-    assert!(body.contains(&format!("href=\"{root}?tab=versions\">Versions")));
+    assert!(body.contains(&format!("href=\"{root}?tab=versions\">History")));
     assert!(
         matches!((body.find("?tab=versions"), body.find("?tab=changes")),
         (Some(checks), Some(changes)) if checks < changes)
@@ -1271,9 +1271,9 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
                 "class=\"btn\" data-variant=\"outline\" data-size=\"sm\" href=\"/reviews/{}\">Open plan v1 review<span aria-hidden=\"true\">→</span></a>",
                 plan.version
             )));
-            let (_, tabs) = body.split_once("aria-label=\"Revision content\">").unwrap();
+            let (_, tabs) = body.split_once("aria-label=\"Review content\">").unwrap();
             let (tabs, _) = tabs.split_once("</nav>").unwrap();
-            assert!(tabs.ends_with(">Changes</a>"), "{tabs}");
+            assert!(tabs.ends_with(">Plan</a>"), "{tabs}");
             assert!(body.contains("<h1>Initial plan</h1>"));
             assert!(body.contains("/assets/diagrams.js"));
             assert!(!body.contains("Updated plan"));
@@ -2472,7 +2472,7 @@ repositories = ["github:example/review-repo"]
     assert!(!large_revision.contains("+large lockfile line"));
     assert!(large_revision.contains("+Visible after the oversized diff"));
     let revision_tabs = large_revision
-        .split_once("aria-label=\"Revision content\"")
+        .split_once("aria-label=\"Review content\"")
         .and_then(|(_, rest)| rest.split_once("</nav>"))
         .map(|(tabs, _)| tabs)
         .ok_or_else(|| anyhow::anyhow!("Missing revision tabs"))?;
