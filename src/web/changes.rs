@@ -472,6 +472,7 @@ fn finding_queue(
         (count(Status::Skipped), "skipped", "skipped"),
     ];
     let row = |group: &crate::checks::FindingGroup| {
+        let title = &group.reports[0].finding.title;
         html! {
             @let budget = review.and_then(|(revision, _)| revision.finding_budgets.iter().find(|row| row.group_id == group.id));
             @let pick = selectable && group.actionable;
@@ -484,14 +485,14 @@ fn finding_queue(
                     input type="hidden" form="revision-feedback-form" name=(format!("group-{}", group.id)) value="yes";
                 }
                 @if dismissal_id.is_some() {
-                    button.finding-pickup type="submit" form=(&form_id) name="dismissed" value=(if dismissed(group) { "false" } else { "true" }) aria-label=(format!("{action}: {}", group.root_cause)) title=(action) {
+                    button.finding-pickup type="submit" form=(&form_id) name="dismissed" value=(if dismissed(group) { "false" } else { "true" }) aria-label=(format!("{action}: {title}")) title=(action) {
                         (if dismissed(group) { "Undo" } else { "×" })
                     }
                 }
                 details.agent-check data-check-name=(format!("finding-group-{}", group.id)) {
                     summary.check-row {
                         span.check-chevron aria-hidden="true" {}
-                        span.check-description { strong { (&group.root_cause) } }
+                        span.check-description { strong { (title) } }
                         @if dismissed(group) { (check_tag("advisory", "Dismissed")) }
                         @else if excluded(group) { (check_tag("advisory", "Excluded")) } @else {
                             (check_tag(if group.actionable { "failed" } else { "pending" }, &format!("{} {}", group.reports.len(), if group.reports.len() == 1 { "report" } else { "reports" })))

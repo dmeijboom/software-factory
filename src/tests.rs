@@ -2081,7 +2081,7 @@ repositories = ["github:example/review-repo"]
         for value in [
             "Review results",
             "Findings by root cause",
-            "Shared cause 0",
+            &format!("<span class=\"check-description\"><strong>{finding}</strong></span>"),
             "Shared impact 0",
             "2 reports",
             "Individual checks",
@@ -2158,6 +2158,7 @@ repositories = ["github:example/review-repo"]
         .unwrap();
     let selection = picked.id;
     let expected_cause = picked.root_cause.clone();
+    let expected_title = &picked.reports[0].finding.title;
     let issue_id = automatic
         .finding_budgets
         .iter()
@@ -2182,7 +2183,7 @@ repositories = ["github:example/review-repo"]
     let page = review_page(format!("/revisions/{first}")).await?;
     assert!(page.contains("Waiting for a human decision"));
     assert!(page.contains(&format!("name=\"group-{selection}\" value=\"yes\"")));
-    assert!(page.contains(&format!("Dismiss issue: {expected_cause}")));
+    assert!(page.contains(&format!("Dismiss issue: {expected_title}")));
     let browser = web::router(
         db.clone(),
         vec!["127.0.0.1:8401".into()],
@@ -2234,7 +2235,7 @@ repositories = ["github:example/review-repo"]
     );
     let dismissed_page = review_page(format!("/revisions/{first}")).await?;
     assert!(dismissed_page.contains("Dismissed issues (1)"));
-    assert!(dismissed_page.contains(&format!("Undo dismissal: {expected_cause}")));
+    assert!(dismissed_page.contains(&format!("Undo dismissal: {expected_title}")));
     assert!(!dismissed_page.contains(&format!("name=\"group-{selection}\" value=\"yes\"")));
     assert_eq!(
         request_changes(format!("finding-selection=yes&group-{selection}=yes"))
@@ -4164,7 +4165,7 @@ async fn plan_finding_dismissal_matches_code_review_flow() -> anyhow::Result<()>
     let seed = |conn: &mut rusqlite::Connection, id, status: &str| {
         conn.execute(r#"INSERT INTO checks (plan_version_id, kind, name, status, profile_json, git_dir, adr_paths_json, findings_json)
             VALUES (?1, 'agent', 'check-only', ?2, '{}', '', '[]',
-            '[{"severity":"high","title":"Rollback gap","evidence":"No rollback step"},{"severity":"low","title":"Follow-up","evidence":"Later","disposition":"follow_up"}]')"#, rusqlite::params![id, status])
+            '[{"severity":"high","title":"Rollback gap","root_cause":"migration|rollback|missing-step","evidence":"No rollback step"},{"severity":"low","title":"Follow-up","evidence":"Later","disposition":"follow_up"}]')"#, rusqlite::params![id, status])
     };
     let first = db
         .run(move |conn| {
@@ -4217,7 +4218,12 @@ async fn plan_finding_dismissal_matches_code_review_flow() -> anyhow::Result<()>
             Ok(store::get(conn, first)?.check_cursor())
         })
         .await?;
-    assert!(page(first).await?.contains("Dismiss issue: Rollback gap"));
+    let rendered = page(first).await?;
+    assert!(
+        rendered.contains("<span class=\"check-description\"><strong>Rollback gap</strong></span>")
+    );
+    assert!(rendered.contains("Dismiss issue: Rollback gap"));
+    assert!(!rendered.contains("migration|rollback|missing-step"));
     assert_eq!(
         post(first, 1, "http://wrong.invalid", true).await?.status(),
         StatusCode::FORBIDDEN
