@@ -75,6 +75,8 @@ async function reportTurn(pi: ExtensionAPI, watch: Implementation, cwd: string, 
 export default function (pi: ExtensionAPI, report = reportTurn, request = fetch, retryDelay = delay) {
   const statusKey = "software-factory";
   let implementation: Implementation | undefined;
+  let authorizedPlan: { ticket: string; version: number } | undefined;
+  let replacementPlan: typeof authorizedPlan;
   let watch: { controller: AbortController; label: string; phase: string; waiting: string; activity?: Activity; code: boolean; notice?: string; decided?: boolean } | undefined;
 
   function stop(ctx: ExtensionContext) {
@@ -110,6 +112,9 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
       ? "Continue the already authorized factory-submit workflow; recheck the exact review and worktree before acting. If the current decision is changes requested, address the human feedback. Code review uses per-finding retry budgets; plan review uses its own round budget."
       : "This is a status-only watch. Report the decision without editing or publishing.";
     const { code } = current;
+    const resumePlan = !code && review.continue_workflow
+      ? " Call get_plan_status with resume_implementation=true. If the exact plan is approved and still current, continue implementation in this turn."
+      : "";
     const planLimitReached = !code && review.revision_limit_reached;
     let cursor = code ? "" : review.check_cursor;
     let retryMs = 1000;
@@ -158,7 +163,7 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
         if (update.status === "decided") {
           ctx.ui.setStatus(statusKey, undefined);
           current.decided = true;
-          current.notice = `A browser decision arrived for ${current.label} (${JSON.stringify(subject)}). Fetch its current status and confirm the exact ID before handling the decision. ${authorization}${code && review.continue_workflow ? " If the revision was approved, follow the publication checks in factory-submit and run the watch-ci skill on the PR in the same turn; do not return to a Factory wait for ordinary CI repairs." : ""}`;
+          current.notice = `A browser decision arrived for ${current.label} (${JSON.stringify(subject)}). Fetch its current status and confirm the exact ID before handling the decision. ${authorization}${resumePlan}${code && review.continue_workflow ? " If the revision was approved, follow the publication checks in factory-submit and run the watch-ci skill on the PR in the same turn; do not return to a Factory wait for ordinary CI repairs." : ""}`;
           deliver(ctx);
           return;
         }
@@ -210,9 +215,16 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
     } as const,
     async execute(_id, args, signal, _onUpdate, ctx) {
       if (signal?.aborted) throw new Error("Review watch cancelled.");
-      const review = args as Review;
+      let review = args as Review;
       if (!Number.isSafeInteger(review.id)) throw new Error("Invalid review ID.");
       const url = factoryUrl("review-wait");
+      if (review.kind === "plan" && replacementPlan?.ticket === review.ticket_id && replacementPlan.version === review.id) {
+        review = { ...review, continue_workflow: true };
+        replacementPlan = undefined;
+      }
+      if (review.kind === "plan" && review.continue_workflow) {
+        authorizedPlan = { ticket: review.ticket_id, version: review.id };
+      }
       stop(ctx);
       const label = `${review.kind === "plan" ? "Plan" : "Revision"} ${review.id}`;
       const code = review.kind === "revision";
@@ -234,11 +246,14 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
   });
   pi.registerCommand("factory-follow-stop", {
     description: "Stop the current Software Factory review watch",
-    handler: async (_args, ctx) => stop(ctx),
+    handler: async (_args, ctx) => {
+      authorizedPlan = replacementPlan = undefined;
+      stop(ctx);
+    },
   });
 
   pi.on("tool_result", (event) => {
-    const match = /^(mcp__(?:plan_review|software_factory))__(get_plan_status|start_workflow)$/.exec(event.toolName);
+    const match = /^(mcp__(?:plan_review|software_factory))__(get_plan_status|start_workflow|submit_plan)$/.exec(event.toolName);
     if (!match) return;
     const [, server, tool] = match;
     const output = event.structuredContent;
@@ -254,6 +269,17 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
       return;
     }
     const { version, current_version: current, decision } = output;
+    if (tool === "submit_plan") {
+      // Inherit only across a successful replacement of the exact authorized plan in this session.
+      if (authorizedPlan?.ticket === ticket && event.input.expected_version === authorizedPlan.version
+          && typeof version === "number" && version === current && version !== authorizedPlan.version) {
+        replacementPlan = { ticket, version };
+      }
+      return;
+    }
+    if (event.input.resume_implementation === true && typeof version === "number" && version === current) {
+      authorizedPlan = { ticket, version };
+    }
     const approved = output.implementation_ready === true || (decision && typeof decision === "object" && "status" in decision && decision.status === "approved");
     if (implementation?.server === server && implementation.ticket === ticket
         && (!approved || version !== implementation.version || current !== version)) implementation = undefined;
@@ -286,7 +312,7 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
   });
 
   pi.on("agent_settled", (event, ctx) => {
-    implementation = undefined;
+    implementation = replacementPlan = undefined;
     if (event.aborted) stop(ctx);
     else {
       if (watch?.activity === "fixing") {
@@ -296,6 +322,10 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
       deliver(ctx);
     }
   });
-  pi.on("session_tree", (_event, ctx) => stop(ctx));
-  pi.on("session_shutdown", (_event, ctx) => stop(ctx));
+  const reset = (_event: unknown, ctx: ExtensionContext) => {
+    authorizedPlan = replacementPlan = undefined;
+    stop(ctx);
+  };
+  pi.on("session_tree", reset);
+  pi.on("session_shutdown", reset);
 }

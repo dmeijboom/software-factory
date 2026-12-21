@@ -36,6 +36,12 @@ function fixture(report = async () => ({ action: "continue", attempt: 1 })) {
       structuredContent: { ticket_id: "ticket-1", version: 3, current_version: 3,
         decision: { status: "approved" }, ...overrides },
     }),
+    submitPlan: (previous, version, overrides = {}) => handlers.tool_result({
+      toolName: "mcp__software_factory__submit_plan",
+      input: { ticket_id: "ticket-1", expected_version: previous },
+      structuredContent: { ticket_id: "ticket-1", version, current_version: version },
+      ...overrides,
+    }),
     beforeSettle: () => handlers.agent_before_settle({ outcome: "completed", entries: [] }, ctx),
     settle: (aborted = false) => { idle = true; handlers.agent_settled({ aborted }, ctx); },
     shutdown: () => handlers.session_shutdown({}, ctx),
@@ -93,6 +99,46 @@ for (const options of [{ wake_on_findings: false }, { continue_workflow: false }
     if (options.continue_workflow === false) assert.doesNotMatch(f.messages[0].content, /zero automatic revisions/);
   });
 }
+
+test("carries an authorized plan workflow through a replacement and approval", async () => {
+  const f = fixture(async (_pi, implementation) => {
+    assert.equal(implementation.version, 4);
+    return { action: "continue", attempt: 1 };
+  });
+  await f.watch({ kind: "plan", id: 3 });
+  f.settle();
+  f.requests[0].resolve(update("decided"));
+  await setImmediate();
+  f.planStatus(true);
+  f.settle();
+
+  f.submitPlan(3, 4);
+  await f.watch({ kind: "plan", id: 4, continue_workflow: false });
+  assert.equal(f.requests[1].version, 4);
+  assert.equal(f.requests[1].wake_on_findings, true);
+  f.settle();
+  f.requests[1].resolve(update("decided"));
+  await setImmediate();
+  assert.match(f.messages[1].content, /already authorized factory-submit workflow/);
+  assert.match(f.messages[1].content, /resume_implementation=true/);
+  assert.doesNotMatch(f.messages[1].content, /status-only/);
+  f.planStatus(true, { version: 4, current_version: 4 });
+  assert.match((await f.beforeSettle()).entries[0].content, /plan 4/);
+});
+
+test("does not inherit authorization from a status-only watch or another plan", async () => {
+  for (const [mode, previous] of [[false, 3], [true, 2]]) {
+    const f = fixture();
+    await f.watch({ kind: "plan", id: 3, continue_workflow: mode });
+    f.submitPlan(previous, 4);
+    await f.watch({ kind: "plan", id: 4, continue_workflow: false });
+    assert.equal(f.requests[1].wake_on_findings, false);
+    f.settle();
+    f.requests[1].resolve(update("decided"));
+    await setImmediate();
+    assert.match(f.messages[0].content, /status-only/);
+  }
+});
 
 test("shows a limit for plans only and still wakes for a human decision", async () => {
   const f = fixture();
