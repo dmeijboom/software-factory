@@ -158,7 +158,7 @@ export default function (pi: ExtensionAPI, report = reportTurn, request = fetch,
         if (update.status === "decided") {
           ctx.ui.setStatus(statusKey, undefined);
           current.decided = true;
-          current.notice = `A browser decision arrived for ${current.label} (${JSON.stringify(subject)}). Fetch its current status and confirm the exact ID before handling the decision. ${authorization}`;
+          current.notice = `A browser decision arrived for ${current.label} (${JSON.stringify(subject)}). Fetch its current status and confirm the exact ID before handling the decision. ${authorization}${code && review.continue_workflow ? " If the revision was approved, follow the publication checks in factory-submit and run the watch-ci skill on the PR in the same turn; do not return to a Factory wait for ordinary CI repairs." : ""}`;
           deliver(ctx);
           return;
         }

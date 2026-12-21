@@ -197,7 +197,7 @@ struct Comments {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Start the saved Factory workflow for authorized work. Follow its configured stages and recorded Git worktree. Submit an exact committed revision before publication. A workflow without human approval does not grant permission to publish. Use record_follow_up to link a separately created Kaneo ticket for deferred work at any stage. For an existing GitHub PR, use adopt_pull_request.")
+            .with_instructions("Start the saved Factory workflow for authorized work. Follow its configured stages and recorded Git worktree. Submit an exact committed revision before publication. A workflow without human approval does not grant permission to publish. Use record_follow_up to link a separately created Kaneo ticket for deferred work at any stage. For an unrelated existing GitHub PR, use adopt_pull_request. After publishing an approved revision, follow the watch-ci skill on its PR. Small in-scope CI/CD repairs can be pushed directly to that PR; submit substantial repairs immediately as a new revision before pushing.")
     }
 }
 
@@ -477,7 +477,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Record an existing GitHub PR for the exact current approved Factory revision. First verify the PR URL and head SHA on GitHub (use the PR head even when merged). Makes the approved workflow appear under Completed and queues a non-blocking retrospective without changing review results. Does not create, edit, or merge the PR."
+        description = "Record an existing GitHub PR for the exact current approved Factory revision. First verify the PR URL and head SHA on GitHub (use the PR head even when merged). Makes the approved workflow appear under Completed and queues a non-blocking retrospective without changing review results. Does not create, edit, or merge the PR. Continue with the watch-ci skill; recording publication is not CI completion."
     )]
     async fn record_publication(
         &self,

@@ -3205,6 +3205,10 @@ IFS= read -r end || exit 0
         assert!(publication_reports::list(conn, None)?.is_empty());
         assert_eq!(record_publication(conn, input(PR, HEAD), Some(&profile))?, PR);
         assert_eq!(record_publication(conn, input(PR, HEAD), None)?, PR);
+        let published = crate::revisions::status(conn, 1)?.publication.unwrap();
+        assert_eq!(published.revision_id, 1);
+        assert_eq!(published.pr_url, PR);
+        assert_eq!(published.head_sha, HEAD);
         assert!(record_publication(conn, input("https://github.com/example/agents/pull/43", HEAD), None).is_err());
         assert!(complete(conn)?);
         let reports = publication_reports::list(conn, None)?;
@@ -3311,6 +3315,9 @@ IFS= read -r end || exit 0
     db.run(move |conn| {
         conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1,2,?1,'two','main','t','b','h2')", [plan_version])?;
         assert!(!store::directory(conn)?[0].completed);
+        let published = crate::revisions::status(conn, 2)?.publication.unwrap();
+        assert_eq!(published.revision_id, 1);
+        assert_eq!(published.pr_url, PR);
         assert!(matches!(record_publication(conn, input(PR, HEAD), None), Err(Error::Conflict(_))));
         Ok(())
     }).await?;

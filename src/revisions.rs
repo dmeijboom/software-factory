@@ -420,7 +420,7 @@ pub fn dismiss_finding(
     Ok(())
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct Publication {
     pub revision_id: i64,
     pub pr_url: String,
@@ -557,6 +557,9 @@ pub struct Status {
     pub churn_paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adoption: Option<crate::adoption::Source>,
+    /// Most recent recorded PR for this revision or a predecessor under the same plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publication: Option<Publication>,
     pub checks: Vec<Check>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<Verification>,
@@ -675,6 +678,19 @@ fn revision_status(conn: &Connection, id: i64, revision: Revision) -> Result<Sta
         finding_budgets: revision.finding_budgets,
         run: revision.run,
         adoption: revision.adoption,
+        publication: revision
+            .history
+            .iter()
+            .filter(|previous| {
+                previous.number <= entry.number && previous.plan_version_id == entry.plan_version_id
+            })
+            .find_map(|previous| {
+                Some(Publication {
+                    revision_id: previous.id,
+                    pr_url: previous.published_pr_url.clone()?,
+                    head_sha: previous.head_sha.clone(),
+                })
+            }),
         worktree_root: revision.root,
         head_sha: revision.head_sha,
         base_sha: revision.base_sha,

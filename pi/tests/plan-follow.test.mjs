@@ -72,6 +72,7 @@ test("review waits outlive the model turn and wake only for meaningful updates",
   f.requests[3].resolve(update("decided"));
   await setImmediate();
   assert.match(f.messages[1].content, /browser decision/);
+  assert.match(f.messages[1].content, /run the watch-ci skill on the PR in the same turn/);
   assert.equal(f.status(), undefined);
   assert.equal(f.requests.length, 4);
 });
