@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, fmt::Write as _, io::Write as _, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    io::{Read as _, Write as _},
+    path::PathBuf,
+};
 
 use anyhow::{Context, ensure};
 use serde::Serialize;
@@ -39,6 +44,9 @@ pub struct Args {
     /// Repository to review (defaults to the current directory).
     #[arg(long, default_value = ".")]
     repo: PathBuf,
+    /// Trusted review decisions and scope, stored outside the reviewed checkout.
+    #[arg(long)]
+    review_context: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "markdown")]
     format: Format,
 }
@@ -67,9 +75,16 @@ pub async fn run(args: Args, config: Option<Config>) -> anyhow::Result<()> {
         .canonicalize()
         .context("resolving repository directory")?;
     let root = repo.to_str().context("Repository path is not UTF-8.")?;
+    let context = args
+        .review_context
+        .as_deref()
+        .map(load_context)
+        .transpose()?
+        .into_iter()
+        .collect::<Vec<_>>();
     let (base, head, target) = git::review_commits(root, &args.base, &args.head)?;
     let checks = if git::has_revision_changes(root, &base, &head).map_err(anyhow::Error::msg)? {
-        check_worker::review_snapshot(&config, root, &base, &head, &target).await?
+        check_worker::review_snapshot(&config, root, &base, &head, &target, &context).await?
     } else {
         Vec::new()
     };
@@ -112,6 +127,23 @@ pub async fn run(args: Args, config: Option<Config>) -> anyhow::Result<()> {
         "Review incomplete: one or more agents errored."
     );
     Ok(())
+}
+
+fn load_context(path: &std::path::Path) -> anyhow::Result<check_worker::ReviewContext> {
+    const MAX_BYTES: usize = 16 * 1024;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .with_context(|| format!("opening trusted review context {}", path.display()))?
+        .take((MAX_BYTES + 1) as u64)
+        .read_to_string(&mut text)?;
+    ensure!(
+        !text.trim().is_empty() && text.len() <= MAX_BYTES,
+        "Review context must contain nonblank UTF-8 text of at most 16 KiB."
+    );
+    Ok(check_worker::ReviewContext {
+        source: "trusted review context".into(),
+        text,
+    })
 }
 
 impl Report {

@@ -168,7 +168,8 @@ fn verify(
          JOIN review_issue_occurrences o ON o.id = a.occurrence_id JOIN review_issues c ON c.id = o.cause_id
          JOIN review_issue_reports p ON p.occurrence_id = o.id AND p.revision_id = (
              SELECT max(revision_id) FROM review_issue_reports WHERE occurrence_id = o.id AND revision_id < ?1
-         ) WHERE a.revision_id = ?1 AND o.verified_revision IS NULL",
+         ) WHERE a.revision_id = ?1 AND o.verified_revision IS NULL
+             AND NOT EXISTS (SELECT 1 FROM review_issue_dismissals d WHERE d.issue_id = c.id)",
     )?;
     let mut verified = 0;
     for row in stmt.query_map([revision], |row| {
@@ -325,14 +326,16 @@ pub fn seed(conn: &Connection) -> anyhow::Result<()> {
 // Only evidence and canonical keys go to the grouping agent, never the retry budget.
 pub fn matching_context(conn: &Connection, revision: i64) -> Result<Vec<serde_json::Value>, Error> {
     Ok(conn.prepare(
-        "SELECT substr(i.fingerprint, 5), p.title FROM review_issues i
+        "SELECT substr(i.fingerprint, 5), p.title,
+                EXISTS (SELECT 1 FROM review_issue_dismissals d WHERE d.issue_id = i.id AND d.revision_id < ?1)
+         FROM review_issues i
          JOIN revisions r ON r.id = ?1 AND r.change_id = i.change_id
          JOIN review_issue_reports p ON p.rowid = (
              SELECT reports.rowid FROM review_issue_reports reports
              JOIN review_issue_occurrences o ON o.id = reports.occurrence_id
              WHERE o.cause_id = i.id AND reports.revision_id < ?1 ORDER BY reports.revision_id DESC LIMIT 1
          ) WHERE i.fingerprint LIKE 'key:%' ORDER BY p.revision_id DESC, i.id DESC LIMIT 100",
-    )?.query_map([revision], |row| Ok(serde_json::json!({"key": row.get::<_, String>(0)?, "title": row.get::<_, String>(1)?})))?
+    )?.query_map([revision], |row| Ok(serde_json::json!({"key": row.get::<_, String>(0)?, "title": row.get::<_, String>(1)?, "dismissed": row.get::<_, bool>(2)?})))?
         .collect::<rusqlite::Result<_>>()?)
 }
 

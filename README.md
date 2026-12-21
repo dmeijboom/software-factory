@@ -165,6 +165,8 @@ You can also run it without installing with `nix run .#factory-review -- --base 
 
 Use `--format json` for the pinned commit IDs, per-check results, and grouped findings. `--format github-actions` appends Markdown to `GITHUB_STEP_SUMMARY` when set (otherwise it prints it), and emits one warning or notice per group when a source report points to a verified added line. Other groups still appear in the summary. Findings are advisory and do not fail the command. Agent errors, including a failed grouping run, produce a partial report and a nonzero exit status.
 
+To try contextual triage in standalone review, pass `--review-context /trusted/review-decisions.txt`. Use text you trust outside the PR checkout to record the intended behavior, explicit non-goals, and accepted trade-offs. Do not copy untrusted PR text into this file as policy. The grouper can defer a finding only by citing a verbatim excerpt; the finding stays visible as a follow-up. Unchanged groups still use the normal review rules.
+
 For GitHub Actions, install the binary and Pi from trusted sources, supply the review config and credentials from outside the PR checkout, and fetch enough history to resolve the PR's exact base and head SHAs. With those prerequisites in place, the review step can use:
 
 ```yaml
@@ -243,6 +245,8 @@ Code reviewers get the names and focus areas of the other agent checks selected 
 For adopted PRs, **Copy as Markdown** exports one entry per root-cause group plus check status, and **Copy Pi review prompt** drafts at most one inline comment per actionable group at a verified location. Both use the same group summaries and source reports as the review page.
 
 Revision checks distinguish findings that need action before approval from non-blocking follow-ups. A check with only follow-ups passes and does not trigger an automatic revision. Existing findings without a disposition keep their original behavior.
+
+**Pilot: contextual code review.** Set `contextual_review = true` at the top level of the trusted TOML and restart the worker. It is off by default. Code and adopted-PR re-reviews receive a bounded history of actual reviewer notes and remembered dismissals from the same review. Generated selections are not policy, and dismissing a group does not accept adjacent risks. When Group findings runs, it can mark a group as a non-blocking follow-up only with a quoted human decision. This does not change plan review or approval rules. Put durable constraints in the reviewer notes when requesting changes; a one-off instruction to fix only one finding does not make the others accepted risks.
 
 Follow-up plan and code reviews receive the most recent earlier **Request changes** comment from the same plan or code review history, even if an intervening submission had no human decision. Agents use the comment to interpret the current submission, not to replace the approved plan. A comment doesn’t rerun an existing check.
 

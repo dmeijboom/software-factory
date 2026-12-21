@@ -6,7 +6,7 @@ use std::{
 };
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -301,6 +301,47 @@ async fn run_job(store: Store, config: Arc<Config>, job: Job) {
     }
 }
 
+#[derive(Clone, Serialize)]
+pub(crate) struct ReviewContext {
+    pub source: String,
+    pub text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Deferral {
+    id: usize,
+    source: usize,
+    quote: String,
+}
+
+fn validate_deferrals(
+    grouping: &DuplicateResult,
+    context: &[ReviewContext],
+) -> Result<(), &'static str> {
+    let mut ids = BTreeSet::new();
+    for deferral in &grouping.deferrals {
+        if !grouping
+            .root_causes
+            .iter()
+            .any(|(id, _)| *id == deferral.id)
+            || !ids.insert(deferral.id)
+            || deferral.quote.trim() != deferral.quote
+            || deferral.quote.len() < 12
+            || deferral.quote.len() > 320
+            || deferral.quote.chars().any(char::is_control)
+            || !context
+                .get(deferral.source)
+                .is_some_and(|entry| entry.text.contains(&deferral.quote))
+        {
+            return Err(
+                "Each deferral must cite a kept ID once and quote 12–320 bytes verbatim from the specified decision source on a single line.",
+            );
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DuplicateResult {
@@ -311,6 +352,8 @@ struct DuplicateResult {
     summaries: Vec<(usize, String)>,
     #[serde(default)]
     keys: Vec<(usize, String)>,
+    #[serde(default)]
+    deferrals: Vec<Deferral>,
 }
 
 fn duplicate_ids(text: &str, count: usize) -> Result<DuplicateResult, &'static str> {
@@ -383,6 +426,7 @@ fn duplicate_ids(text: &str, count: usize) -> Result<DuplicateResult, &'static s
 
 async fn request_grouping<F>(
     count: usize,
+    context: &[ReviewContext],
     mut answer: impl FnMut(Option<&'static str>) -> F,
 ) -> Result<DuplicateResult, &'static str>
 where
@@ -391,7 +435,10 @@ where
     let mut feedback = None;
     loop {
         let text = answer(feedback).await?;
-        match duplicate_ids(&text, count) {
+        match duplicate_ids(&text, count).and_then(|grouping| {
+            validate_deferrals(&grouping, context)?;
+            Ok(grouping)
+        }) {
             Ok(grouping) => return Ok(grouping),
             Err(reason) => feedback = Some(reason),
         }
@@ -403,6 +450,8 @@ async fn group_findings<T>(
     profile: &Profile,
     reviews: &mut [(T, String, Vec<Finding>)],
     known_issues: &[Value],
+    context: &[ReviewContext],
+    approved_plan: Option<&str>,
 ) -> Result<(String, BTreeSet<usize>), &'static str> {
     let mut positions = Vec::new();
     for (review, (_, _, findings)) in reviews.iter().enumerate() {
@@ -416,6 +465,7 @@ async fn group_findings<T>(
             root_causes: Vec::new(),
             summaries: Vec::new(),
             keys: Vec::new(),
+            deferrals: Vec::new(),
         }
     } else {
         let findings: Vec<_> = positions
@@ -427,13 +477,28 @@ async fn group_findings<T>(
             })
             .collect();
         let input = json!({"findings": findings, "known_issues": known_issues});
-        request_grouping(positions.len(), |feedback| {
+        let mut input = input;
+        let prompt = if context.is_empty() {
+            profile.prompt.clone()
+        } else {
+            input["review_decisions"] = json!(context);
+            if let Some(plan) = approved_plan {
+                input["approved_plan"] = json!(plan);
+            }
+            format!(
+                "{}\n\n{}",
+                profile.prompt,
+                include_str!("prompts/review-decisions.md")
+            )
+        };
+        request_grouping(positions.len(), context, |feedback| {
             let mut input = input.clone();
+            let prompt = &prompt;
             async move {
                 if let Some(reason) = feedback {
                     input["retry"] = json!(format!("The previous grouping was rejected. {reason}"));
                 }
-                pi_answer(config, profile, &input, None, &profile.prompt).await
+                pi_answer(config, profile, &input, None, prompt).await
             }
         })
         .await?
@@ -452,6 +517,18 @@ async fn group_findings<T>(
     for (id, key) in grouped.keys {
         let (review, finding) = positions[id];
         reviews[review].2[finding].root_cause_key = Some(key);
+    }
+    for deferral in grouped.deferrals {
+        let (review, finding) = positions[deferral.id];
+        let finding = &mut reviews[review].2[finding];
+        finding.disposition = Disposition::FollowUp;
+        let source = &context[deferral.source].source;
+        let summary = finding.root_cause_summary.get_or_insert_with(String::new);
+        if !summary.is_empty() {
+            summary.push(' ');
+        }
+        summary.push_str(&format!("Deferred by {source}: “{}”", deferral.quote));
+        changed.insert(review);
     }
     for (duplicate, kept) in grouped.duplicates {
         let (review, finding) = positions[duplicate];
@@ -518,8 +595,36 @@ async fn run_duplicates(store: &Store, config: &Config, job: Job) {
         } else {
             Vec::new()
         };
-        let (summary, changed) =
-            group_findings(config, &job.profile, &mut reviews, &known_issues).await?;
+        let (context, approved_plan) = if let Some(revision) =
+            revision.filter(|_| config.contextual_review)
+        {
+            store
+                .run(move |conn| {
+                    let context = revision_decisions(conn, revision)?;
+                    let plan = if context.is_empty() {
+                        None
+                    } else {
+                        revisions::get(conn, revision)?
+                            .plan
+                            .filter(|plan| plan.workflow.has(crate::workflow::Stage::ApprovePlan))
+                            .map(|plan| plan.plan)
+                    };
+                    Ok((context, plan))
+                })
+                .await
+                .map_err(|_| "Could not load prior review decisions.")?
+        } else {
+            (Vec::new(), None)
+        };
+        let (summary, changed) = group_findings(
+            config,
+            &job.profile,
+            &mut reviews,
+            &known_issues,
+            &context,
+            approved_plan.as_deref(),
+        )
+        .await?;
         let updates: Vec<_> = reviews
             .into_iter()
             .enumerate()
@@ -714,8 +819,32 @@ fn previous_human_feedback(conn: &Connection, owner: &RunOwner) -> rusqlite::Res
     .optional()
 }
 
+fn revision_decisions(conn: &Connection, revision: i64) -> rusqlite::Result<Vec<ReviewContext>> {
+    let prior = conn.prepare(
+        "SELECT prior.id, prior.feedback FROM revisions current
+         JOIN revisions prior ON prior.change_id = current.change_id AND prior.number < current.number
+         WHERE current.id = ?1 AND prior.state = 'changes_requested' AND prior.reviewed_by IS NOT NULL
+           AND prior.feedback IS NOT NULL
+         ORDER BY prior.number DESC LIMIT 24",
+    )?
+    .query_map([revision], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
+    .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(prior
+        .into_iter()
+        .filter_map(|(id, feedback)| {
+            let note = revisions::human_review_note(&feedback)?.trim();
+            (!note.is_empty()).then(|| ReviewContext {
+                source: format!("reviewer notes on revision {id}"),
+                text: note.chars().take(4096).collect(),
+            })
+        })
+        .take(12)
+        .collect())
+}
+
 async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResult, &'static str> {
     let adr_review = job.discover_adrs;
+    let contextual_review = config.contextual_review;
     let (profile, git_dir, snapshot) = store
         .run(move |conn| {
             let feedback = previous_human_feedback(conn, &job.owner)?;
@@ -740,10 +869,22 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                     let verification = revision.verification();
                     let previous = previous_revision_review(conn, job.id)?;
                     let peers = peer_reviews(conn, id, job.id)?;
+                    let (decisions, dismissed) = if contextual_review {
+                        (revision_decisions(conn, id)?, crate::review_issues::matching_context(conn, id)?
+                            .into_iter().filter(|issue| issue["dismissed"] == true).collect::<Vec<_>>())
+                    } else {
+                        (Vec::new(), Vec::new())
+                    };
                     (|| {
                         let (adrs, _) = snapshot_adrs(&job, &revision.root, Some(&revision.target_sha))?;
                         let mut input = revision_input(&revision.root, &revision.base_sha, &revision.head_sha, &revision.target_sha, &job.profile, adrs, &peers)?;
                         input["verification"] = json!(verification);
+                        if !decisions.is_empty() {
+                            input["review_decisions"] = json!(decisions);
+                        }
+                        if !dismissed.is_empty() {
+                            input["dismissed_issues"] = json!(dismissed);
+                        }
                         if let Some(plan) = &revision.plan {
                             input["plan_version"] = json!(plan.version);
                             input["plan"] = json!(plan.plan);
@@ -754,7 +895,8 @@ async fn execute(store: &Store, config: &Config, job: Job) -> Result<ReviewResul
                             input["review_kind"] = json!(if revision.planless { "planless" } else { "adopted_pr" });
                         }
                         if let Some((id, head, mut findings)) = previous {
-                            findings.retain(|finding| finding.disposition.needs_action());
+                            findings.retain(|finding| finding.disposition.needs_action()
+                                && !dismissed.iter().any(|issue| issue["key"].as_str() == finding.root_cause_key.as_deref()));
                             let mut review = json!({"revision_id": id, "head": head, "findings": findings});
                             if let Ok((paths, truncated)) = git::changed_paths(
                                 &revision.root, &head, &revision.head_sha, &[],
@@ -829,12 +971,13 @@ fn revision_input(
     Ok(input)
 }
 
-pub async fn review_snapshot(
+pub(crate) async fn review_snapshot(
     config: &Config,
     root: &str,
     base: &str,
     head: &str,
     target: &str,
+    context: &[ReviewContext],
 ) -> anyhow::Result<Vec<Check>> {
     use futures_util::{StreamExt, stream};
 
@@ -877,6 +1020,9 @@ pub async fn review_snapshot(
                     let mut input =
                         revision_input(root, base, head, target, profile, adrs, &peers)?;
                     input["review_kind"] = json!("planless");
+                    if !context.is_empty() {
+                        input["review_decisions"] = json!(context);
+                    }
                     pi(config, profile, &input, git_dir_str, Some(head)).await
                 })
                 .await
@@ -920,7 +1066,7 @@ pub async fn review_snapshot(
         } else {
             tokio::time::timeout(
                 Duration::from_secs(workflow.profile.timeout_seconds.into()),
-                group_findings(config, &workflow.profile, &mut reviews, &[]),
+                group_findings(config, &workflow.profile, &mut reviews, &[], context, None),
             )
             .await
             .unwrap_or(Err("Duplicate review timed out."))
@@ -1394,7 +1540,7 @@ mod tests {
             ),
         ]
         .into_iter();
-        let result = super::request_grouping(3, |feedback| {
+        let result = super::request_grouping(3, &[], |feedback| {
             let attempt = attempts.next();
             async move {
                 let (expected, answer) = attempt.ok_or("Unexpected retry")?;
@@ -1406,6 +1552,78 @@ mod tests {
         .map_err(anyhow::Error::msg)?;
         assert_eq!(result.duplicates, vec![(1, 0), (2, 0)]);
         assert!(attempts.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn contextual_review_keeps_earlier_explicit_notes_not_generated_selections()
+    -> rusqlite::Result<()> {
+        let conn = rusqlite::Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE revisions (id INTEGER, change_id INTEGER, number INTEGER, state TEXT, reviewed_by TEXT, feedback TEXT);
+             INSERT INTO revisions VALUES
+             (1, 1, 1, 'changes_requested', 'Reviewer', 'Protected comments require membership.'),
+             (2, 1, 2, 'changes_requested', 'Reviewer', 'Address only these selected finding groups (see the reviewed revision for evidence):
+
+- Group 1: Wrong compatibility warning
+
+Reviewer notes:
+Premium to public transitions are unsupported.'),
+             (3, 1, 3, 'changes_requested', 'Reviewer', 'Address only these selected finding groups (see the reviewed revision for evidence):
+
+- Group 1: Generated title only'),
+             (4, 1, 4, 'changes_requested', 'Reviewer', 'Fix only the roundtrip.'),
+             (5, 1, 5, 'pending', NULL, NULL),
+             (6, 1, 6, 'changes_requested', 'Reviewer', 'Later feedback.'),
+             (7, 2, 1, 'changes_requested', 'Reviewer', 'Different review.');",
+        )?;
+        let notes = super::revision_decisions(&conn, 5)?;
+        assert_eq!(
+            notes
+                .iter()
+                .map(|note| note.text.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Fix only the roundtrip.",
+                "Premium to public transitions are unsupported.",
+                "Protected comments require membership.",
+            ]
+        );
+        assert_eq!(notes[1].source, "reviewer notes on revision 2");
+        Ok(())
+    }
+
+    #[test]
+    fn deferrals_require_an_exact_quote_and_a_representative() -> anyhow::Result<()> {
+        let context = [super::ReviewContext {
+            source: "reviewer note".into(),
+            text: "Premium to public transitions are unsupported.".into(),
+        }];
+        for (id, source, quote, valid) in [
+            (0, 0, "Premium to public transitions are unsupported.", true),
+            (
+                0,
+                1,
+                "Premium to public transitions are unsupported.",
+                false,
+            ),
+            (
+                1,
+                0,
+                "Premium to public transitions are unsupported.",
+                false,
+            ),
+            (0, 0, "All Premium access checks are optional.", false),
+        ] {
+            let answer = serde_json::json!({"duplicates": [[1, 0]], "root_causes": [[0, "Transition"]],
+                "deferrals": [{"id": id, "source": source, "quote": quote}]});
+            let grouping = duplicate_ids(&answer.to_string(), 2).map_err(anyhow::Error::msg)?;
+            assert_eq!(
+                super::validate_deferrals(&grouping, &context).is_ok(),
+                valid
+            );
+            assert!(super::validate_deferrals(&grouping, &[]).is_err());
+        }
         Ok(())
     }
 

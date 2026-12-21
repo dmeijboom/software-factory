@@ -67,6 +67,10 @@ if model['modelId'] == 'group':
             kept[title] = item['id']
     assert duplicates
     result = dict(duplicates=duplicates, root_causes=[[kept['Changed'], 'Grouped: 100%, readable']])
+    if 'review_decisions' in request:
+        assert request['review_decisions'][0]['text'] == 'Premium to public transitions are unsupported.'
+        result['root_causes'].append([kept['Transition'], 'Premium to public transition'])
+        result['deferrals'] = [dict(id=kept['Transition'], source=0, quote=request['review_decisions'][0]['text'])]
 else:
     assert request['review_kind'] == 'planless' and 'plan' not in request
     assert 'target-only.txt' not in str(request['diff'])
@@ -76,6 +80,8 @@ else:
         dict(severity='medium', title='Changed', evidence='Unsafe text\n::error::not a command', change_evidence='Changed in the diff', path='feature,one.txt', line=2),
         dict(severity='medium', title='Unchanged line', evidence='Context only', path='feature,one.txt', line=1),
     ])
+    if 'review_decisions' in request:
+        result['findings'].append(dict(severity='high', title='Transition', evidence='Formerly private link fails.', change_evidence='Transition link changes.'))
 print(json.dumps(dict(type='message_end', message=dict(role='assistant', stopReason='stop', content=[dict(type='text', text=json.dumps(result))]))))
 print(json.dumps(dict(type='agent_settled', aborted=False)), flush=True)
 sys.stdin.read()
@@ -92,7 +98,9 @@ sys.stdin.read()
     let config = dir.path().join("factory.toml");
     fs::write(&config, &settings)?;
     let summary = dir.path().join("summary.md");
-    let review = |format: &str, standalone: bool| {
+    let policy = dir.path().join("review-context.txt");
+    fs::write(&policy, "Premium to public transitions are unsupported.")?;
+    let review = |format: &str, standalone: bool, contextual: bool| {
         let mut command = if standalone {
             Command::new(env!("CARGO_BIN_EXE_factory-review"))
         } else {
@@ -113,9 +121,12 @@ sys.stdin.read()
         if !standalone {
             command.env_remove("AGENTS_PORT");
         }
+        if contextual {
+            command.arg("--review-context").arg(&policy);
+        }
         command.output()
     };
-    let json = review("json", true)?;
+    let json = review("json", true, false)?;
     ensure!(
         json.status.success(),
         "{}",
@@ -141,11 +152,11 @@ sys.stdin.read()
                 && check["name"] != "builtin:language-go")
     );
 
-    let legacy = review("json", false)?;
+    let legacy = review("json", false, false)?;
     assert!(legacy.status.success());
     assert_eq!(json.stdout, legacy.stdout);
 
-    let actions = review("github-actions", true)?;
+    let actions = review("github-actions", true, false)?;
     ensure!(
         actions.status.success(),
         "{}",
@@ -161,8 +172,29 @@ sys.stdin.read()
     assert!(markdown.contains("Unchanged line"));
     assert!(markdown.contains("**passed**"));
 
+    let contextual = review("json", true, true)?;
+    ensure!(
+        contextual.status.success(),
+        "{}",
+        String::from_utf8_lossy(&contextual.stderr)
+    );
+    let contextual: Value = serde_json::from_slice(&contextual.stdout)?;
+    let groups = contextual["groups"].as_array().context("missing groups")?;
+    assert_eq!(groups[0]["root_cause"], "Grouped: 100%, readable");
+    assert_eq!(groups[0]["actionable"], true);
+    let transition = groups
+        .iter()
+        .find(|group| group["root_cause"] == "Premium to public transition")
+        .context("missing deferred finding")?;
+    assert_eq!(transition["actionable"], false);
+    assert!(
+        transition["summary"].as_str().is_some_and(
+            |summary| summary.contains("Premium to public transitions are unsupported.")
+        )
+    );
+
     fs::write(&config, settings.replace("fixture/group", "fixture/broken"))?;
-    let failed = review("json", true)?;
+    let failed = review("json", true, false)?;
     assert!(!failed.status.success());
     let report: Value = serde_json::from_slice(&failed.stdout)?;
     assert!(

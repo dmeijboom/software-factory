@@ -19,6 +19,15 @@ const SELECTED_FINDINGS: &str =
     "Address only these selected finding groups (see the reviewed revision for evidence):\n";
 const REVIEWER_NOTES: &str = "\n\nReviewer notes:\n";
 
+pub(crate) fn human_review_note(feedback: &str) -> Option<&str> {
+    if feedback.starts_with(SELECTED_FINDINGS)
+        || feedback.starts_with("All actionable finding groups were excluded.")
+    {
+        return feedback.split_once(REVIEWER_NOTES).map(|(_, note)| note);
+    }
+    Some(feedback)
+}
+
 fn selection_line(group: &checks::FindingGroup) -> String {
     format!("\n- Group {}: {}", group.id, group.root_cause)
 }

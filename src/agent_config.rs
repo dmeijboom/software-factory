@@ -14,6 +14,7 @@ pub struct Config {
     pub pi_agent_dir: PathBuf,
     pub credential_env: Vec<String>,
     pub max_concurrent_checks: u32,
+    pub contextual_review: bool,
     pub workflows: Vec<Workflow>,
     pub publication_report: Profile,
     pub finding_explanation: Profile,
@@ -338,6 +339,8 @@ struct File {
     review_model: Option<String>,
     duplicate_review_model: Option<String>,
     max_concurrent_checks: Option<u32>,
+    #[serde(default)]
+    contextual_review: bool,
     #[serde(default)]
     credential_env: Vec<String>,
     #[serde(default)]
@@ -703,6 +706,7 @@ impl Config {
             pi_agent_dir,
             credential_env: file.credential_env,
             max_concurrent_checks,
+            contextual_review: file.contextual_review,
             workflows,
             publication_report,
             finding_explanation,
