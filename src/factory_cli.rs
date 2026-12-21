@@ -18,7 +18,7 @@ struct Args {
     db: PathBuf,
     #[arg(long, global = true, env = "AGENTS_PORT", default_value_t = 8401, value_parser = clap::value_parser!(u16).range(1..))]
     port: u16,
-    /// IPv4 address to bind the review server to.
+    /// IPv4 address to bind the review server to without OIDC.
     #[arg(long, global = true, env = "AGENTS_BIND", default_value = "127.0.0.1")]
     bind: Ipv4Addr,
     /// Browser hostname for review links and allowed requests (without a port).
@@ -72,24 +72,33 @@ fn parse_review_host(host: &str) -> Result<String, &'static str> {
 pub async fn run_factory() -> anyhow::Result<()> {
     let args = Args::parse();
     let command = args.command.unwrap_or(Command::Web { no_worker: false });
-    if matches!(command, Command::Web { .. })
-        && !args.bind.is_loopback()
-        && args.review_host.is_none()
-    {
-        anyhow::bail!("set --review-host when binding outside loopback");
-    }
     let authority = |host: &str| match args.port {
         80 => host.to_owned(),
         port => format!("{host}:{port}"),
     };
     let review_authority = authority(args.review_host.as_deref().unwrap_or("127.0.0.1"));
-    let base_url = format!("http://{review_authority}");
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let agent_config::FactoryConfig {
         agents: config,
         web: web_config,
         workflow,
     } = agent_config::FactoryConfig::discover(args.config.as_deref(), home.as_deref())?;
+    let public_url = web_config
+        .oidc
+        .as_ref()
+        .map(|oidc| oidc.origin())
+        .transpose()?;
+    if matches!(command, Command::Web { .. })
+        && !args.bind.is_loopback()
+        && args.review_host.is_none()
+        && public_url.is_none()
+    {
+        anyhow::bail!("set --review-host when binding outside loopback");
+    }
+    let base_url = public_url.as_ref().map_or_else(
+        || format!("http://{review_authority}"),
+        |url| url.origin().ascii_serialization(),
+    );
     let open_store = || {
         store::Store::open(args.db.clone())
             .with_context(|| format!("opening database {}", args.db.display()))
@@ -107,38 +116,52 @@ pub async fn run_factory() -> anyhow::Result<()> {
             println!("Requeued {count} agent checks: {base_url}/reviews/{version}");
         }
         Command::Web { no_worker } => {
+            let oidc = if let Some(config) = &web_config.oidc {
+                Some(web::oidc::Auth::discover(config, &base_url).await?)
+            } else {
+                None
+            };
+            let bind = if oidc.is_some() {
+                Ipv4Addr::LOCALHOST
+            } else {
+                args.bind
+            };
             let store = open_store()?;
-            let listener = TcpListener::bind((args.bind, args.port))
+            let listener = TcpListener::bind((bind, args.port))
                 .await
                 .context("binding review server")?;
             let mut allowed_hosts = vec![review_authority];
-            if args.review_host.is_none() {
+            if let Some(url) = &public_url {
+                allowed_hosts = vec![url.authority().into()];
+            } else if args.review_host.is_none() {
                 allowed_hosts.push(authority("localhost"));
             }
-            let lan_listener =
-                if let Some(ip) = web_config.lan_bind.filter(|_| !args.bind.is_loopback()) {
-                    let host = authority(&ip.to_string());
-                    if !allowed_hosts.contains(&host) {
-                        allowed_hosts.push(host.clone());
-                    }
-                    if ip == args.bind || args.bind.is_unspecified() {
-                        None
-                    } else {
-                        let listener = TcpListener::bind((ip, args.port))
-                            .await
-                            .with_context(|| format!("binding LAN review listener on {host}"))?;
-                        eprintln!("Software Factory also listening on {host} (LAN)");
-                        Some(listener)
-                    }
-                } else {
+            let lan_listener = if let Some(ip) = web_config
+                .lan_bind
+                .filter(|_| oidc.is_none() && !bind.is_loopback())
+            {
+                let host = authority(&ip.to_string());
+                if !allowed_hosts.contains(&host) {
+                    allowed_hosts.push(host.clone());
+                }
+                if ip == bind || bind.is_unspecified() {
                     None
-                };
-            if !args.bind.is_loopback() {
+                } else {
+                    let listener = TcpListener::bind((ip, args.port))
+                        .await
+                        .with_context(|| format!("binding LAN review listener on {host}"))?;
+                    eprintln!("Software Factory also listening on {host} (LAN)");
+                    Some(listener)
+                }
+            } else {
+                None
+            };
+            if oidc.is_none() && !bind.is_loopback() {
                 eprintln!("Warning: the review server has no authentication.");
             }
             eprintln!(
                 "Software Factory listening on {}:{}; review URL: {base_url}",
-                args.bind, args.port
+                bind, args.port
             );
             let review_checks = config.clone().map(std::sync::Arc::new);
             let worker = config
@@ -147,7 +170,7 @@ pub async fn run_factory() -> anyhow::Result<()> {
             let slack =
                 web::slack::start(&store, &base_url, web_config.slack_webhook_file.as_deref())
                     .await;
-            let mut router = web::router(store, allowed_hosts, git::reviewer_name())
+            let mut router = web::browser_router(store, allowed_hosts, git::reviewer_name(), oidc)
                 .layer(axum::Extension(web_config));
             if let Some(config) = review_checks {
                 router = router.layer(axum::Extension(config));

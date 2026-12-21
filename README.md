@@ -20,7 +20,7 @@ By default this binds only to `127.0.0.1:8401` and stores plans in `.agents/plan
 
 ### NetBird on dev-01
 
-On dev-01, `devenv up` binds Web to the NetBird IPv4 address resolved from `dev-01.brain.hive`. Open `http://dev-01.brain.hive:8401`; MCP still listens on loopback. The app has no authentication, and the Host check is not access control.
+On dev-01, `devenv up` binds Web to the NetBird IPv4 address resolved from `dev-01.brain.hive`. Open `http://dev-01.brain.hive:8401`; MCP still listens on loopback. Without the OIDC configuration below, the app has no authentication; the Host check is not access control.
 
 If starting Web manually, bind it to the NetBird interface:
 
@@ -32,6 +32,23 @@ nix run . -- --bind "$netbird_ip" --review-host dev-01.brain.hive
 Use the same `--review-host` (`AGENTS_REVIEW_HOST`), `--port` (`AGENTS_PORT`), and `--db` (`AGENTS_DB`) for the web and MCP processes so Pi returns the right URL. `--bind` (`AGENTS_BIND`) only affects the web listener. Make the DB path absolute if Pi starts in another repo.
 
 To also allow a trusted LAN, set `lan_bind` to the server's private LAN IPv4 address in the local Factory config (under `[web]` in `~/.config/software-factory/factory.toml`) and restart `factory-web`. With a non-loopback primary listener, Factory listens on that additional address at the same port and accepts its exact Host and same-origin requests. NetBird remains the canonical review URL, and MCP stays on loopback. Only enable this on a trusted network: LAN clients can read reviews and record decisions without authentication.
+
+### Require Pocket ID for the web UI
+
+Put Factory behind a private HTTPS reverse proxy that preserves the browser's `Host` header. With OIDC enabled, Factory binds only to `127.0.0.1`, so run the proxy on the same host. The certificate must be trusted by the browser. In Pocket ID, create a **public** OIDC client, restrict it to the users or groups allowed to review, and register exactly `https://factory.example.com/auth/callback` as its callback URL. Factory uses authorization code flow with S256 PKCE; no client secret is needed.
+
+Add this to the trusted Factory config (`~/.config/software-factory/factory.toml`):
+
+```toml
+[web.oidc]
+issuer = "https://id.example.com"
+client_id = "<Pocket ID client ID>"
+public_url = "https://factory.example.com"
+```
+
+Use the issuer URL advertised by Pocket ID and the actual HTTPS origin of Factory (no path). Restart `factory-web` to enable sign-in. Every web route except the sign-in callback requires a session, including downloads and live events. The HTTP/LAN aliases are disabled. Sessions last eight hours and are cleared on restart. OIDC gates access only: recorded decisions still use the server's configured Git reviewer name.
+
+MCP and the worker do not sign in or contact Pocket ID. Give the MCP process the same Factory config and restart it so it returns the HTTPS browser links. When OIDC is on, a plain CLI download of a trace PNG will require a browser session; the Pi publication workflow can fall back to a text summary. Omitting `[web.oidc]` leaves the existing unauthenticated behavior in place.
 
 ## Mirror Room chat to Slack
 
@@ -101,7 +118,7 @@ At any stage, the harness can create a separate Kaneo ticket and call `record_fo
 
 ## Browse plans
 
-The home page lists the latest version per ticket. Search by ticket, repository, board, or contributor, and filter by repository, Kaneo board, and decision. Pi snapshots ticket and board metadata when it submits; existing plans without metadata remain readable. Each new version requires the model ID used for the plan. The run summary shows the actual harness and release version (with icons for pi.dev, Claude Code, and Codex CLI), the model, and the requester. The Pi skill passes the version from `pi --version`. Other clients can pass `harness: {name, version}`; when omitted, only recognized native clients may supply the fallback identity. MCP bridge names and versions are stored separately and shown as **MCP client**, not as the harness. Pi also submits its session ID and reasoning level when available. The model comes from the client’s selected model, not from inference about an upstream router. The requester’s `user.name` and `user.email` come from Git config in the submitted worktree. HTTP resolves it on the server host; stdio also requires the MCP process to have been launched in that worktree. The run summary is read-only. Older plans show only what was recorded. Reviews and cancellations are attributed to the web server’s Git `user.name`, read at startup. Without a valid name, the server remains browseable but cannot record decisions. This is not authentication: anyone with access can act under that configured name.
+The home page lists the latest version per ticket. Search by ticket, repository, board, or contributor, and filter by repository, Kaneo board, and decision. Pi snapshots ticket and board metadata when it submits; existing plans without metadata remain readable. Each new version requires the model ID used for the plan. The run summary shows the actual harness and release version (with icons for pi.dev, Claude Code, and Codex CLI), the model, and the requester. The Pi skill passes the version from `pi --version`. Other clients can pass `harness: {name, version}`; when omitted, only recognized native clients may supply the fallback identity. MCP bridge names and versions are stored separately and shown as **MCP client**, not as the harness. Pi also submits its session ID and reasoning level when available. The model comes from the client’s selected model, not from inference about an upstream router. The requester’s `user.name` and `user.email` come from Git config in the submitted worktree. HTTP resolves it on the server host; stdio also requires the MCP process to have been launched in that worktree. The run summary is read-only. Older plans show only what was recorded. Reviews and cancellations are attributed to the web server’s Git `user.name`, read at startup. Without a valid name, the server remains browseable but cannot record decisions. This is attribution, not an individual identity: anyone with web access can act under that configured name.
 
 The plan **Overview** shows automated checks and reviewer feedback above the document. **Agent details** and **Git details** are in the sidebar. The **Changes** tab shows a line-by-line diff of the plan text against its previous version, with long lines wrapped. Plan bodies render Markdown and fenced `mermaid` diagrams. Raw HTML is displayed as text, external images are blocked, and an invalid diagram stays visible as source. Mermaid (12.4.1) is bundled locally and loaded only when a plan contains a diagram. See `src/assets/mermaid.LICENSE`.
 
@@ -135,7 +152,7 @@ The Pi skill follows check updates and browser decisions for pending code revisi
 
 On code reviews, agents must cite the base-to-head change or missed requirement before a finding can trigger rework. Relevant pre-existing issues belong in follow-ups; accepted trade-offs can be omitted. Agents recheck the preceding revision’s actionable findings and summarize verified fixes. Only current findings are shown in the check results; earlier results stay in revision history. Plan and revision Overview tabs update check results live while checks are running; other review content is not refreshed automatically.
 
-The Pi skill checks approval and the published head and target before letting the normal PR workflow proceed. Software Factory does not intercept manual Git pushes. Factory stores the Git commit IDs, not the diff. The web server generates previews and temporary patch downloads from those commits on its host. Code review and retrospective agents receive bounded patches, not a full clone or raw transcript. Keep it private: anyone with access to this unauthenticated server can read the diffs and record decisions.
+The Pi skill checks approval and the published head and target before letting the normal PR workflow proceed. Software Factory does not intercept manual Git pushes. Factory stores the Git commit IDs, not the diff. The web server generates previews and temporary patch downloads from those commits on its host. Code review and retrospective agents receive bounded patches, not a full clone or raw transcript. Keep it private: anyone with web access can read the diffs and record decisions.
 
 After opening a PR, call `record_publication` with the approved `revision_id` and the verified GitHub `pr_url` and `head_sha`. An approved ticket with a recorded PR appears under **Completed**, even if checks have findings. This also works for an existing merged PR: supply the PR head SHA, not the merge commit. Factory does not query GitHub when recording publication. Revision status includes the latest recorded publication under the same plan, so a resumed session can find the PR even after its head advances.
 
@@ -194,7 +211,7 @@ Enable private and internal repositories in the trusted `factory.toml` (`~/.conf
 private_repos = ["owner/repo", "owner/another-repo"]
 ```
 
-Anyone who can reach the unauthenticated review server can adopt and read PRs from those repositories if the host's GitHub credentials permit it. Enable only repositories you intend to share with all web reviewers.
+Anyone with web access can adopt and read PRs from those repositories if the host's GitHub credentials permit it. Enable only repositories you intend to share with all web reviewers.
 
 To attach Kaneo context, ask the `factory-submit` skill in Pi to adopt a GitHub PR URL for a Kaneo ticket. Pi reads the ticket, PR discussion, and diff and submits a source-linked summary via `adopt_pull_request`. Use a checkout of the PR’s base repository on the MCP host. The server verifies the locally fetched PR head and pins the supplied target and head commits. It never writes to GitHub or changes the checkout’s current branch.
 

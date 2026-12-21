@@ -382,6 +382,32 @@ pub struct WebConfig {
     private_repos: Vec<String>,
     pub lan_bind: Option<Ipv4Addr>,
     pub slack_webhook_file: Option<PathBuf>,
+    pub oidc: Option<OidcConfig>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcConfig {
+    pub issuer: String,
+    pub client_id: String,
+    pub public_url: String,
+}
+
+impl OidcConfig {
+    pub fn origin(&self) -> anyhow::Result<reqwest::Url> {
+        let url = reqwest::Url::parse(&self.public_url).context("invalid web.oidc.public_url")?;
+        ensure!(
+            url.scheme() == "https"
+                && url.host().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "web.oidc.public_url must be an HTTPS origin"
+        );
+        Ok(url)
+    }
 }
 
 impl WebConfig {

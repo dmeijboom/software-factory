@@ -6,6 +6,7 @@ pub(crate) mod components;
 mod diff;
 mod finding_explanation;
 mod live_checks;
+pub(crate) mod oidc;
 mod review_attachments;
 mod review_files;
 mod traceability;
@@ -27,8 +28,18 @@ use crate::{
     store::{self, Decision, Error, REVIEW_STATES, Store, Version},
 };
 
+#[cfg(test)]
 pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>) -> Router {
-    Router::new()
+    browser_router(store, allowed_hosts, reviewer, None)
+}
+
+pub(crate) fn browser_router(
+    store: Store,
+    allowed_hosts: Vec<String>,
+    reviewer: Option<String>,
+    oidc: Option<oidc::Auth>,
+) -> Router {
+    let router = Router::new()
         .route("/", get(crate::directory::home))
         .route("/workflows", get(command_room::workflow_page))
         .route("/command-room", get(command_room::page))
@@ -130,9 +141,20 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
         .route(
             "/revisions/{revision}/changes",
             post(changes::request_changes),
-        )
+        );
+    let router = if let Some(auth) = &oidc {
+        router
+            .layer(middleware::from_fn_with_state(
+                auth.clone(),
+                oidc::require_session,
+            ))
+            .route(oidc::CALLBACK, get(oidc::callback).with_state(auth.clone()))
+    } else {
+        router
+    };
+    router
         .layer(middleware::from_fn_with_state(
-            allowed_hosts,
+            (allowed_hosts, oidc.map(|auth| auth.origin().to_owned())),
             review_browser,
         ))
         .layer(Extension(finding_explanation::Slot::default()))
@@ -141,7 +163,7 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
 }
 
 async fn review_browser(
-    State(allowed_hosts): State<Vec<String>>,
+    State((allowed_hosts, origin)): State<(Vec<String>, Option<String>)>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -152,11 +174,13 @@ async fn review_browser(
     let Some(host) = host.filter(|host| allowed_hosts.iter().any(|allowed| allowed == host)) else {
         return StatusCode::FORBIDDEN.into_response();
     };
+    let auth_callback = origin.is_some() && request.uri().path() == oidc::CALLBACK;
+    let origin_expected = origin.unwrap_or_else(|| format!("http://{host}"));
     if request.method() == Method::POST
         && !request
             .headers()
             .get(header::ORIGIN)
-            .is_some_and(|origin| origin == format!("http://{host}").as_str())
+            .is_some_and(|origin| origin == origin_expected.as_str())
     {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -164,6 +188,12 @@ async fn review_browser(
     response.headers_mut().entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(
         "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     ));
+    if auth_callback {
+        response.headers_mut().insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+    }
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
