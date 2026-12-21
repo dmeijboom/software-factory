@@ -271,6 +271,26 @@ main.shell {
   --quote-background: var(--danger-tint);
   --quote-ink: var(--danger-ink);
 }
+.markdown-disclosure {
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+  overflow: clip;
+}
+.plan-markdown > .markdown-disclosure + .markdown-disclosure { margin-block-start: .5rem; }
+.markdown-disclosure > summary {
+  display: list-item;
+  padding: .65rem .875rem;
+  font-weight: 650;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.markdown-disclosure > summary:hover, .markdown-disclosure[open] > summary { background: var(--muted); }
+.markdown-disclosure > summary:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.markdown-disclosure-body {
+  padding: .75rem .875rem;
+  border-block-start: 1px solid var(--border);
+}
+.markdown-disclosure-body > * + * { margin-block-start: .5rem; }
 .markdown-table {
   overflow-x: auto;
   border: 1px solid var(--border);

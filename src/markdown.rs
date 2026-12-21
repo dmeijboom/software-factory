@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use maud::{PreEscaped, html};
 use pulldown_cmark::{
     BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html::push_html,
@@ -16,6 +18,49 @@ pub fn render_note(source: &str) -> PreEscaped<String> {
     PreEscaped(html)
 }
 
+fn disclosures(events: &[Event<'_>]) -> BTreeMap<usize, String> {
+    let mut rendered = BTreeMap::new();
+    let mut stack = Vec::new();
+    let mut depth = 0;
+    for (index, event) in events.iter().enumerate() {
+        match event {
+            Event::Start(Tag::HtmlBlock) if depth == 0 => match &events[index + 1..] {
+                [
+                    Event::Html(open),
+                    Event::Html(summary),
+                    Event::End(TagEnd::HtmlBlock),
+                    ..,
+                ] if open.trim() == "<details>" => {
+                    if let Some(title) = summary
+                        .trim()
+                        .strip_prefix("<summary>")
+                        .and_then(|summary| summary.strip_suffix("</summary>"))
+                        .filter(|title| !title.trim().is_empty() && !title.contains('\n'))
+                    {
+                        stack.push((index, title));
+                    }
+                }
+                [Event::Html(close), Event::End(TagEnd::HtmlBlock), ..]
+                    if close.trim() == "</details>" =>
+                {
+                    if let Some((start, title)) = stack.pop() {
+                        let summary = html! { summary { (title) } }.into_string();
+                        rendered.insert(start + 1, format!("<details class=\"markdown-disclosure\">{summary}<div class=\"markdown-disclosure-body\">\n"));
+                        rendered.insert(start + 2, String::new());
+                        rendered.insert(index + 1, "</div></details>\n".into());
+                    }
+                }
+                _ => {}
+            },
+            Event::Start(Tag::HtmlBlock) | Event::End(TagEnd::HtmlBlock) => {}
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+    }
+    rendered
+}
+
 pub fn render(source: &str) -> (PreEscaped<String>, bool) {
     let mut diagrams = false;
     let mut html = String::new();
@@ -25,8 +70,10 @@ pub fn render(source: &str) -> (PreEscaped<String>, bool) {
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_GFM;
-    let events = Parser::new_ext(source, options)
-        .flat_map(|event| match event {
+    let events: Vec<_> = Parser::new_ext(source, options).collect();
+    let mut disclosures = disclosures(&events);
+    let events = events.into_iter().enumerate()
+        .flat_map(|(index, event)| match event {
             Event::Start(Tag::Image { ref dest_url, .. }) if blocked_images > 0 || !dest_url.starts_with("data:") => {
                 blocked_images += 1;
                 [None, None]
@@ -36,7 +83,8 @@ pub fn render(source: &str) -> (PreEscaped<String>, bool) {
                 [None, None]
             }
             _ if blocked_images > 0 && !matches!(event, Event::Text(_)) => [None, None],
-            Event::Html(text) | Event::InlineHtml(text) => [Some(Event::Text(text)), None],
+            Event::Html(text) => [Some(disclosures.remove(&index).map_or(Event::Text(text), |html| Event::Html(html.into()))), None],
+            Event::InlineHtml(text) => [Some(Event::Text(text)), None],
             Event::Start(Tag::Link {
                 link_type,
                 dest_url,

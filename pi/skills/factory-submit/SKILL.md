@@ -63,23 +63,23 @@ After each resubmission, announce the new link, monitor its checks, and handle n
 
 Write the plan in Markdown for the person approving the design, not as a transcript of your research. For substantial plans, use these sections in order; combine or omit sections for small changes rather than filling a template:
 
-1. **Summary** — In a few sentences, explain what changes, why it matters, and the most important thing that stays unchanged. On revision, briefly call out what changed since the preceding version, especially decisions added, reversed, or broadened.
-2. **Design choices** — Put a few decision cards right after the summary, before implementation details. Use GitHub-style Markdown callouts: `> [!IMPORTANT]` for consequential design choices and `> [!WARNING]` for unresolved choices requiring a reviewer decision. Use one card per choice and a bold, plain-language headline that says what is being decided, not just the topic. Give the reason, what the reviewer is accepting, and a credible alternative with its trade-off. Distinguish an existing requirement from an agent recommendation or assumption. For an unresolved choice, ask a concrete question and recommend an option rather than silently picking a policy. Reserve cards for decisions the reviewer might reverse; don't turn every requirement or risk into a callout.
+1. **TL;DR** — Start with a two- or three-bullet skim: what changes, why it matters, and the most important thing that stays unchanged. On revision, note only material changes since the preceding version; skip a changelog for format-only edits.
+2. **Design choices** — Show unresolved choices first in visible `> [!WARNING]` callouts with the question and recommendation. Put other consequential choices in collapsed `<details>` blocks, one per choice. Make each `<summary>` a plain-language sentence that states the choice and its key consequence, not just a topic or “Read more.” Inside, give the rationale, credible alternative and trade-off, and whether the choice is required or proposed. Keep routine requirements and test detail out of these rows. Never hide a decision needed from the reviewer inside a collapsed block.
 3. **Context and scope** — Give only the current behavior, constraints, and non-goals needed to understand those choices. Link to evidence rather than restating it.
 4. **How it works** — For a nontrivial flow, access boundary, state change, or staged rollout, lead with a small fenced `mermaid` diagram rather than a prose walkthrough. When a plan changes both behavior and rollout, use separate diagrams: one for what happens in use, one for when to proceed, stop, or roll back. Label branches in plain language and add one takeaway; don't narrate the diagram again. Use a compact table for before/after behavior or comparable alternatives. Skip diagrams for trivial changes; keep precise rollout prerequisites and rollback limits in text where necessary.
 5. **Acceptance and verification** — Prefer a compact **Expected outcome / How to verify** table. Keep the checks that prove material outcomes; leave routine test cases out. Don't repeat design bullets as test instructions.
 
-Example decision card:
+Use this exact shape for a collapsed decision: plain-text summary on the next line, blank lines before the Markdown body and both sides of the closing tag, and no HTML attributes.
 
 ```markdown
-> [!IMPORTANT]
-> **Decision: Keep notification emails unchanged.**
->
-> **Why:** This change separates public and Premium reads, not notifications.
->
-> **What you’re accepting:** Recipients can still get titles, links, or excerpts from threads they can no longer open.
->
-> **Alternative:** Redact those details or check access before sending. Either would change notification behavior and needs a separate scope decision.
+<details>
+<summary>Keep notification emails unchanged, even if recipients can’t open the thread</summary>
+
+**Why:** This change separates public and Premium reads, not notifications.
+
+**Alternative:** Redact titles, links, or excerpts, or recheck access before sending. Either would change notification behavior and needs a separate scope decision.
+
+</details>
 ```
 
 Keep paragraphs and bullets short. Use everyday language in the summary, headlines, and diagrams; put exact routes, field names, and test fixtures lower down where they help. A reviewer should be able to skim the summary, cards, and diagrams and know what they're approving. Cut routine steps, file inventories, and redundant detail. Use repo-relative paths and keep raw Git identifiers out of the plan body. For every revision, integrate feedback into the relevant section rather than appending another layer of rules; preserve material requirements from the previous version unless the change is explicit.

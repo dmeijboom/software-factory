@@ -570,6 +570,48 @@ fn renders_markdown_and_detects_diagrams_without_enabling_raw_html() {
 }
 
 #[test]
+fn renders_balanced_plan_disclosures_without_enabling_raw_html() {
+    let source = r#"## TL;DR
+
+<details>
+<summary>Keep email unchanged <img src=x onerror=alert(1)></summary>
+
+**Why:** Existing behavior.
+
+<script>alert(1)</script>
+
+</details>
+
+<details open onclick="alert(1)">
+<summary>Invalid</summary>
+
+Body.
+
+</details>
+
+<details>
+<summary>Unclosed</summary>
+
+Still visible.
+"#;
+    let (page, _) = crate::markdown::render(source);
+    let page = page.into_string();
+    assert_eq!(
+        page.matches("<details class=\"markdown-disclosure\">")
+            .count(),
+        1
+    );
+    assert!(
+        page.contains("<summary>Keep email unchanged &lt;img src=x onerror=alert(1)&gt;</summary>")
+    );
+    assert!(page.contains("<p><strong>Why:</strong> Existing behavior.</p>"));
+    assert!(page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert_eq!(page.matches("</details>").count(), 1);
+    assert!(page.contains("&lt;details open onclick="));
+    assert!(page.contains("&lt;summary&gt;Unclosed&lt;/summary&gt;"));
+}
+
+#[test]
 fn renders_plan_callouts_and_escapes_code_captions() {
     let source =
         "> [!WARNING]\n> Read **first**.\n\n```<img>\n<em>literal</em>\n```\n\n```\nplain\n```";
