@@ -124,7 +124,9 @@ fn load(conn: &Connection, ticket: Option<&str>, revision: Option<i64>) -> Resul
             [revision], |row| row.get(0),
         ).optional()?.ok_or(Error::NotFound)?;
         let status = crate::revisions::status(conn, revision)?;
-        if !status.review_current || status.decision != crate::store::Decision::Approved {
+        if !status.review_current
+            || !matches!(status.decision, crate::store::Decision::Approved { .. })
+        {
             return Err(Error::Conflict(
                 "A PR image requires the latest current revision with human approval.",
             ));

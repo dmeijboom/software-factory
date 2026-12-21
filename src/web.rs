@@ -501,7 +501,7 @@ fn render_review(
             ("pending", "Plan approval not required", "outline")
         }
         Decision::Pending => REVIEW_STATES[0],
-        Decision::Approved => REVIEW_STATES[1],
+        Decision::Approved { .. } => REVIEW_STATES[1],
         Decision::ChangesRequested { .. } => REVIEW_STATES[2],
         Decision::Cancelled { .. } => REVIEW_STATES[3],
     };
@@ -528,10 +528,7 @@ fn render_review(
                         div.plan-markdown { (plan) }
                     }
                     (attachments)
-                    @let feedback = match review {
-                        Decision::ChangesRequested { feedback } => Some((version.reviewed_by.as_deref().unwrap_or("Reviewer"), version.decided_at.as_deref(), feedback.as_str())),
-                        _ => None,
-                    };
+                    @let feedback = review.feedback().map(|body| (version.reviewed_by.as_deref().unwrap_or("Reviewer"), version.decided_at.as_deref(), body));
                     (changes::discussion(comments, feedback))
                 },
                 diagrams || attachment_diagrams,
@@ -580,19 +577,19 @@ fn render_review(
                                 @if reason.is_some() || !matches!(review, Decision::Pending) {
                                     div {
                                         @if let Some(reason) = reason { p.plan-text { (reason) } }
-                                        @if matches!(review, Decision::Approved) { p.review-meta { "Previously approved" } }
+                                        @if matches!(review, Decision::Approved { .. }) { p.review-meta { "Previously approved" } }
                                         @if matches!(review, Decision::ChangesRequested { .. }) { p.review-meta { "Changes were previously requested" } }
                                     }
                                 }
                             }))
                         }
                         @let outcome = match review {
-                            Decision::Approved => Some("Approved"),
+                            Decision::Approved { .. } => Some("Approved"),
                             Decision::ChangesRequested { .. } => Some("Changes requested"),
                             _ => None,
                         };
                         @if let Some(label) = outcome {
-                            @let feedback_url = (tab != PlanTab::Overview && matches!(review, Decision::ChangesRequested { .. })).then(|| format!("{path}#reviewer-feedback"));
+                            @let feedback_url = (tab != PlanTab::Overview && review.feedback().is_some()).then(|| format!("{path}#reviewer-feedback"));
                             (review_decision(label, version.reviewed_by.as_deref(), version.decided_at.as_deref(), feedback_url.as_deref()))
                         }
                         @if cancellable { (decision_card(&path, version.number, pending, git_commit.is_some(), has_reviewer)) }
@@ -790,7 +787,7 @@ fn decision_card(
         html! {
             form.decision-actions method="post" action=(format!("{path}/changes")) {
                 @if pending {
-                    (decision_feedback("Required when requesting changes", has_reviewer, submit_button(format_args!("Approve version {number}"), ButtonStyle::Outline, Some(&format!("{path}/approve")), !git_bound || !has_reviewer)))
+                    (decision_feedback("Optional for approval; required to request changes", has_reviewer, submit_button(format_args!("Approve version {number}"), ButtonStyle::Outline, Some(&format!("{path}/approve")), !git_bound || !has_reviewer)))
                 }
                 details.cancel-panel {
                     summary.btn role="button" data-variant="outline" data-size="sm" { "Cancel plan" }
@@ -846,8 +843,15 @@ async fn approve(
     State(db): State<Store>,
     Path(id): Path<i64>,
     Extension(reviewer): Extension<Option<String>>,
+    Form(form): Form<ReviewForm>,
 ) -> Result<Redirect, WebError> {
-    record(db, id, Decision::Approved, reviewer_identity(reviewer)?).await
+    record(
+        db,
+        id,
+        Decision::approve(&form.feedback)?,
+        reviewer_identity(reviewer)?,
+    )
+    .await
 }
 
 async fn request_changes(

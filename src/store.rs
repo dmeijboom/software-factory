@@ -238,7 +238,10 @@ pub struct Submission {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Decision {
     Pending,
-    Approved,
+    Approved {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        feedback: Option<String>,
+    },
     ChangesRequested {
         feedback: String,
     },
@@ -250,6 +253,22 @@ pub enum Decision {
 }
 
 impl Decision {
+    pub fn approve(feedback: &str) -> Result<Self> {
+        let feedback = feedback.trim();
+        validate_feedback(feedback, true)?;
+        Ok(Self::Approved {
+            feedback: (!feedback.is_empty()).then(|| feedback.to_owned()),
+        })
+    }
+
+    pub(crate) fn feedback(&self) -> Option<&str> {
+        match self {
+            Self::Approved { feedback } => feedback.as_deref(),
+            Self::ChangesRequested { feedback } => Some(feedback),
+            _ => None,
+        }
+    }
+
     pub fn request_changes(feedback: &str) -> Result<Self> {
         let feedback = feedback.trim();
         validate_feedback(feedback, false)?;
@@ -406,6 +425,7 @@ impl Store {
             include_str!("migrations/review_issue_dismissals.sql"),
             include_str!("migrations/review_parity.sql"),
             include_str!("migrations/plan_finding_dismissals.sql"),
+            include_str!("migrations/approval_feedback.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -709,9 +729,9 @@ pub fn submit(
 
 pub fn decide(conn: &mut Connection, id: i64, decision: Decision, reviewer: &str) -> Result<()> {
     let reviewer = validate_actor(reviewer)?;
-    let (state, feedback) = match decision {
-        Decision::Approved => ("approved", None),
-        Decision::ChangesRequested { feedback } => ("changes_requested", Some(feedback)),
+    let (state, feedback, approval_feedback) = match decision {
+        Decision::Approved { feedback } => ("approved", None, feedback),
+        Decision::ChangesRequested { feedback } => ("changes_requested", Some(feedback), None),
         Decision::Pending | Decision::Cancelled { .. } => {
             return Err(Error::Invalid("Expected approval or requested changes."));
         }
@@ -735,8 +755,8 @@ pub fn decide(conn: &mut Connection, id: i64, decision: Decision, reviewer: &str
     }
     tx.execute(
         "UPDATE versions SET state = ?1, feedback = ?2, reviewed_by = ?3,
-          decided_at = CURRENT_TIMESTAMP WHERE id = ?4",
-        params![state, feedback, reviewer, id],
+          decided_at = CURRENT_TIMESTAMP, approval_feedback = ?5 WHERE id = ?4",
+        params![state, feedback, reviewer, id, approval_feedback],
     )?;
     tx.commit()?;
     Ok(())
@@ -922,7 +942,7 @@ const SELECT: &str = "SELECT v.id, v.number,
     v.cancelled_at, v.cancelled_by, v.cancellation_reason,
     p.requester_name, p.requester_email, p.agent_name, p.agent_version, p.agent_model,
     p.agent_session_id, p.agent_reasoning, p.mcp_client_name, p.mcp_client_version,
-    w.policy, v.automatic_revisions, v.automatic_rework
+    w.policy, v.automatic_revisions, v.automatic_rework, v.approval_feedback
     FROM versions v JOIN tickets t ON v.ticket_id = t.id
     LEFT JOIN run_provenance p ON p.plan_version_id = v.id
     LEFT JOIN workflow_runs w ON w.ticket_id = t.id";
@@ -931,7 +951,9 @@ fn version_from_row(conn: &Connection, row: &Row<'_>) -> rusqlite::Result<Versio
     let state: String = row.get(8)?;
     let review = match state.as_str() {
         "pending" => Decision::Pending,
-        "approved" => Decision::Approved,
+        "approved" => Decision::Approved {
+            feedback: row.get(35)?,
+        },
         "changes_requested" => Decision::ChangesRequested {
             feedback: row.get(9)?,
         },

@@ -1,7 +1,7 @@
 use axum::{extract::Query, response::Response};
 
 use super::{
-    Extension, Form, MISSING_REVIEWER, Path, Redirect, RunTrace, State, WebError,
+    Extension, Form, MISSING_REVIEWER, Path, Redirect, ReviewForm, RunTrace, State, WebError,
     components::{
         ButtonStyle, badge, button_link, card, review_notice, status_pill, submit_button,
     },
@@ -437,7 +437,14 @@ fn finding_queue(
     let count = |status| checks.iter().filter(|check| check.status == status).count();
     let selectable = review.is_some_and(|(revision, id)| revision.can_decide(id));
     let plan_can_dismiss = plan.is_some_and(|plan| plan.can_dismiss_findings());
-    let selected = review.and_then(|(revision, _)| revision.selected_groups(&groups));
+    let selected = review
+        .filter(|(revision, id)| {
+            revision
+                .history
+                .iter()
+                .any(|entry| entry.id == *id && entry.state == "changes_requested")
+        })
+        .and_then(|(revision, _)| revision.selected_groups(&groups));
     let excluded = |group: &crate::checks::FindingGroup| {
         group.actionable
             && selected
@@ -1153,7 +1160,7 @@ fn render(
                         }, html! {
                             form.decision-actions id="revision-feedback-form" method="post" action=(format!("{path}/changes")) {
                                 @let waiting = crate::workflow::checking(&revision.checks);
-                                (super::decision_feedback(if adoption.is_some() { "Optional for adopted PRs" } else { "Select findings or enter feedback" }, has_reviewer, html! {
+                                (super::decision_feedback(if adoption.is_some() { "Optional feedback" } else { "Optional for approval; select findings or enter feedback to request changes" }, has_reviewer, html! {
                                     button.btn type="submit" formaction=(format!("{path}/approve")) data-variant="outline" disabled[!can_approve || !has_reviewer || waiting] data-enable-after-checks[query.tab == Tab::Overview && can_approve && has_reviewer && waiting] { "Approve revision" }
                                 }))
                             }
@@ -1336,8 +1343,15 @@ pub(super) async fn approve(
     State(db): State<Store>,
     Path(id): Path<i64>,
     Extension(reviewer): Extension<Option<String>>,
+    Form(form): Form<ReviewForm>,
 ) -> Result<Redirect, WebError> {
-    record(db, id, Decision::Approved, reviewer_identity(reviewer)?).await
+    record(
+        db,
+        id,
+        Decision::approve(&form.feedback)?,
+        reviewer_identity(reviewer)?,
+    )
+    .await
 }
 
 #[derive(serde::Deserialize)]

@@ -209,7 +209,7 @@ pub fn get(conn: &Connection, id: i64) -> Result<Revision, Error> {
     ) = conn
         .query_row(
             "SELECT r.change_id, r.plan_version_id, r.target_branch, r.target_sha, r.base_sha,
-                r.head_sha, r.source_branch, r.submitted_at, r.feedback,
+                r.head_sha, r.source_branch, r.submitted_at, COALESCE(r.approval_feedback, r.feedback),
                 r.reviewed_by, r.decided_at, r.verification_json, t.id, t.repo, t.root, r.adoption_json,
                 COALESCE(r.fixing_until > unixepoch(), 0),
                 w.policy, r.workflow_ticket_id IS NOT NULL, r.automatic_rework, r.selected_groups_json
@@ -358,12 +358,12 @@ pub(crate) fn decide_with_groups(
         }
         *feedback = selected;
     }
-    let (state, feedback) = match &decision {
-        Decision::Approved => ("approved", None),
+    let (state, feedback, approval_feedback) = match &decision {
+        Decision::Approved { feedback } => ("approved", None, feedback.as_deref()),
         Decision::ChangesRequested { feedback } => {
             let feedback = feedback.trim();
             store::validate_feedback(feedback, revision.adoption.is_some())?;
-            ("changes_requested", Some(feedback))
+            ("changes_requested", Some(feedback), None)
         }
         _ => return Err(Error::Invalid("Expected approval or requested changes.")),
     };
@@ -386,8 +386,8 @@ pub(crate) fn decide_with_groups(
     crate::review_issues::decide(&tx, id, state == "approved", selected_groups)?;
     tx.execute(
         "UPDATE revisions SET state = ?1, feedback = ?2, reviewed_by = ?3,
-                              decided_at = CURRENT_TIMESTAMP, selected_groups_json = ?5 WHERE id = ?4",
-        params![state, feedback, reviewer, id, selected_groups.map(|groups| serde_json::json!(groups).to_string())],
+                              decided_at = CURRENT_TIMESTAMP, selected_groups_json = ?5, approval_feedback = ?6 WHERE id = ?4",
+        params![state, feedback, reviewer, id, selected_groups.map(|groups| serde_json::json!(groups).to_string()), approval_feedback],
     )?;
     tx.commit()?;
     Ok(())
@@ -577,7 +577,7 @@ impl Revision {
     fn current_approved_plan(&self) -> bool {
         self.plan.as_ref().is_some_and(|plan| {
             plan.version == plan.current_version
-                && plan.decision == Decision::Approved
+                && matches!(plan.decision, Decision::Approved { .. })
                 && plan.workspace.commit.is_some()
         })
     }
@@ -606,7 +606,9 @@ fn revision_status(conn: &Connection, id: i64, revision: Revision) -> Result<Sta
         .find(|entry| entry.id == id)
         .ok_or(Error::NotFound)?;
     let decision = match entry.state.as_str() {
-        "approved" => Decision::Approved,
+        "approved" => Decision::Approved {
+            feedback: revision.feedback.clone(),
+        },
         "changes_requested" => Decision::ChangesRequested {
             feedback: revision
                 .feedback
@@ -642,7 +644,7 @@ fn revision_status(conn: &Connection, id: i64, revision: Revision) -> Result<Sta
         "superseded"
     } else {
         match &decision {
-            Decision::Approved => "approved",
+            Decision::Approved { .. } => "approved",
             Decision::ChangesRequested { .. } => "implement",
             Decision::Cancelled { .. } => "cancelled",
             Decision::Pending if !finished => "agent_review",

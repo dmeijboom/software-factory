@@ -63,7 +63,7 @@ impl Policy {
     pub fn plan_ready(&self, plan: &store::Version) -> bool {
         plan.current_version == plan.version
             && plan.workspace.commit.is_some()
-            && (plan.decision == Decision::Approved
+            && (matches!(plan.decision, Decision::Approved { .. })
                 || (!self.has(Stage::ApprovePlan) && plan.decision == Decision::Pending))
     }
 

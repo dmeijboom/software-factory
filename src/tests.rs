@@ -87,7 +87,12 @@ async fn persistence_retries_and_stale_writes() -> anyhow::Result<()> {
             session_path.agent_session_id = Some("/home/user/session.jsonl".into());
             assert!(matches!(submit(conn, session_path), Err(Error::Invalid(_))));
             let v1 = submit(conn, submission("first", None, "Initial plan"))?;
-            store::decide(conn, v1.version, Decision::Approved, "First Reviewer")?;
+            store::decide(
+                conn,
+                v1.version,
+                Decision::Approved { feedback: None },
+                "First Reviewer",
+            )?;
             let mut revision = submission("second", Some(v1.version), "Revised plan");
             revision.workspace.commit = Some("eccb6f3a681d0f9f09a90e9422d0b77c4122c028".into());
             let v2 = submit(conn, revision)?;
@@ -124,7 +129,7 @@ async fn persistence_retries_and_stale_writes() -> anyhow::Result<()> {
     Store::open(path)?
         .run(move |conn| {
             let first = store::get(conn, first)?;
-            assert_eq!(first.decision, Decision::Approved);
+            assert_eq!(first.decision, Decision::Approved { feedback: None });
             assert_eq!(first.reviewed_by.as_deref(), Some("First Reviewer"));
             let current = store::latest(conn, "ticket-1")?;
             assert_eq!(
@@ -369,7 +374,7 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
             &approve_v2,
             host,
             origin,
-            "reviewer=Another+Reviewer",
+            "reviewer=Another+Reviewer&feedback=++Scope+looks+good++",
         )?)
         .await?;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
@@ -377,8 +382,20 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert_eq!(latest.reviewed_by.as_deref(), Some("Configured Git Name"));
     assert_eq!(
         (latest.version, latest.decision),
-        (second.version, Decision::Approved)
+        (second.version, Decision::approve("Scope looks good")?)
     );
+    let approved_page = app
+        .clone()
+        .oneshot(req(
+            "GET",
+            &format!("/reviews/{}", second.version),
+            host,
+            None,
+            "",
+        )?)
+        .await?;
+    let body = to_bytes(approved_page.into_body(), 262_144).await?;
+    assert!(std::str::from_utf8(&body)?.contains("Scope looks good"));
     let cancel_v2 = format!("/reviews/{}/cancel", second.version);
     for (url, source, expected) in [
         (cancel_v2.as_str(), None, StatusCode::FORBIDDEN),
@@ -424,7 +441,10 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     assert!(std::str::from_utf8(&body)?.contains("Ship the review directory"));
     db.run(move |conn| {
         let latest = store::latest(conn, "ticket-1")?;
-        assert_eq!(latest.previous_decision, Some(Decision::Approved));
+        assert_eq!(
+            latest.previous_decision,
+            Some(Decision::approve("Scope looks good")?)
+        );
         assert!(matches!(latest.decision, Decision::Cancelled { .. }));
         assert!(matches!(
             submit(conn, submission("third", Some(second.version), "New plan")),
@@ -463,7 +483,7 @@ async fn migrates_existing_plan_database() -> anyhow::Result<()> {
         .run(|conn| {
             let version = store::latest(conn, "legacy")?;
             assert_eq!(version.plan, "Original plan");
-            assert_eq!(version.decision, Decision::Approved);
+            assert_eq!(version.decision, Decision::Approved { feedback: None });
             assert_eq!(version.kaneo, Kaneo::default());
             assert!(version.reviewed_by.is_none());
             assert!(version.requester.is_none());
@@ -761,7 +781,12 @@ async fn review_wait_observes_browser_decisions_and_rejects_stale_versions() -> 
     let second = web_db
         .run(move |conn| {
             let version = submit(conn, submission("second", Some(first.version), "Add tests"))?;
-            store::decide(conn, version.version, Decision::Approved, "Reviewer")?;
+            store::decide(
+                conn,
+                version.version,
+                Decision::Approved { feedback: None },
+                "Reviewer",
+            )?;
             Ok(version.version)
         })
         .await?;
@@ -924,7 +949,7 @@ async fn revision_migration_preserves_existing_plans() -> anyhow::Result<()> {
         .run(move |conn| {
             let plan = store::get(conn, 1)?;
             assert_eq!(plan.plan, input.plan);
-            assert_eq!(plan.decision, Decision::Approved);
+            assert_eq!(plan.decision, Decision::Approved { feedback: None });
             assert_eq!(
                 plan.requester
                     .as_ref()
@@ -1017,7 +1042,7 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
     let plan = db
         .run(|conn| {
             let plan = submit(conn, submission("first", None, "# Initial plan\n\n```mermaid\ngraph TD; A --> B\n```"))?;
-            store::decide(conn, plan.version, Decision::Approved, "Reviewer")?;
+            store::decide(conn, plan.version, Decision::Approved { feedback: None }, "Reviewer")?;
             conn.execute(
                 "INSERT INTO changes (id, ticket_id) VALUES (1, ?1)",
                 [&plan.ticket_id],
@@ -1751,7 +1776,12 @@ repositories = ["github:example/review-repo"]
                     ),
                     Err(Error::Conflict(_))
                 ));
-                store::decide(conn, plan, Decision::Approved, "Reviewer")?;
+                store::decide(
+                    conn,
+                    plan,
+                    Decision::Approved { feedback: None },
+                    "Reviewer",
+                )?;
                 let mut wrong_tree = request(plan, None, "first", &head);
                 wrong_tree.worktree_root.push_str("/elsewhere");
                 assert!(matches!(
@@ -2603,10 +2633,18 @@ repositories = ["github:example/review-repo"]
                 .flat_map(|check| &check.findings)
                 .any(|finding| finding.disposition.needs_action())
         );
-        revisions::decide(conn, second, Decision::Approved, "Reviewer")
+        revisions::decide(
+            conn,
+            second,
+            Decision::Approved { feedback: None },
+            "Reviewer",
+        )
     })
     .await?;
-    assert_eq!(poll(second).await?.decision, Decision::Approved);
+    assert_eq!(
+        poll(second).await?.decision,
+        Decision::Approved { feedback: None }
+    );
     db.run(move |conn| store::cancel(conn, plan, "Reviewer", "Cancelled"))
         .await?;
     assert!(matches!(poll(second).await, Err(Error::Conflict(_))));
@@ -2672,7 +2710,12 @@ async fn factory_persists_implementation_continuations_and_yields_to_code_review
                 })
             };
             assert!(matches!(report(conn, ended()), Err(Error::Conflict(_))));
-            store::decide(conn, plan.version, Decision::Approved, "Reviewer")?;
+            store::decide(
+                conn,
+                plan.version,
+                Decision::Approved { feedback: None },
+                "Reviewer",
+            )?;
             let mut wrong_tree = ended();
             wrong_tree.worktree_root.push_str("/other");
             assert!(matches!(report(conn, wrong_tree), Err(Error::Conflict(_))));
@@ -2923,7 +2966,12 @@ IFS= read -r end || exit 0
                 4
             );
             assert!(matches!(
-                revisions::decide(conn, first_id, Decision::Approved, "Reviewer"),
+                revisions::decide(
+                    conn,
+                    first_id,
+                    Decision::Approved { feedback: None },
+                    "Reviewer"
+                ),
                 Err(Error::Conflict(_))
             ));
             assert!(revisions::get(conn, latest.revision_id)?.can_decide(latest.revision_id));
@@ -2970,7 +3018,7 @@ IFS= read -r end || exit 0
         } else {
             assert!(body.contains(&expected_head));
             assert!(body.contains("Sync PR"));
-            assert!(body.contains("placeholder=\"Optional for adopted PRs\""));
+            assert!(body.contains("placeholder=\"Optional feedback\""));
             assert!(
                 body.contains("PR on GitHub</a><span class=\"review-meta\">(by octocat)</span>")
             );
@@ -3018,17 +3066,24 @@ IFS= read -r end || exit 0
                 .uri(format!("/revisions/{id}/approve"))
                 .header("host", "localhost")
                 .header("origin", "http://localhost")
-                .body(Body::empty())?,
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(
+                    "feedback=++The+patch+matches+the+scope++&group-1=yes",
+                ))?,
         )
         .await?;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     let reviewed =
         revisions::wait(&db, "ticket-1".into(), id, None, std::time::Duration::ZERO).await?;
-    assert_eq!(reviewed.decision, Decision::Approved);
+    assert_eq!(
+        reviewed.decision,
+        Decision::approve("The patch matches the scope")?
+    );
     assert_eq!(reviewed.head_sha, expected_head);
     let response = get(format!("/revisions/{id}")).await?;
     let html = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
     assert!(html.contains("View traceability image") && html.contains("Download PNG"));
+    assert!(html.contains("The patch matches the scope"));
     assert!(html.contains("No findings for this review."));
     assert!(!html.contains("class=\"check-rows\""));
     let (_, export) = html.split_once("id=\"github-checks\"").unwrap();
@@ -3187,7 +3242,7 @@ IFS= read -r end || exit 0
         let complete = |conn: &rusqlite::Connection| -> Result<bool, Error> {
             Ok(store::directory(conn)?[0].completed)
         };
-        store::decide(conn, plan.version, Decision::Approved, "Reviewer")?;
+        store::decide(conn, plan.version, Decision::Approved { feedback: None }, "Reviewer")?;
         assert!(!complete(conn)?);
         conn.execute("INSERT INTO changes (id,ticket_id) VALUES (1,?1)", [&plan.ticket_id])?;
         conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1,1,?1,'one','main','t','b',?2)", (plan.version, HEAD))?;
@@ -3557,7 +3612,7 @@ async fn traceability_png_requires_current_approval_for_publication() -> anyhow:
     let db = Store::open(dir.path().join("reviews.db"))?;
     db.run(|conn| {
         let plan = submit(conn, submission("first", None, "Internal plan contents"))?;
-        store::decide(conn, plan.version, Decision::Approved, "Plan Reviewer")?;
+        store::decide(conn, plan.version, Decision::Approved { feedback: None }, "Plan Reviewer")?;
         conn.execute("INSERT INTO changes (id, ticket_id) VALUES (1, ?1)", [&plan.ticket_id])?;
         conn.execute(
             "INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key,
@@ -3666,7 +3721,15 @@ async fn configurable_workflows_record_only_the_selected_human_gates() -> anyhow
         let plan = submit(conn, plan)?;
         assert_eq!(plan.decision, Decision::Pending);
         assert!(planned_run.workflow.plan_ready(&plan));
-        assert!(store::decide(conn, plan.version, Decision::Approved, "Reviewer").is_err());
+        assert!(
+            store::decide(
+                conn,
+                plan.version,
+                Decision::Approved { feedback: None },
+                "Reviewer"
+            )
+            .is_err()
+        );
         let run = workflow::start(conn, start("no-gates"), SubmittedRoot, &no_final)?;
         assert!(!run.workflow.has(Stage::Plan));
         assert_eq!(run.workflow.max_automatic_revisions, 0);
@@ -3745,7 +3808,7 @@ async fn configurable_workflows_record_only_the_selected_human_gates() -> anyhow
                 crate::revisions::decide(
                     conn,
                     no_gates.revision_id,
-                    Decision::Approved,
+                    Decision::Approved { feedback: None },
                     "Reviewer"
                 )
                 .is_err()
@@ -3753,7 +3816,12 @@ async fn configurable_workflows_record_only_the_selected_human_gates() -> anyhow
             let with_gate = send(conn, "final-gate")?;
             assert_eq!(with_gate.stage, "approve_revision");
             assert!(with_gate.review_current && !with_gate.plan_current_and_approved);
-            crate::revisions::decide(conn, with_gate.revision_id, Decision::Approved, "Reviewer")?;
+            crate::revisions::decide(
+                conn,
+                with_gate.revision_id,
+                Decision::Approved { feedback: None },
+                "Reviewer",
+            )?;
             assert_eq!(
                 crate::revisions::status(conn, with_gate.revision_id)?.stage,
                 "approved"
@@ -3884,7 +3952,12 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     let (_, board_event) = next(board_stream).await?;
     assert!(board_event.contains("Review plan") && !board_event.contains("Plan checks finished"));
     db.run(move |conn| {
-        store::decide(conn, version, Decision::Approved, "Reviewer")?;
+        store::decide(
+            conn,
+            version,
+            Decision::Approved { feedback: None },
+            "Reviewer",
+        )?;
         crate::implementation::report(
             conn,
             crate::implementation::Report {
@@ -4000,7 +4073,7 @@ async fn follow_ups_persist_across_reviews_without_changing_decisions() -> anyho
         assert_eq!(store::get(conn, plan.version)?.decision, Decision::Pending);
         let revised = submit(conn, submission("second", Some(plan.version), "Revised plan"))?;
         assert_eq!(revised.follow_ups.len(), 5);
-        store::decide(conn, revised.version, Decision::Approved, "Reviewer")?;
+        store::decide(conn, revised.version, Decision::Approved { feedback: None }, "Reviewer")?;
         conn.execute("INSERT INTO changes (id, ticket_id) VALUES (1, 'ticket-1')", [])?;
         conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1, 1, ?1, 'revision', 'main', 'target', 'base', 'head')", [revised.version])?;
         let revision = crate::revisions::status(conn, 1)?;
@@ -4238,7 +4311,7 @@ async fn revision_check_stream_replaces_progress_with_grouped_findings() -> anyh
     let db = Store::open(dir.path().join("reviews.db"))?;
     db.run(|conn| {
         let plan = submit(conn, submission("check-stream", None, "Review the change"))?;
-        store::decide(conn, plan.version, Decision::Approved, "Reviewer")?;
+        store::decide(conn, plan.version, Decision::Approved { feedback: None }, "Reviewer")?;
         conn.execute("INSERT INTO changes (id, ticket_id) VALUES (1, 'ticket-1')", [])?;
         conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha) VALUES (1, 1, ?1, 'revision', 'main', 'target', 'base', 'head')", [plan.version])?;
         conn.execute("INSERT INTO checks (revision_id, kind, name, status, profile_json, git_dir, adr_paths_json, findings_json) VALUES
