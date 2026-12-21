@@ -224,7 +224,10 @@ pub struct Submission {
     pub agent_session_id: Option<String>,
     /// Effective reasoning level for this run, if the harness reports it.
     pub agent_reasoning: Option<String>,
-    /// The complete plan to review, including acceptance criteria and checks.
+    /// Complete, reviewer-facing Markdown. Lead with a short summary and explicit design
+    /// choices (recommendation, rationale, alternatives, and consequences). Separate context,
+    /// approach, and acceptance/verification. Use fenced `mermaid` diagrams for nontrivial
+    /// flows and boundaries. On revisions, integrate feedback and call out changed choices.
     pub plan: String,
     /// Up to 10 attachments, at most 25 MiB in total file bytes. Omit to keep the previous version’s attachments; pass [] to remove all.
     pub attachments: Option<Vec<attachments::Input>>,
