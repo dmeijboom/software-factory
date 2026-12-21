@@ -1132,6 +1132,7 @@ main.shell:has(> .command-room-heading) { padding-block: clamp(1.375rem, 3.5vh, 
 .command-room-gallery small, .command-room-gallery strong { display: block; }
 .command-room-gallery small { color: var(--muted-foreground); }
 .command-room-gallery strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.command-room-gallery .command-room-tile-context { display: none; }
 .command-room-gallery button[aria-pressed="true"] { border-color: var(--interactive); background: var(--accent); }
 .command-room-gallery button:focus-visible { outline: 2px solid var(--ring); }
 .command-room-panel-empty, .command-room-feed { padding: .75rem 1rem; }
@@ -1153,6 +1154,31 @@ main.shell:has(> .command-room-heading) { padding-block: clamp(1.375rem, 3.5vh, 
 .command-room-feed a { color: var(--interactive); text-decoration: underline; text-underline-offset: .15em; }
 @media (min-width: 56rem) {
   .command-room-top:has(.command-room-feed):not(:has([data-spotlight])) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+}
+
+@media (min-width: 90rem) {
+  body:has(main.shell > .command-room-heading) .site-nav,
+  main.shell:has(> .command-room-heading) { width: min(104rem, calc(100% - 4rem)); }
+  .command-room-top {
+    --room-panel-height: clamp(24rem, calc(100svh - 10.5rem), 64rem);
+    gap: 1.25rem;
+  }
+  .command-room-switcher { padding: 1.25rem; }
+  .command-room-gallery { gap: .75rem; }
+  .command-room-gallery button { min-height: 6.5rem; padding: .875rem 1rem; }
+  .command-room-gallery strong {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+  }
+  .command-room-gallery .command-room-tile-context {
+    display: block;
+    margin-top: .25rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 body:has(> main.shell > .file-browser) {

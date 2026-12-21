@@ -270,6 +270,7 @@ impl Board {
                                         button type="button" data-pick=(&row.ticket) title=(&row.title) {
                                             small { (row.status) }
                                             strong { (&row.title) }
+                                            small.command-room-tile-context { (&row.context) }
                                         }
                                     }
                                 }
