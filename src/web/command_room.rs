@@ -135,8 +135,12 @@ struct Activity {
 async fn snapshot(db: &Store, board: bool) -> Result<Board, Error> {
     db.run(move |conn| {
         let tx = conn.transaction()?;
+        let mut sessions = sessions(&tx)?;
+        if !board {
+            sessions.retain(|row| row.status != "Ready to publish");
+        }
         Ok(Board {
-            sessions: sessions(&tx)?,
+            sessions,
             activity: if board {
                 Vec::new()
             } else {
@@ -381,7 +385,6 @@ impl Session {
     fn priority(&self) -> u8 {
         match self.status {
             "Implementation blocked" => 0,
-            "Ready to publish" => 2,
             _ => 1,
         }
     }
@@ -401,7 +404,6 @@ impl Session {
         self.detail.as_deref().unwrap_or(match self.status {
             "Review plan" => "Implementation is waiting for a plan decision.",
             "Review code" => "The current revision is waiting for a review decision.",
-            "Ready to publish" => "The revision is approved but has no recorded pull request.",
             _ => "Review the failed or errored checks before continuing.",
         })
     }
@@ -537,7 +539,6 @@ mod tests {
     #[test]
     fn spotlight_prioritizes_blockers_then_oldest_reviews() {
         let sessions = [
-            (Lane::Attention, "Ready to publish", "Publish this"),
             (Lane::Attention, "Review plan", "Newer approval"),
             (Lane::Active, "Code checks", "Still running"),
             (Lane::Attention, "Review code", "Older approval"),
@@ -561,15 +562,10 @@ mod tests {
         }
         .render()
         .into_string();
-        let positions = [
-            "Unblock this",
-            "Older approval",
-            "Newer approval",
-            "Publish this",
-        ]
-        .map(|title| board.find(&format!("data-spotlight=\"{title}\"")).unwrap());
+        let positions = ["Unblock this", "Older approval", "Newer approval"]
+            .map(|title| board.find(&format!("data-spotlight=\"{title}\"")).unwrap());
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(board.matches("data-pick=").count(), 4);
+        assert_eq!(board.matches("data-pick=").count(), 3);
         assert!(!board.contains("Still running"));
     }
 }

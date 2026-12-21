@@ -3912,7 +3912,7 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
         conn.execute("INSERT INTO revisions (change_id, number, plan_version_id, idempotency_key, target_branch, target_sha, base_sha, head_sha, title) VALUES (1, 1, ?1, 'r1', 'main', 'target', 'base', 'head', 'Fix <edge>')", [version])?;
         Ok(())
     }).await?;
-    let page = app.oneshot(request("/command-room")?).await?;
+    let page = app.clone().oneshot(request("/command-room")?).await?;
     let html = String::from_utf8(to_bytes(page.into_body(), 100_000).await?.to_vec())?;
     assert!(html.contains("<h3>Review &lt;this&gt;</h3>"));
     assert!(
@@ -3920,6 +3920,31 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
             "The current revision, “Fix &lt;edge&gt;”, is waiting for a review decision."
         )
     );
+    let live_room = app
+        .clone()
+        .oneshot(request("/command-room/events")?)
+        .await?;
+    let (stream, event) = next(live_room.into_body().into_data_stream()).await?;
+    assert!(event.contains("Review code"));
+    db.run(|conn| {
+        conn.execute(
+            "UPDATE revisions SET state = 'approved', reviewed_by = 'Reviewer',
+             decided_at = CURRENT_TIMESTAMP WHERE id = 1",
+            [],
+        )?;
+        Ok(())
+    })
+    .await?;
+    let (_, event) = next(stream).await?;
+    let page = app.clone().oneshot(request("/command-room")?).await?;
+    let html = String::from_utf8(to_bytes(page.into_body(), 100_000).await?.to_vec())?;
+    for room in [&html, &event] {
+        assert!(room.contains("All caught up") && room.contains("Code approved"));
+        assert!(!room.contains("Ready to publish"));
+    }
+    let board = app.oneshot(request("/workflows")?).await?;
+    let html = String::from_utf8(to_bytes(board.into_body(), 100_000).await?.to_vec())?;
+    assert!(html.contains("Ready to publish") && html.contains("Fix &lt;edge&gt;"));
     Ok(())
 }
 
