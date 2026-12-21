@@ -4001,6 +4001,125 @@ async fn follow_ups_persist_across_reviews_without_changing_decisions() -> anyho
 }
 
 #[tokio::test]
+async fn plan_finding_dismissal_matches_code_review_flow() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("reviews.db"))?;
+    let seed = |conn: &mut rusqlite::Connection, id, status: &str| {
+        conn.execute(r#"INSERT INTO checks (plan_version_id, kind, name, status, profile_json, git_dir, adr_paths_json, findings_json)
+            VALUES (?1, 'agent', 'check-only', ?2, '{}', '', '[]',
+            '[{"severity":"high","title":"Rollback gap","evidence":"No rollback step"},{"severity":"low","title":"Follow-up","evidence":"Later","disposition":"follow_up"}]')"#, rusqlite::params![id, status])
+    };
+    let first = db
+        .run(move |conn| {
+            let plan = submit(conn, submission("first", None, "Initial plan"))?;
+            seed(conn, plan.version, "queued")?;
+            Ok(plan.version)
+        })
+        .await?;
+    let app = web::router(
+        db.clone(),
+        vec!["localhost".into()],
+        Some("Reviewer".into()),
+    );
+    let post = |id, issue, origin, dismissed| {
+        app.clone().oneshot(
+            Request::post(format!("/reviews/{id}/findings/{issue}/dismiss"))
+                .header("host", "localhost")
+                .header("origin", origin)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!("dismissed={dismissed}")))
+                .unwrap(),
+        )
+    };
+    let page = |id| {
+        let response = app.clone().oneshot(
+            Request::get(format!("/reviews/{id}"))
+                .header("host", "localhost")
+                .body(Body::empty())
+                .unwrap(),
+        );
+        async move {
+            Ok::<_, anyhow::Error>(String::from_utf8(
+                to_bytes(response.await?.into_body(), 262_144)
+                    .await?
+                    .to_vec(),
+            )?)
+        }
+    };
+    let origin = "http://localhost";
+    assert_eq!(
+        post(first, 1, origin, true).await?.status(),
+        StatusCode::CONFLICT
+    );
+    let cursor = db
+        .run(move |conn| {
+            conn.execute(
+                "UPDATE checks SET status = 'failed' WHERE plan_version_id = ?1",
+                [first],
+            )?;
+            Ok(store::get(conn, first)?.check_cursor())
+        })
+        .await?;
+    assert!(page(first).await?.contains("Dismiss issue: Rollback gap"));
+    assert_eq!(
+        post(first, 1, "http://wrong.invalid", true).await?.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(first, 2, origin, true).await?.status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let dismissed = post(first, 1, origin, true).await?;
+    assert_eq!(dismissed.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        dismissed.headers()["location"],
+        format!("/reviews/{first}#dismissed-findings")
+    );
+    let store::ReviewUpdate::ChecksChanged { checks, .. } = db
+        .wait_for_review(
+            "ticket-1".into(),
+            first,
+            Some(cursor),
+            std::time::Duration::ZERO,
+        )
+        .await?
+    else {
+        anyhow::bail!("Dismissal did not wake the plan review wait");
+    };
+    assert_eq!(checks[0].findings.len(), 1);
+    assert_eq!(checks[0].findings[0].title, "Follow-up");
+    let second = db
+        .run(move |conn| {
+            let plan = store::get(conn, first)?;
+            assert_eq!(plan.decision, Decision::Pending);
+            assert_eq!(plan.checks[0].findings.len(), 2);
+            let mut automatic = submission("automatic", Some(first), "Automatic rework");
+            automatic.automatic_rework = true;
+            assert!(matches!(submit(conn, automatic), Err(Error::Conflict(_))));
+            let next = submit(conn, submission("second", Some(first), "Revised plan"))?;
+            seed(conn, next.version, "failed")?;
+            Ok(next.version)
+        })
+        .await?;
+    assert_eq!(
+        post(first, 1, origin, false).await?.status(),
+        StatusCode::CONFLICT
+    );
+    let inherited = page(second).await?;
+    assert!(inherited.contains("Dismissed issues (1)"));
+    assert!(inherited.contains("Undo dismissal: Rollback gap"));
+    assert!(!inherited.contains("1 need action"));
+    let restored = post(second, 1, origin, false).await?;
+    assert_eq!(restored.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        restored.headers()["location"],
+        format!("/reviews/{second}#finding-groups")
+    );
+    assert!(page(second).await?.contains("1 need action"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn review_stream_updates_only_checks_and_closes_when_finished() -> anyhow::Result<()> {
     use futures_util::StreamExt;
     use std::time::Duration;
@@ -4189,7 +4308,7 @@ IFS= read -r end || exit 0
     let app = web::router(db.clone(), vec!["localhost".into()], None)
         .layer(axum::Extension(Arc::new(config)));
     for (path, field, target, buttons) in [
-        (format!("/reviews/{id}"), "check", "test-check", 1),
+        (format!("/reviews/{id}"), "group", "1", 3),
         ("/revisions/1".to_owned(), "group", "1", 2),
     ] {
         let response = app

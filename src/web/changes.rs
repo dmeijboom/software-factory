@@ -272,7 +272,8 @@ fn check_tag(tone: &str, label: &str) -> maud::Markup {
     html! { span.check-tag data-check-state=(tone) { (label) } }
 }
 
-pub(super) fn check_results(checks: &[Check], path: &str) -> maud::Markup {
+pub(super) fn check_results(plan: &crate::store::Version, path: &str) -> maud::Markup {
+    let checks = &plan.checks;
     let pending = checks.iter().filter(|check| check.status.pending()).count();
     let total = |status| checks.iter().filter(|check| check.status == status).count();
     let mut ordered: Vec<_> = checks.iter().collect();
@@ -283,13 +284,12 @@ pub(super) fn check_results(checks: &[Check], path: &str) -> maud::Markup {
         Status::Duplicate => 3,
     });
     let grouped = pending == 0
-        && checks.iter().any(|check| {
-            check.name == crate::agent_config::DUPLICATE_REVIEW && check.status == Status::Passed
-        })
-        && checks.iter().any(|check| !check.findings.is_empty());
+        && checks
+            .iter()
+            .any(|check| check.kind == crate::checks::Kind::Agent && !check.findings.is_empty());
     if grouped {
         return review_results_card(html! {
-            (finding_queue(checks, None, path, None))
+            (finding_queue(checks, None, Some(plan), path, None))
             details.review-details {
                 summary { "Individual checks" }
                 (check_rows(&ordered, None, Some(path)))
@@ -404,7 +404,7 @@ pub(super) fn review_checks(
             (check_rows(&ordered, patch, None))
         }
     } else {
-        finding_queue(&revision.checks, Some((revision, id)), &path, patch)
+        finding_queue(&revision.checks, Some((revision, id)), None, &path, patch)
     };
     review_results_card(html! {
         (content)
@@ -429,12 +429,14 @@ fn review_results_card(content: maud::Markup) -> maud::Markup {
 fn finding_queue(
     checks: &[Check],
     review: Option<(&Revision, i64)>,
+    plan: Option<&crate::store::Version>,
     path: &str,
     patch: Option<(&str, &super::diff::Patch<'_>)>,
 ) -> maud::Markup {
     let groups = crate::checks::finding_groups(checks);
     let count = |status| checks.iter().filter(|check| check.status == status).count();
     let selectable = review.is_some_and(|(revision, id)| revision.can_decide(id));
+    let plan_can_dismiss = plan.is_some_and(|plan| plan.can_dismiss_findings());
     let selected = review.and_then(|(revision, _)| revision.selected_groups(&groups));
     let excluded = |group: &crate::checks::FindingGroup| {
         group.actionable
@@ -444,6 +446,7 @@ fn finding_queue(
     };
     let dismissed = |group: &crate::checks::FindingGroup| {
         review.is_some_and(|(revision, _)| revision.dismissed_group(group.id))
+            || plan.is_some_and(|plan| plan.dismissed_groups.contains(&group.id))
     };
     let excluded_count = groups
         .iter()
@@ -465,6 +468,7 @@ fn finding_queue(
         html! {
             @let budget = review.and_then(|(revision, _)| revision.finding_budgets.iter().find(|row| row.group_id == group.id));
             @let pick = selectable && group.actionable;
+            @let dismissal_id = if plan_can_dismiss && group.actionable { Some(group.id as i64) } else if pick { budget.map(|row| row.root_cause_id) } else { None };
             @let form_id = format!("finding-dismissal-{}", group.id);
             @let action = if dismissed(group) { "Undo dismissal" } else { "Dismiss issue" };
             @let result = format!("finding-explanation-group-{}", group.id);
@@ -472,7 +476,7 @@ fn finding_queue(
                 @if pick && !dismissed(group) {
                     input type="hidden" form="revision-feedback-form" name=(format!("group-{}", group.id)) value="yes";
                 }
-                @if pick && budget.is_some() {
+                @if dismissal_id.is_some() {
                     button.finding-pickup type="submit" form=(&form_id) name="dismissed" value=(if dismissed(group) { "false" } else { "true" }) aria-label=(format!("{action}: {}", group.root_cause)) title=(action) {
                         (if dismissed(group) { "Undo" } else { "×" })
                     }
@@ -542,8 +546,8 @@ fn finding_queue(
                         }
                     }
                 }
-                @if pick && let Some(budget) = budget {
-                    form id=(&form_id) method="post" action=(format!("{path}/findings/{}/dismiss", budget.root_cause_id)) {}
+                @if let Some(id) = dismissal_id {
+                    form id=(&form_id) method="post" action=(format!("{path}/findings/{id}/dismiss")) {}
                 }
             }
         }
@@ -574,6 +578,9 @@ fn finding_queue(
                 "Actionable findings are included by default. Use × to dismiss an issue across revisions."
             }
         }
+        @if plan_can_dismiss && actionable > 0 {
+            p.finding-pickup-hint.review-meta { "Actionable findings are included by default. Use × to dismiss an issue across plan versions." }
+        }
         @for check in checks.iter().filter(|check| matches!(check.status, Status::Failed | Status::Errored) && check.findings.is_empty()) {
             p.check-empty.review-meta {
                 strong { (crate::agent_config::builtin_title(&check.name).unwrap_or(&check.name)) }
@@ -592,7 +599,7 @@ fn finding_queue(
                 details.review-details.excluded-findings id="excluded-findings" {
                     summary { span { "Excluded findings (" span data-excluded-count { (excluded_count) } ")" } }
                     ul.check-rows {
-                        @for group in groups.iter().filter(|group| excluded(group)) { (row(group)) }
+                        @for group in groups.iter().filter(|group| excluded(group) && !dismissed(group)) { (row(group)) }
                     }
                 }
             }
@@ -1342,17 +1349,28 @@ pub(super) async fn dismiss_finding(
     State(db): State<Store>,
     Path((id, issue)): Path<(i64, i64)>,
     Extension(reviewer): Extension<Option<String>>,
+    route: axum::extract::MatchedPath,
     Form(input): Form<FindingDismissal>,
 ) -> Result<Redirect, WebError> {
     let reviewer = reviewer_identity(reviewer)?;
-    db.run(move |conn| revisions::dismiss_finding(conn, id, issue, &reviewer, input.dismissed))
-        .await?;
+    let plan = route.as_str().starts_with("/reviews/");
+    db.run(move |conn| {
+        if plan {
+            let group = usize::try_from(issue)
+                .map_err(|_| Error::Invalid("Issue does not belong to this plan."))?;
+            crate::store::dismiss_plan_finding(conn, id, group, &reviewer, input.dismissed)
+        } else {
+            revisions::dismiss_finding(conn, id, issue, &reviewer, input.dismissed)
+        }
+    })
+    .await?;
     let anchor = if input.dismissed {
         "dismissed-findings"
     } else {
         "finding-groups"
     };
-    Ok(Redirect::to(&format!("/revisions/{id}#{anchor}")))
+    let section = if plan { "reviews" } else { "revisions" };
+    Ok(Redirect::to(&format!("/{section}/{id}#{anchor}")))
 }
 
 pub(super) async fn request_changes(

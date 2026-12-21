@@ -98,7 +98,7 @@ struct PlanStatus {
 }
 
 impl PlanStatus {
-    fn new(base_url: &str, plan: Version) -> Self {
+    fn new(base_url: &str, mut plan: Version) -> Self {
         let implementation_ready = plan.workflow.plan_ready(&plan);
         let current = plan.current_version == plan.version;
         let stage = if !current {
@@ -114,6 +114,8 @@ impl PlanStatus {
         } else {
             "plan"
         };
+        let check_cursor = plan.check_cursor();
+        plan.checks = plan.actionable_checks();
         Self {
             stage,
             implementation_ready,
@@ -123,7 +125,7 @@ impl PlanStatus {
                     .workflow
                     .can_auto_revise(plan.automatic_revisions_used, &plan.checks),
             review_url: format!("{base_url}/reviews/{}", plan.version),
-            check_cursor: crate::checks::cursor(&plan.checks),
+            check_cursor,
             plan,
             next: None,
         }

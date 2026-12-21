@@ -27,7 +27,7 @@ impl Budget {
     }
 }
 
-fn fingerprint(group: &FindingGroup) -> String {
+pub(crate) fn fingerprint(group: &FindingGroup) -> String {
     let finding = &group.reports[0].finding;
     if let Some(key) = &finding.root_cause_key {
         return format!("key:{key}");

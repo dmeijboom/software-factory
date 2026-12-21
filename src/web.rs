@@ -97,6 +97,10 @@ pub fn router(store: Store, allowed_hosts: Vec<String>, reviewer: Option<String>
             get(review_attachments::image),
         )
         .route("/reviews/{version}/approve", post(approve))
+        .route(
+            "/reviews/{version}/findings/{issue}/dismiss",
+            post(changes::dismiss_finding),
+        )
         .route("/reviews/{version}/changes", post(request_changes))
         .route("/reviews/{version}/cancel", post(cancel))
         .route(
@@ -519,7 +523,7 @@ fn render_review(
                 review_attachments::overview(&path, &version.attachments, documents);
             (
                 html! {
-                    @if !version.checks.is_empty() { (live_checks::view(&path, &version.checks, changes::check_results(&version.checks, &path))) }
+                    @if !version.checks.is_empty() { (live_checks::view(&path, &version.checks, changes::check_results(&version, &path))) }
                     article.plan-document aria-label="Implementation plan" {
                         div.plan-markdown { (plan) }
                     }

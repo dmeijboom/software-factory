@@ -94,8 +94,9 @@ async fn events(
                                 done && revision.can_decide(id),
                             )
                         } else {
+                            let version = crate::store::get(conn, id)?;
                             (
-                                changes::check_results(&checks, &format!("/reviews/{id}")),
+                                changes::check_results(&version, &format!("/reviews/{id}")),
                                 done,
                             )
                         };

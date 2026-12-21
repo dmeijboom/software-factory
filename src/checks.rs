@@ -112,7 +112,7 @@ impl Status {
     }
 }
 
-#[derive(Debug, PartialEq, JsonSchema, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, JsonSchema, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
     /// Check name, such as a command or a configured review agent.

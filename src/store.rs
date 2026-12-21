@@ -288,6 +288,8 @@ pub struct Version {
     pub agent: Option<Agent>,
     pub mcp_client: Option<ClientIdentity>,
     pub reviewed_by: Option<String>,
+    #[serde(skip)]
+    pub(crate) dismissed_groups: std::collections::BTreeSet<usize>,
     pub checks: Vec<crate::checks::Check>,
     pub plan: String,
     pub attachments: Vec<attachments::Summary>,
@@ -295,6 +297,48 @@ pub struct Version {
     pub previous_decision: Option<Decision>,
     pub submitted_at: String,
     pub decided_at: Option<String>,
+}
+
+impl Version {
+    pub(crate) fn can_dismiss_findings(&self) -> bool {
+        self.current_version == self.version
+            && self.decision == Decision::Pending
+            && self.workflow.has(crate::workflow::Stage::ApprovePlan)
+            && !self.checks.iter().any(|check| check.status.pending())
+    }
+
+    pub(crate) fn actionable_checks(&self) -> Vec<crate::checks::Check> {
+        let mut checks = self.checks.clone();
+        if !self.dismissed_groups.is_empty() {
+            let removed: Vec<_> = crate::checks::finding_groups(&checks)
+                .into_iter()
+                .filter(|group| self.dismissed_groups.contains(&group.id))
+                .flat_map(|group| group.reports.into_iter().map(|report| report.source))
+                .collect();
+            for check in checks
+                .iter_mut()
+                .filter(|check| check.kind == crate::checks::Kind::Agent)
+            {
+                let mut index = 0;
+                check.findings.retain(|_| {
+                    let keep = !removed
+                        .iter()
+                        .any(|source| source.check == check.name && source.index == index);
+                    index += 1;
+                    keep
+                });
+            }
+        }
+        checks
+    }
+
+    pub(crate) fn check_cursor(&self) -> String {
+        let mut cursor = crate::checks::cursor(&self.checks);
+        for id in &self.dismissed_groups {
+            cursor.push_str(&format!(";{id}"));
+        }
+        cursor
+    }
 }
 
 #[derive(Debug, JsonSchema, Serialize)]
@@ -361,6 +405,7 @@ impl Store {
             include_str!("migrations/review_issues.sql"),
             include_str!("migrations/review_issue_dismissals.sql"),
             include_str!("migrations/review_parity.sql"),
+            include_str!("migrations/plan_finding_dismissals.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
@@ -428,11 +473,11 @@ impl Store {
                         return Ok(ReviewUpdate::Decided);
                     }
                     if let Some(observed) = observed {
-                        let check_cursor = crate::checks::cursor(&current.checks);
+                        let check_cursor = current.check_cursor();
                         if check_cursor != observed.as_ref() {
                             return Ok(ReviewUpdate::ChecksChanged {
                                 check_cursor,
-                                checks: current.checks,
+                                checks: current.actionable_checks(),
                             });
                         }
                     }
@@ -606,15 +651,13 @@ pub fn submit(
     if !policy.has(crate::workflow::Stage::Plan) {
         return Err(Error::Conflict("This workflow does not include a plan."));
     }
+    let prior_checks = current.as_ref().map(Version::actionable_checks);
     let used = policy.next_count(
         input.automatic_rework,
-        current.as_ref().map(|plan| {
-            (
-                &plan.decision,
-                plan.automatic_revisions_used,
-                plan.checks.as_slice(),
-            )
-        }),
+        current
+            .as_ref()
+            .zip(prior_checks.as_deref())
+            .map(|(plan, checks)| (&plan.decision, plan.automatic_revisions_used, checks)),
     )?;
     if current.is_none() && started.is_none() {
         tx.execute(
@@ -695,6 +738,65 @@ pub fn decide(conn: &mut Connection, id: i64, decision: Decision, reviewer: &str
           decided_at = CURRENT_TIMESTAMP WHERE id = ?4",
         params![state, feedback, reviewer, id],
     )?;
+    tx.commit()?;
+    Ok(())
+}
+
+// A colliding fingerprint is only safe to dismiss on this exact version.
+fn plan_finding_keys(
+    version: i64,
+    checks: &[crate::checks::Check],
+) -> impl Iterator<Item = (usize, String)> {
+    let mut keys = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for group in crate::checks::finding_groups(checks)
+        .iter()
+        .filter(|group| group.actionable)
+    {
+        keys.entry(crate::review_issues::fingerprint(group))
+            .or_default()
+            .push(group.id);
+    }
+    keys.into_iter().flat_map(move |(key, ids)| {
+        let ambiguous = ids.len() > 1;
+        ids.into_iter().map(move |id| {
+            (
+                id,
+                if ambiguous {
+                    format!("ambiguous:{version}:{id}")
+                } else {
+                    key.clone()
+                },
+            )
+        })
+    })
+}
+
+pub(crate) fn dismiss_plan_finding(
+    conn: &mut Connection,
+    id: i64,
+    group: usize,
+    reviewer: &str,
+    dismissed: bool,
+) -> Result<()> {
+    let reviewer = validate_actor(reviewer)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version = get(&tx, id)?;
+    if !version.can_dismiss_findings() {
+        return Err(Error::Conflict(
+            "Only the latest pending plan with finished checks can change a dismissal.",
+        ));
+    }
+    let (_, key) = plan_finding_keys(id, &version.checks)
+        .find(|(candidate, _)| *candidate == group)
+        .ok_or(Error::Invalid("Issue does not belong to this plan."))?;
+    if dismissed {
+        tx.execute("INSERT INTO plan_finding_dismissals (ticket_id, fingerprint, version_id, reviewer) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING", params![version.ticket_id, key, id, reviewer])?;
+    } else {
+        tx.execute(
+            "DELETE FROM plan_finding_dismissals WHERE ticket_id = ?1 AND fingerprint = ?2",
+            params![version.ticket_id, key],
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -847,6 +949,21 @@ fn version_from_row(conn: &Connection, row: &Row<'_>) -> rusqlite::Result<Versio
         None => (review, None),
     };
     let provenance = RunProvenance::from_row(row, 23)?;
+    let id = row.get(0)?;
+    let ticket = row.get_ref(3)?.as_str()?;
+    let checks = crate::checks::list(conn, RunOwner::Plan(id))?;
+    let mut statement =
+        conn.prepare("SELECT fingerprint FROM plan_finding_dismissals WHERE ticket_id = ?1")?;
+    let dismissed = statement
+        .query_map([ticket], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+    let dismissed_groups = if dismissed.is_empty() {
+        Default::default()
+    } else {
+        plan_finding_keys(id, &checks)
+            .filter_map(|(id, key)| dismissed.contains(&key).then_some(id))
+            .collect()
+    };
     Ok(Version {
         follow_ups: crate::follow_ups::list(conn, row.get_ref(3)?.as_str()?)?,
         workflow: if matches!(row.get_ref(32)?, rusqlite::types::ValueRef::Null) {
@@ -856,8 +973,9 @@ fn version_from_row(conn: &Connection, row: &Row<'_>) -> rusqlite::Result<Versio
         },
         automatic_revisions_used: row.get(33)?,
         automatic_rework: row.get(34)?,
-        checks: crate::checks::list(conn, RunOwner::Plan(row.get(0)?))?,
-        version: row.get(0)?,
+        checks,
+        dismissed_groups,
+        version: id,
         number: row.get(1)?,
         current_version: row.get(2)?,
         ticket_id: row.get(3)?,
