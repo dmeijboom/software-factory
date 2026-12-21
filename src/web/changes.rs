@@ -815,7 +815,7 @@ pub(super) fn discussion(
         ));
     }
     thread.sort_by_key(|(at, ..)| *at);
-    html! { @for (at, id, author, body) in thread { (comment(&id, author, at, body, html! {})) } }
+    html! { @for (at, id, author, body) in thread.into_iter().rev() { (comment(&id, author, at, body, html! {})) } }
 }
 
 fn finding_breakdown(findings: &[crate::checks::Finding]) -> String {
@@ -1140,10 +1140,10 @@ fn render(
                         (content)
                     } @else {
                         (super::live_checks::view(&path, &revision.checks, review_checks(id, revision, patch.as_ref())))
-                        (verification(revision))
-                        (links.markup)
                         @let feedback = revision.reviewed_by.as_deref().zip(revision.decided_at.as_deref()).zip(revision.feedback.as_deref()).map(|((by, at), body)| (by, Some(at), body));
                         (discussion(comments, feedback))
+                        (verification(revision))
+                        (links.markup)
                     }
                 }, html! {
                     (super::components::follow_ups(&revision.follow_ups))

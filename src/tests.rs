@@ -1149,7 +1149,10 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(!body.contains("Your Git name"));
             assert!(body.contains("<summary>Agent details</summary>"));
             assert!(body.contains("<summary>Git details</summary>"));
-            assert!(body.contains("<strong>Review note</strong>"));
+            let newer = body.find("<p>Follow-up</p>").unwrap();
+            let older = body.find("<strong>Review note</strong>").unwrap();
+            let verification = body.find("id=\"verification\"").unwrap();
+            assert!(newer < older && older < verification);
             assert!(body.contains("data-harness=\"codex\""));
             assert!(!body.contains("0 passed"));
             assert!(!body.contains("0 skipped"));
@@ -3458,6 +3461,24 @@ async fn plan_attachments_follow_the_exact_version_and_show_above_feedback() -> 
                 crate::comments::list(conn, store::RunOwner::Plan(first.version))?[0].id,
                 note
             );
+            let newer = crate::comments::add(
+                conn,
+                store::RunOwner::Plan(first.version),
+                "pi",
+                "Latest plan note",
+            )?;
+            conn.execute(
+                "UPDATE plan_comments SET created_at = '2026-01-01 10:00:00' WHERE id = ?1",
+                [note],
+            )?;
+            conn.execute(
+                "UPDATE versions SET decided_at = '2026-01-01 11:00:00' WHERE id = ?1",
+                [first.version],
+            )?;
+            conn.execute(
+                "UPDATE plan_comments SET created_at = '2026-01-01 12:00:00' WHERE id = ?1",
+                [newer],
+            )?;
             assert!(matches!(
                 store::get(conn, first.version)?.decision,
                 Decision::ChangesRequested { .. }
@@ -3515,7 +3536,10 @@ async fn plan_attachments_follow_the_exact_version_and_show_above_feedback() -> 
             .zip(body.find("reviewer-feedback"))
             .is_some_and(|(files, feedback)| files < feedback)
     );
-    assert!(body.contains("<strong>Plan-only note</strong>"));
+    let newest = body.find("<p>Latest plan note</p>").unwrap();
+    let feedback = body.find("id=\"reviewer-feedback\"").unwrap();
+    let oldest = body.find("<strong>Plan-only note</strong>").unwrap();
+    assert!(newest < feedback && feedback < oldest);
     let next = get(format!("/reviews/{}", ids[1])).await?;
     assert!(
         !String::from_utf8(to_bytes(next.into_body(), 262_144).await?.to_vec())?
