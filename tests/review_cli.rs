@@ -54,6 +54,15 @@ if model['modelId'] == 'broken':
     sys.exit(1)
 print(json.dumps(dict(type='response', id='model', success=True)), flush=True)
 request = json.loads(json.loads(input())['message'])
+prompt = sys.argv[sys.argv.index('--system-prompt') + 1]
+if model['modelId'] == 'owasp':
+    assert '## Review procedure' in prompt
+    assert 'v5.0.0-8.3.1' in prompt and 'enforces authorization rules at a trusted service layer' in prompt
+    assert '5cf9b032440be53ce345ab3c130fda46ba1ce7a2' in prompt
+    assert 'cite an exact versioned asvs id only if its text is included below' in prompt.lower()
+    assert 'read_docs' not in sys.argv[sys.argv.index('--tools') + 1]
+else:
+    assert 'v5.0.0-8.3.1' not in prompt
 if model['modelId'] == 'group':
     assert '--no-tools' in sys.argv and not list(pathlib.Path.cwd().iterdir())
     findings = request['findings']
@@ -92,7 +101,7 @@ sys.stdin.read()
     )?;
     fs::set_permissions(&pi, fs::Permissions::from_mode(0o700))?;
     let settings = format!(
-        "pi = {pi:?}\npi_agent_dir = {:?}\nreview_model = 'fixture/review'\n[builtin_agents.group-findings]\nmodel = 'fixture/group'\n",
+        "pi = {pi:?}\npi_agent_dir = {:?}\nreview_model = 'fixture/review'\n[builtin_agents.group-findings]\nmodel = 'fixture/group'\n[builtin_agents.owasp]\nmodel = 'fixture/owasp'\n",
         dir.path()
     );
     let config = dir.path().join("factory.toml");
