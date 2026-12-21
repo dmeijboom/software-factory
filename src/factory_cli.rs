@@ -41,6 +41,11 @@ enum Command {
     },
     /// Review a Git revision locally without the Factory server or database.
     Review(review_cli::Args),
+    /// Requeue the saved agent checks for the exact current pending plan.
+    RetryPlan {
+        /// Exact Factory plan version ID (not the displayed version number).
+        version: i64,
+    },
     /// Run the agent worker independently of the web server.
     Worker,
     /// Start the MCP server over standard input/output.
@@ -91,6 +96,16 @@ pub async fn run_factory() -> anyhow::Result<()> {
     };
     match command {
         Command::Review(review) => review_cli::run(review, config).await?,
+        Command::RetryPlan { version } => {
+            anyhow::ensure!(
+                config.is_some(),
+                "Retry requires a configured agent worker."
+            );
+            let count = open_store()?
+                .run(move |conn| check_worker::retry_plan(conn, version))
+                .await?;
+            println!("Requeued {count} agent checks: {base_url}/reviews/{version}");
+        }
         Command::Web { no_worker } => {
             let store = open_store()?;
             let listener = TcpListener::bind((args.bind, args.port))

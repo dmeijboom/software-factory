@@ -4001,6 +4001,34 @@ async fn follow_ups_persist_across_reviews_without_changing_decisions() -> anyho
 }
 
 #[tokio::test]
+async fn retry_plan_requeues_only_current_finished_agent_checks() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    Store::open(dir.path().join("plans.db"))?.run(|conn| {
+        let old = submit(conn, submission("old", None, "Older plan"))?;
+        let current = submit(conn, submission("new", Some(old.version), "Use existing credentials"))?;
+        conn.execute(
+            "INSERT INTO checks (plan_version_id, kind, name, status, profile_json, details, findings_json, error, adr_references_json, git_dir, adr_paths_json)
+             VALUES (?1, 'agent', 'builtin:adr-review', 'failed', '{}', 'old summary', '[]', NULL, '{}', '/repo/.git', '[]'),
+                    (?2, 'agent', 'builtin:adr-review', 'passed', '{}', 'historical summary', '[]', NULL, '{}', '/repo/.git', '[]'),
+                    (?1, 'submitted', 'manual', 'passed', NULL, 'manual summary', NULL, NULL, NULL, NULL, NULL)",
+            rusqlite::params![current.version, old.version],
+        )?;
+        assert!(matches!(crate::check_worker::retry_plan(conn, old.version), Err(Error::Conflict(_))));
+        assert_eq!(crate::check_worker::retry_plan(conn, current.version)?, 1);
+        assert!(matches!(crate::check_worker::retry_plan(conn, current.version), Err(Error::Conflict(_))));
+        let retried = store::get(conn, current.version)?;
+        assert_eq!(retried.plan, current.plan);
+        assert_eq!(retried.decision, Decision::Pending);
+        assert_eq!(retried.automatic_revisions_used, current.automatic_revisions_used);
+        assert!(retried.checks.iter().any(|c| c.kind == Kind::Agent && c.status == Status::Queued && c.details.is_none()));
+        assert!(retried.checks.iter().any(|c| c.kind == Kind::Submitted && c.details.as_deref() == Some("manual summary")));
+        assert_eq!(store::get(conn, old.version)?.checks[0].details.as_deref(), Some("historical summary"));
+        Ok(())
+    }).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn plan_finding_dismissal_matches_code_review_flow() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Store::open(dir.path().join("reviews.db"))?;
