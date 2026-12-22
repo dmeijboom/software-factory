@@ -119,7 +119,7 @@ pub(super) async fn page(
 }
 
 fn full_review_link(href: &str) -> Markup {
-    html! { a.command-room-full-review.command-room-review-link href=(href) { span.command-room-review-link-label { "Open full review" } span aria-hidden="true" { "→" } } }
+    html! { a.command-room-full-review.command-room-review-link href=(href) { "Open full review" span aria-hidden="true" { "→" } } }
 }
 
 pub(super) async fn workflow_page(State(db): State<Store>) -> Result<Html<String>, WebError> {
@@ -342,14 +342,18 @@ impl Board {
                                                 (full_review_link(href))
                                             } @else { (button_link(row.action(), href, Some("command-room-action command-room-full-review"))) }
                                         }
-                                        @if let Some(review) = &row.review {
-                                            (review.render())
+                                        @if let Some(review) = &row.review && !review.checks.is_empty() {
+                                            (review.render_results(href))
                                         }
                                     }
                                 }
-                                @if matches!(row.status, "Review plan" | "Review code") {
-                                    @if let (Some((href, _)), Some(review)) = (&row.link, &row.review) {
-                                        (review::decision_form(href, has_reviewer, review.can_approve, review.notes_required))
+                                @if let Some(review) = &row.review {
+                                    div.command-room-review-side {
+                                        (review.render_metadata())
+                                        @if matches!(row.status, "Review plan" | "Review code")
+                                            && let Some((href, _)) = &row.link {
+                                            (review::decision_form(href, has_reviewer, review.can_approve, review.notes_required))
+                                        }
                                     }
                                 }
                             }
@@ -512,6 +516,7 @@ struct ReviewSummary {
     submitted_at: String,
     outcomes: std::collections::BTreeMap<Status, usize>,
     checks: Vec<Check>,
+    dismissed_groups: Vec<usize>,
     can_approve: bool,
     notes_required: bool,
 }
@@ -522,6 +527,7 @@ impl ReviewSummary {
         number: i64,
         submitted_at: String,
         checks: &[Check],
+        dismissed_groups: Vec<usize>,
         can_approve: bool,
         notes_required: bool,
     ) -> Self {
@@ -535,12 +541,13 @@ impl ReviewSummary {
             submitted_at,
             outcomes,
             checks: checks.to_vec(),
+            dismissed_groups,
             can_approve,
             notes_required,
         }
     }
 
-    fn render(&self) -> Markup {
+    fn render_metadata(&self) -> Markup {
         html! {
             dl.command-room-review-summary {
                 div {
@@ -549,7 +556,7 @@ impl ReviewSummary {
                 }
                 div {
                     dt { "Checks" }
-                    dd.command-room-outcomes {
+                    dd.command-room-outcomes tabindex=[(!self.outcomes.is_empty()).then_some("0")] {
                         @if self.outcomes.is_empty() {
                             span.review-meta { "No checks recorded" }
                         }
@@ -565,35 +572,72 @@ impl ReviewSummary {
                     }
                 }
             }
-            @if !self.checks.is_empty() {
-                ul.command-room-checks aria-label="Review checks" {
-                    @for check in &self.checks {
-                        li {
-                            div.command-room-check-heading {
-                                strong { (&check.name) }
-                                (status_pill(match check.status {
-                                    Status::Passed => "approved",
-                                    Status::Failed | Status::Errored => "blocked",
-                                    Status::Running | Status::Queued => "pending",
-                                    _ => "waiting",
-                                }, check.status.as_str()))
+        }
+    }
+
+    fn render_results(&self, href: &str) -> Markup {
+        let groups = crate::checks::finding_groups(&self.checks);
+        let mut results = Vec::new();
+        for group in &groups {
+            let (priority, state, status) = if self.dismissed_groups.contains(&group.id) {
+                (4, "waiting", "Dismissed")
+            } else if group.actionable {
+                (0, "blocked", "Needs action")
+            } else {
+                (2, "waiting", "Follow-up")
+            };
+            results.push((
+                priority,
+                group.root_cause.as_str(),
+                state,
+                status,
+                Some(group.reports.len()),
+            ));
+        }
+        let grouped_checks: std::collections::BTreeSet<_> = groups
+            .iter()
+            .flat_map(|group| &group.reports)
+            .map(|report| report.source.check.as_str())
+            .collect();
+        for check in &self.checks {
+            if check.kind == crate::checks::Kind::Agent
+                && grouped_checks.contains(check.name.as_str())
+            {
+                continue;
+            }
+            let title = crate::agent_config::builtin_title(&check.name).unwrap_or(&check.name);
+            let (priority, state) = match check.status {
+                Status::Failed | Status::Errored => (0, "blocked"),
+                Status::Running | Status::Queued => (1, "pending"),
+                Status::Passed => (3, "approved"),
+                Status::Skipped | Status::Duplicate => (4, "waiting"),
+            };
+            results.push((priority, title, state, check.status.as_str(), None));
+        }
+        results.sort_by_key(|row| row.0);
+        html! {
+            @if !results.is_empty() {
+                section.command-room-results data-review-results=(href) aria-label="Review results" {
+                    div.command-room-results-heading {
+                        h4 { @if groups.is_empty() { "Check results" } @else { "Findings and checks" } }
+                        @if results.len() > 4 {
+                            div.command-room-pager hidden {
+                                button.btn data-variant="outline" data-size="sm" type="button" data-result-step="-1" aria-label="Previous review results" { "←" }
+                                span.review-meta data-result-range role="status" {}
+                                button.btn data-variant="outline" data-size="sm" type="button" data-result-step="1" aria-label="Next review results" { "→" }
                             }
-                            @if let Some(details) = check.error.as_ref().or(check.details.as_ref()) {
-                                p.review-meta { (details) }
-                            }
-                            @if !check.findings.is_empty() {
-                                details {
-                                    summary { (check.findings.len()) " findings" }
-                                    ul {
-                                        @for finding in &check.findings {
-                                            li {
-                                                strong { (&finding.title) }
-                                                @if let Some(path) = &finding.path { p.review-meta { (path) @if let Some(line) = finding.line { ":" (line) } } }
-                                                p { (&finding.evidence) }
-                                            }
-                                        }
+                        }
+                    }
+                    ul.command-room-checks aria-label="Review checks" {
+                        @for (_, title, state, status, reports) in results {
+                            li.command-room-check-row {
+                                div {
+                                    strong { (title) }
+                                    @if let Some(count) = reports.filter(|count| *count > 1) {
+                                        span.review-meta { (count) " reports" }
                                     }
                                 }
+                                (status_pill(state, status))
                             }
                         }
                     }
@@ -706,6 +750,12 @@ fn sessions(conn: &Connection) -> Result<Vec<Session>, Error> {
                         entry.number,
                         entry.submitted_at.clone(),
                         &review.checks,
+                        review
+                            .finding_budgets
+                            .iter()
+                            .filter(|row| row.dismissed)
+                            .map(|row| row.group_id)
+                            .collect(),
                         true,
                         review.adoption.is_none(),
                     ));
@@ -734,6 +784,7 @@ fn sessions(conn: &Connection) -> Result<Vec<Session>, Error> {
                     plan.number,
                     plan.submitted_at,
                     &plan.checks,
+                    plan.dismissed_groups.into_iter().collect(),
                     plan.workspace.commit.is_some(),
                     true,
                 ));
@@ -750,6 +801,40 @@ fn sessions(conn: &Connection) -> Result<Vec<Session>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_results_use_root_cause_titles_and_keep_standalone_checks() -> serde_json::Result<()> {
+        let checks: Vec<Check> = serde_json::from_value(serde_json::json!([
+            {"name":"Passed standalone", "status":"passed"},
+            {"name":"Raw agent check", "kind":"agent", "status":"failed", "findings":[
+                {"severity":"high", "title":"Individual report", "root_cause":"Shared root cause", "evidence":"Do not show this on Stage."}
+            ]},
+            {"name":"Consolidated duplicate", "kind":"agent", "status":"duplicate", "findings":[
+                {"severity":"high", "title":"Second report", "evidence":"Another report body", "disposition":"duplicate",
+                 "duplicate_of":{"title":"Individual report", "source":{"check":"Raw agent check", "index":0}}}
+            ]},
+            {"name":"Timed out", "kind":"agent", "status":"errored"},
+            {"name":"Build", "status":"passed"},
+            {"name":"Lint", "status":"passed"}
+        ]))?;
+        let review = ReviewSummary::new("Plan", 1, String::new(), &checks, vec![], true, true);
+        let markup = review.render_results("/reviews/1").into_string();
+        assert_eq!(markup.matches("Shared root cause").count(), 1);
+        assert!(markup.contains("2 reports") && markup.contains("Needs action"));
+        assert!(markup.contains("Timed out") && markup.contains("Previous review results"));
+        assert!(
+            markup.find("Shared root cause").unwrap() < markup.find("Passed standalone").unwrap()
+        );
+        for hidden in [
+            "Raw agent check",
+            "Consolidated duplicate",
+            "Individual report",
+            "Do not show this",
+        ] {
+            assert!(!markup.contains(hidden));
+        }
+        Ok(())
+    }
 
     #[test]
     fn spotlight_prioritizes_blockers_then_oldest_reviews() {

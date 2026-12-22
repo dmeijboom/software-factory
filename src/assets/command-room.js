@@ -268,7 +268,7 @@ let selected;
 let queuePage = 0;
 function showQueuePage(page, focusedTicket) {
   const buttons = [...board.querySelectorAll('[data-pick]')];
-  const pager = board.querySelector('.command-room-pager');
+  const pager = board.querySelector('.command-room-switcher .command-room-pager');
   if (!pager) { queuePage = 0; return; }
   const pageSize = 8;
   const pages = Math.ceil(buttons.length / pageSize);
@@ -290,9 +290,39 @@ function spotlight(ticket) {
   const switcher = board.querySelector('.command-room-switcher');
   if (switcher) switcher.hidden = false;
 }
+function showResultPage(results, page) {
+  const pager = results.querySelector('.command-room-pager');
+  if (!pager) return;
+  const rows = [...results.querySelectorAll('.command-room-check-row')];
+  const size = 4;
+  const pages = Math.ceil(rows.length / size);
+  page = Math.max(0, Math.min(page, pages - 1));
+  results.dataset.resultPage = page;
+  const start = page * size;
+  const end = Math.min(start + size, rows.length);
+  rows.forEach((row, i) => { row.hidden = i < start || i >= end; });
+  pager.hidden = false;
+  pager.querySelector('[data-result-step="-1"]').disabled = page === 0;
+  pager.querySelector('[data-result-step="1"]').disabled = page + 1 === pages;
+  pager.querySelector('[data-result-range]').textContent = `${start + 1}–${end} of ${rows.length}`;
+}
+function showResultPages(pages = new Map()) {
+  for (const results of board.querySelectorAll('[data-review-results]')) {
+    showResultPage(results, Number(pages.get(results.dataset.reviewResults) ?? 0));
+  }
+}
 spotlight();
 showQueuePage(0);
+showResultPages();
 board.addEventListener('click', event => {
+  const resultStep = event.target.closest('[data-result-step]');
+  if (resultStep) {
+    const results = resultStep.closest('[data-review-results]');
+    showResultPage(results, Number(results.dataset.resultPage) + Number(resultStep.dataset.resultStep));
+    if (resultStep.disabled) results.querySelector('[data-result-step]:enabled')?.focus({ preventScroll: true });
+    results.scrollIntoView({ block: 'nearest' });
+    return;
+  }
   const step = event.target.closest('[data-step]');
   if (step) {
     showQueuePage(queuePage + Number(step.dataset.step));
@@ -344,8 +374,17 @@ events.addEventListener('board', ({ data }) => {
     const draft = drafts.get(form.getAttribute('action'));
     if (draft) form.replaceWith(draft);
   }
+  const resultPages = new Map([...board.querySelectorAll('[data-review-results]')]
+    .map(results => [results.dataset.reviewResults, results.dataset.resultPage]));
+  const resultStep = active.dataset.resultStep;
   board.replaceChildren(update);
+  showResultPages(resultPages);
   spotlight(ticket);
+  if (resultStep && ticket === selected) {
+    const results = board.querySelector('[data-spotlight]:not([hidden]) [data-review-results]');
+    (results?.querySelector(`[data-result-step="${resultStep}"]:enabled`) ??
+      results?.querySelector('[data-result-step]:enabled'))?.focus({ preventScroll: true });
+  }
   if (ticket && selected !== ticket) enter(board.querySelector('.command-room-spotlight:not([hidden])'));
   if (focusScroll && selected === ticket) board.querySelector('.command-room-focus').scrollTop = focusScroll;
   showQueuePage(queuePage, pick);

@@ -4047,7 +4047,7 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     assert!(event.contains("data-workflow-status=\"Review plan\""));
     assert!(event.contains("Plan v1 · <time"));
     assert!(event.contains("aria-label=\"Review checks\"") && event.contains("test-1"));
-    assert!(event.contains("<dt>Checks</dt><dd class=\"command-room-outcomes\"><span class=\"badge\" data-state=\"approved\" data-variant=\"outline\">2 passed"));
+    assert!(event.contains("<dt>Checks</dt><dd class=\"command-room-outcomes\" tabindex=\"0\"><span class=\"badge\" data-state=\"approved\" data-variant=\"outline\">2 passed"));
     assert!(!event.contains("Plan checks finished"));
     let (_, board_event) = next(board_stream).await?;
     assert!(board_event.contains("Review plan") && !board_event.contains("Plan checks finished"));
