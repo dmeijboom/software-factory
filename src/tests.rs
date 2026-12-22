@@ -4014,6 +4014,8 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     let (incoming, event) = next(stream).await?;
     stream = incoming;
     assert!(event.contains("Review plan"));
+    assert!(event.contains("Plan v1 · <time"));
+    assert!(event.contains("<dt>Checks</dt><dd class=\"command-room-outcomes\"><span class=\"badge\" data-state=\"approved\" data-variant=\"outline\">2 passed"));
     assert_eq!(event.matches("Plan checks finished").count(), 1);
     assert!(event.contains("data-event-id=\"1\"") && event.contains("data-event-id=\"2\""));
     let (_, board_event) = next(board_stream).await?;
@@ -4062,6 +4064,7 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     let page = app.clone().oneshot(request("/command-room")?).await?;
     let html = String::from_utf8(to_bytes(page.into_body(), 100_000).await?.to_vec())?;
     assert!(html.contains("<h3>Review &lt;this&gt;</h3>"));
+    assert!(html.contains("Revision v1 · <time") && html.contains("No checks recorded"));
     assert!(
         html.contains(
             "The current revision, “Fix &lt;edge&gt;”, is waiting for a review decision."

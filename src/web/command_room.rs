@@ -250,7 +250,8 @@ impl Board {
                                                 @else { "Revision: “" (title) "”. " (row.reason()) }
                                             } @else { (row.reason()) }
                                         }
-                                        @if let Some((href, _)) = &row.link { (button_link(row.action(), href, None)) }
+                                        @if let Some((href, _)) = &row.link { (button_link(row.action(), href, Some("command-room-action"))) }
+                                        @if let Some(review) = &row.review { (review.render()) }
                                     }
                                 }
                             }
@@ -369,6 +370,7 @@ struct Session {
     revision_title: Option<String>,
     context: String,
     detail: Option<String>,
+    review: Option<ReviewSummary>,
     link: Option<(String, &'static str)>,
 }
 
@@ -407,6 +409,57 @@ impl Session {
             "Review code" => "The current revision is waiting for a review decision.",
             _ => "Review the failed or errored checks before continuing.",
         })
+    }
+}
+
+#[derive(PartialEq)]
+struct ReviewSummary {
+    kind: &'static str,
+    number: i64,
+    submitted_at: String,
+    outcomes: std::collections::BTreeMap<Status, usize>,
+}
+
+impl ReviewSummary {
+    fn new(kind: &'static str, number: i64, submitted_at: String, checks: &[Check]) -> Self {
+        let mut outcomes = std::collections::BTreeMap::new();
+        for check in checks {
+            *outcomes.entry(check.status).or_insert(0) += 1;
+        }
+        Self {
+            kind,
+            number,
+            submitted_at,
+            outcomes,
+        }
+    }
+
+    fn render(&self) -> Markup {
+        html! {
+            dl.command-room-review-summary {
+                div {
+                    dt { "Submission" }
+                    dd { (self.kind) " v" (self.number) " · " (super::timestamp(&self.submitted_at)) }
+                }
+                div {
+                    dt { "Checks" }
+                    dd.command-room-outcomes {
+                        @if self.outcomes.is_empty() {
+                            span.review-meta { "No checks recorded" }
+                        }
+                        @for (status, count) in &self.outcomes {
+                            @let state = match status {
+                                Status::Passed => "approved",
+                                Status::Failed | Status::Errored => "blocked",
+                                Status::Queued | Status::Running => "pending",
+                                _ => "waiting",
+                            };
+                            (badge(format!("{count} {}", status.as_str()), "outline", Some(state)))
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -469,6 +522,7 @@ fn sessions(conn: &Connection) -> Result<Vec<Session>, Error> {
             title: title.clone().unwrap_or_else(|| key.clone()),
             context: format!("{} · {key}", crate::git::repository(&repo).name),
             detail: blocker,
+            review: None,
             link: None,
         };
         if let Some(id) = revision {
@@ -506,6 +560,14 @@ fn sessions(conn: &Connection) -> Result<Vec<Session>, Error> {
                     }
                     _ => continue,
                 };
+                if row.lane == Lane::Attention {
+                    row.review = Some(ReviewSummary::new(
+                        "Revision",
+                        entry.number,
+                        entry.submitted_at.clone(),
+                        &review.checks,
+                    ));
+                }
                 sessions.push(row);
                 continue;
             }
@@ -524,6 +586,14 @@ fn sessions(conn: &Connection) -> Result<Vec<Session>, Error> {
                 } else {
                     (Lane::Waiting, "Awaiting revision")
                 };
+            if row.lane == Lane::Attention || (row.lane == Lane::Waiting && row.detail.is_some()) {
+                row.review = Some(ReviewSummary::new(
+                    "Plan",
+                    plan.number,
+                    plan.submitted_at,
+                    &plan.checks,
+                ));
+            }
         }
         if row.lane == Lane::Waiting && row.detail.is_some() {
             (row.lane, row.status) = (Lane::Attention, "Implementation blocked");
@@ -554,6 +624,7 @@ mod tests {
             revision_title: None,
             context: String::new(),
             detail: None,
+            review: None,
             link: None,
         })
         .collect();
