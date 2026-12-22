@@ -1225,13 +1225,31 @@ main.shell:has(> .command-room) {
   border-bottom: 1px solid var(--border);
 }
 .command-room-next-panel { grid-template-rows: auto minmax(0, 1fr) auto; }
-.command-room-next-panel > .command-room-focus {
+.command-room-next-panel > .command-room-focus-frame {
   display: grid;
-  place-items: center;
+  grid-template-rows: minmax(0, 1fr) auto;
+  padding: 0;
+}
+.command-room-focus {
+  display: grid;
+  place-items: safe center;
   padding: var(--room-gap);
   overflow-y: auto;
+  scrollbar-width: thin;
   background: var(--muted);
 }
+.command-room-focus:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.command-room-scroll-more.btn {
+  min-height: 2rem;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--muted);
+  box-shadow: none;
+  font-size: .8125rem;
+}
+.command-room-scroll-more.btn:hover { background: var(--accent); }
+.command-room-scroll-more.btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .command-room-panel h2 { font-size: 1rem; font-weight: 650; }
 .command-room-panel > header .badge { color: var(--muted-foreground); border-color: var(--border); }
 .command-room-spotlight {
@@ -1509,13 +1527,13 @@ main.shell:has(> .file-browser) > :not(.file-browser) { flex-shrink: 0; }
 #room-list .directory-filters { grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); }
 #room-list .directory-filters .directory-search { grid-column: auto; }
 #room-list .directory-heading { color: var(--foreground); }
-.command-room-next-panel > .command-room-focus { align-items: safe center; container-type: inline-size; }
-.command-room-spotlight:not(.command-room-idle) { padding: clamp(1rem, 2.5vw, 2rem); }
+.command-room-focus { container-type: inline-size; }
+.command-room-spotlight:not(.command-room-idle) { padding: clamp(1rem, 2vw, 1.5rem); }
 .command-room-review-links, .command-room-decision-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
 .command-room-review-links { align-items: end; column-gap: .875rem; }
 .command-room-review-links .command-room-action,
 .command-room-review-link { min-height: 2.75rem; font-size: .9375rem; line-height: 1.25rem; }
-.command-room-review-link { display: inline-flex; align-items: center; color: var(--muted-foreground); text-decoration: none; }
+.command-room-review-link { display: inline-flex; align-items: center; gap: .1875rem; color: var(--muted-foreground); text-decoration: none; }
 .command-room-review-link:hover { color: var(--foreground); }
 .command-room-review-side {
   min-width: 0;
@@ -1536,6 +1554,13 @@ main.shell:has(> .file-browser) > :not(.file-browser) { flex-shrink: 0; }
 .command-room-results { margin-top: .75rem; min-width: 0; }
 .command-room-results-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .375rem .75rem; margin-bottom: .375rem; }
 .command-room-results-heading h4 { font-size: .8125rem; font-weight: 650; }
+.command-room-results-heading .command-room-pager { gap: .375rem; }
+.command-room-results-heading .btn {
+  min-width: 1.875rem;
+  min-height: 1.875rem;
+  padding: 0;
+  font-size: .8125rem;
+}
 .command-room-results-heading [data-result-range] { white-space: nowrap; }
 .command-room-checks { border: 1px solid var(--border); border-radius: var(--radius); overflow: clip; }
 .command-room-check-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .375rem .625rem; font-size: .875rem; line-height: 1.25; }
@@ -1546,6 +1571,8 @@ main.shell:has(> .file-browser) > :not(.file-browser) { flex-shrink: 0; }
 .command-room-check-row .status-pill { flex: none; }
 .command-room-decision { display: grid; gap: .5rem; margin-top: 1rem; }
 @container (min-width: 46rem) {
+  .command-room-review-content h3 { font-size: clamp(1.5rem, 2.5cqi, 2.25rem); }
+  .command-room-review-content .command-room-reason { margin-block: .75rem; }
   .command-room-spotlight:has(> .command-room-review-side) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(17rem, 22rem);

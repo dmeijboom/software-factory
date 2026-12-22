@@ -315,49 +315,54 @@ impl Board {
                 h2 id="command-room-next" { "On stage" }
                 (badge(next.len(), "outline", None))
             }, html! {
-                div.command-room-focus {
-                    @if next.is_empty() {
-                        div.command-room-spotlight.command-room-idle {
-                            span.command-room-idle-icon aria-hidden="true" { "✓" }
-                            h3 { "All caught up" }
-                            p.review-meta { "Nothing needs your attention right now." }
-                        }
-                    } @else {
-                        @for row in &next {
-                            article.command-room-spotlight data-spotlight=(&row.ticket) {
-                                div.command-room-review-content {
-                                    (row.status_pill())
-                                    h3 { (&row.title) }
-                                    p.review-meta { (&row.context) }
-                                    p.command-room-reason {
-                                        @if let Some(title) = row.revision_title.as_ref().filter(|t| *t != &row.title) {
-                                            @if row.status == "Review code" { "The current revision, “" (title) "”, is waiting for a review decision." }
-                                            @else { "Revision: “" (title) "”. " (row.reason()) }
-                                        } @else { (row.reason()) }
-                                    }
-                                    @if let Some((href, _)) = &row.link {
-                                        div.command-room-review-links {
-                                            @if let Some(review) = &row.review {
-                                                (button_link(if review.kind == "Plan" { "View plan" } else { "View changes" }, href, Some("command-room-action")))
-                                                (full_review_link(href))
-                                            } @else { (button_link(row.action(), href, Some("command-room-action command-room-full-review"))) }
+                div.command-room-focus-frame {
+                    div.command-room-focus tabindex="0" role="region" aria-label="Stage review" {
+                        @if next.is_empty() {
+                            div.command-room-spotlight.command-room-idle {
+                                span.command-room-idle-icon aria-hidden="true" { "✓" }
+                                h3 { "All caught up" }
+                                p.review-meta { "Nothing needs your attention right now." }
+                            }
+                        } @else {
+                            @for row in &next {
+                                article.command-room-spotlight data-spotlight=(&row.ticket) {
+                                    div.command-room-review-content {
+                                        (row.status_pill())
+                                        h3 { (&row.title) }
+                                        p.review-meta { (&row.context) }
+                                        p.command-room-reason {
+                                            @if let Some(title) = row.revision_title.as_ref().filter(|t| *t != &row.title) {
+                                                @if row.status == "Review code" { "The current revision, “" (title) "”, is waiting for a review decision." }
+                                                @else { "Revision: “" (title) "”. " (row.reason()) }
+                                            } @else { (row.reason()) }
                                         }
-                                        @if let Some(review) = &row.review && !review.checks.is_empty() {
-                                            (review.render_results(href))
+                                        @if let Some((href, _)) = &row.link {
+                                            div.command-room-review-links {
+                                                @if let Some(review) = &row.review {
+                                                    (button_link(if review.kind == "Plan" { "View plan" } else { "View changes" }, href, Some("command-room-action")))
+                                                    (full_review_link(href))
+                                                } @else { (button_link(row.action(), href, Some("command-room-action command-room-full-review"))) }
+                                            }
+                                            @if let Some(review) = &row.review && !review.checks.is_empty() {
+                                                (review.render_results(href))
+                                            }
                                         }
                                     }
-                                }
-                                @if let Some(review) = &row.review {
-                                    div.command-room-review-side {
-                                        (review.render_metadata())
-                                        @if matches!(row.status, "Review plan" | "Review code")
-                                            && let Some((href, _)) = &row.link {
-                                            (review::decision_form(href, has_reviewer, review.can_approve, review.notes_required))
+                                    @if let Some(review) = &row.review {
+                                        div.command-room-review-side {
+                                            (review.render_metadata())
+                                            @if matches!(row.status, "Review plan" | "Review code")
+                                                && let Some((href, _)) = &row.link {
+                                                (review::decision_form(href, has_reviewer, review.can_approve, review.notes_required))
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+                    button.btn.command-room-scroll-more type="button" data-variant="outline" data-room-scroll-more hidden {
+                        "More below" span aria-hidden="true" { "↓" }
                     }
                 }
                 @if next.len() > 1 {

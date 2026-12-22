@@ -311,10 +311,41 @@ function showResultPages(pages = new Map()) {
     showResultPage(results, Number(pages.get(results.dataset.reviewResults) ?? 0));
   }
 }
+const stageResize = new ResizeObserver(entries => {
+  const frame = entries[0]?.target.closest('.command-room-focus-frame');
+  if (frame) updateStageScroll(frame);
+});
+function updateStageScroll(frame) {
+  const stage = frame.querySelector('.command-room-focus');
+  const more = frame.querySelector('[data-room-scroll-more]');
+  // Use the full frame height so adding the cue does not itself trigger overflow.
+  const canScroll = frame.clientHeight > 0 && stage.scrollHeight - stage.scrollTop - frame.clientHeight > 2;
+  if (!canScroll && document.activeElement === more) stage.focus({ preventScroll: true });
+  more.hidden = !canScroll;
+}
+function watchStageScroll() {
+  stageResize.disconnect();
+  const frame = board.querySelector('.command-room-focus-frame');
+  if (!frame) return;
+  const stage = frame.querySelector('.command-room-focus');
+  const card = stage.querySelector('.command-room-spotlight:not([hidden])');
+  stageResize.observe(stage);
+  if (card) stageResize.observe(card);
+  updateStageScroll(frame);
+}
+board.addEventListener('scroll', event => {
+  if (event.target.matches('.command-room-focus')) updateStageScroll(event.target.parentElement);
+}, true);
 spotlight();
 showQueuePage(0);
 showResultPages();
+watchStageScroll();
 board.addEventListener('click', event => {
+  if (event.target.closest('[data-room-scroll-more]')) {
+    const stage = board.querySelector('.command-room-focus');
+    stage.scrollBy({ top: Math.max(1, stage.clientHeight - 48) });
+    return;
+  }
   const resultStep = event.target.closest('[data-result-step]');
   if (resultStep) {
     const results = resultStep.closest('[data-review-results]');
@@ -334,6 +365,7 @@ board.addEventListener('click', event => {
   if (button && selected !== button.dataset.pick) {
     spotlight(button.dataset.pick);
     board.querySelector('.command-room-focus').scrollTop = 0;
+    watchStageScroll();
     enter(board.querySelector('[data-spotlight]:not([hidden])'));
   }
 });
@@ -387,6 +419,12 @@ events.addEventListener('board', ({ data }) => {
   }
   if (ticket && selected !== ticket) enter(board.querySelector('.command-room-spotlight:not([hidden])'));
   if (focusScroll && selected === ticket) board.querySelector('.command-room-focus').scrollTop = focusScroll;
+  watchStageScroll();
+  if (ticket === selected && active.matches('[data-room-scroll-more], .command-room-focus')) {
+    const stage = board.querySelector('.command-room-focus');
+    const more = board.querySelector('[data-room-scroll-more]:not([hidden])');
+    (active.matches('[data-room-scroll-more]') ? more ?? stage : stage)?.focus({ preventScroll: true });
+  }
   showQueuePage(queuePage, pick);
   if (step) board.querySelector(`[data-step="${step}"]:enabled`)?.focus({ preventScroll: true });
   if (pick) [...board.querySelectorAll('[data-pick]')].find(button => button.dataset.pick === pick)?.focus({ preventScroll: true });
