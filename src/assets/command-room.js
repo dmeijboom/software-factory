@@ -3,7 +3,7 @@ const connection = document.querySelector('#command-room-connection');
 const room = document.querySelector('.command-room');
 const workflows = document.querySelector('#room-workflows');
 const workflowScroll = workflows?.querySelector('.command-room-workflow-scroll');
-const boardToggle = document.querySelector('[data-room-board]');
+const viewSwitch = document.querySelector('.command-room-view-switch');
 const wideRoom = matchMedia('(min-width: 56rem)');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const chatToggle = document.querySelector('[data-room-chat]');
@@ -38,25 +38,26 @@ function showDock(open, animate = false) {
     chat.scrollTop = chat.scrollHeight;
     if (animate) enter(chatPanel, 'X', 8);
   }
-  updateBoardControl();
   if (animate && !open && !wideRoom.matches) enter(workflows.hidden ? board : workflows);
 }
-function updateBoardControl() {
-  boardToggle.setAttribute('aria-pressed', String(!workflows.hidden && (!chatOpen || wideRoom.matches)));
+function showView(option) {
+  const open = option.value === 'board';
+  const reveal = !wideRoom.matches && chatOpen;
+  if (open === board.hidden && !reveal) return;
+  workflows.hidden = !open;
+  board.hidden = open;
+  if (reveal) showDock(false);
+  enter(open ? workflows : board);
 }
 if (room) {
-  boardToggle.hidden = false;
-  boardToggle.addEventListener('click', () => {
-    const open = workflows.hidden || (!wideRoom.matches && chatOpen);
-    workflows.hidden = !open;
-    board.hidden = open;
-    if (!wideRoom.matches && chatOpen) showDock(false);
-    else updateBoardControl();
-    enter(open ? workflows : board);
+  viewSwitch.hidden = false;
+  viewSwitch.addEventListener('change', event => showView(event.target));
+  // Clicking the already-selected view also returns from the mobile chat overlay.
+  viewSwitch.addEventListener('click', event => {
+    if (event.target.matches('input:checked') && chatOpen && !wideRoom.matches) showView(event.target);
   });
   chatToggle.hidden = false;
   chatToggle.addEventListener('click', () => showDock(!chatOpen, true));
-  wideRoom.addEventListener('change', updateBoardControl);
   room.dataset.roomReady = '';
   showDock(location.hash === '#room-chat' || wideRoom.matches);
 }

@@ -1112,6 +1112,36 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
   border-radius: var(--radius);
 }
 .command-room-controls .btn { min-height: 2.75rem; }
+.command-room-view-switch {
+  display: inline-flex;
+  gap: .125rem;
+  padding: .1875rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--muted);
+}
+.command-room-view-switch label { position: relative; cursor: pointer; }
+.command-room-view-switch span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  min-width: 4.25rem;
+  min-height: 2.25rem;
+  padding-inline: .75rem;
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius) - .125rem);
+  font-size: .875rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.command-room-view-switch label:hover span { color: var(--foreground); }
+.command-room-view-switch input:checked + span {
+  color: var(--accent-foreground);
+  background: var(--accent);
+  border-color: var(--interactive);
+}
+.command-room-view-switch input:focus-visible + span { outline: 2px solid var(--ring); outline-offset: -2px; }
 .command-room-controls svg {
   width: 1.125rem;
   height: 1.125rem;

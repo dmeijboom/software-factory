@@ -3970,7 +3970,9 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     assert!(html.contains("Review &lt;this&gt;"));
     assert!(html.contains("data-harness=\"pi\"") && html.contains("test/model"));
     assert!(html.contains(&format!("href=\"/reviews/{version}\"")));
-    assert!(html.contains("aria-controls=\"room-workflows\""));
+    assert!(html.contains("role=\"radiogroup\" aria-label=\"Room view\""));
+    assert!(html.contains("value=\"stage\" aria-controls=\"command-room-board\" checked"));
+    assert!(html.contains("value=\"board\" aria-controls=\"room-workflows\""));
     assert!(
         html.contains("id=\"room-workflows\" aria-labelledby=\"room-workflows-heading\" hidden")
     );

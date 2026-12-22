@@ -52,9 +52,27 @@ pub(super) async fn page(
                 }
                 nav.command-room-controls aria-label="Room controls" {
                     noscript { (button_link("Workflow board", "/workflows", None)) }
-                    button.btn data-variant="outline" type="button" data-room-board aria-pressed="false" aria-controls="room-workflows" aria-label="Workflow board" hidden {
-                        svg viewBox="0 0 24 24" aria-hidden="true" { rect x="3" y="4" width="18" height="16" rx="2" {} path d="M9 4v16m6-16v16" {} }
-                        span { "Board" }
+                    div.command-room-view-switch role="radiogroup" aria-label="Room view" hidden {
+                        label {
+                            input.visually-hidden type="radio" name="room-view" value="stage" aria-controls="command-room-board" checked;
+                            span {
+                                svg viewBox="0 0 24 24" aria-hidden="true" {
+                                    rect x="3" y="4" width="18" height="16" rx="2" {}
+                                    rect x="7" y="8" width="10" height="8" rx="1" {}
+                                }
+                                "Stage"
+                            }
+                        }
+                        label {
+                            input.visually-hidden type="radio" name="room-view" value="board" aria-controls="room-workflows";
+                            span {
+                                svg viewBox="0 0 24 24" aria-hidden="true" {
+                                    rect x="3" y="4" width="18" height="16" rx="2" {}
+                                    path d="M9 4v16m6-16v16" {}
+                                }
+                                "Board"
+                            }
+                        }
                     }
                     button.btn data-variant="outline" type="button" data-room-chat aria-controls="room-chat" aria-pressed="true" hidden {
                         svg viewBox="0 0 24 24" aria-hidden="true" { path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.5-4A8.5 8.5 0 1 1 21 11.5Z" {} }
