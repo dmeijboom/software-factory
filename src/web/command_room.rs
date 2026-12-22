@@ -1,8 +1,10 @@
+pub(super) mod chat;
 pub(crate) mod slack;
 
 use std::{convert::Infallible, time::Duration};
 
 use axum::{
+    Extension,
     extract::{Query, State},
     response::{
         Html, Sse,
@@ -27,16 +29,50 @@ use super::{
     review_layout,
 };
 
-pub(super) async fn page(State(db): State<Store>) -> Result<Html<String>, WebError> {
-    let command_room = snapshot(&db, false).await?.render();
+pub(super) async fn page(
+    State(db): State<Store>,
+    Extension(reviewer): Extension<Option<String>>,
+) -> Result<Html<String>, WebError> {
+    let room = snapshot(&db, false).await?;
+    let messages = chat::snapshot(&db).await?;
     Ok(review_layout(
         "Command Room",
         html! {
-            header.review-header.command-room-heading {
-                h1 { "Command Room" }
-                (connection_status())
+            div.command-room {
+                header.command-room-heading {
+                    h1 { "Command Room" }
+                    (connection_status())
+                }
+                div.command-room-stage {
+                    (live_view(room.render_stage(), "/command-room/events"))
+                    section.card.command-room-panel id="room-workflows" aria-labelledby="room-workflows-heading" hidden {
+                        header { h2 id="room-workflows-heading" { "Workflow board" } }
+                        div.command-room-workflow-scroll { (room.render_workflows()) }
+                    }
+                }
+                nav.command-room-controls aria-label="Room controls" {
+                    noscript { (button_link("Workflow board", "/workflows", None)) }
+                    button.btn data-variant="outline" type="button" data-room-board aria-pressed="false" aria-controls="room-workflows" aria-label="Workflow board" hidden {
+                        svg viewBox="0 0 24 24" aria-hidden="true" { rect x="3" y="4" width="18" height="16" rx="2" {} path d="M9 4v16m6-16v16" {} }
+                        span { "Board" }
+                    }
+                    button.btn data-variant="outline" type="button" data-room-view="chat" aria-controls="room-chat" aria-pressed="true" hidden {
+                        svg viewBox="0 0 24 24" aria-hidden="true" { path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.5-4A8.5 8.5 0 1 1 21 11.5Z" {} }
+                        "Chat"
+                    }
+                    button.btn data-variant="outline" type="button" data-room-view="activity" aria-controls="room-activity" aria-pressed="false" hidden {
+                        svg viewBox="0 0 24 24" aria-hidden="true" { path d="M3 12h4l3-7 4 14 3-7h4" {} }
+                        "Activity"
+                    }
+                }
+                aside.command-room-dock aria-label="Room conversation" {
+                    (chat::panel(&messages, reviewer.as_deref()))
+                    section.card.command-room-panel id="room-activity" aria-labelledby="command-room-activity" {
+                        header { h2 id="command-room-activity" { "Factory activity" } p.review-meta { "Recent activity" } }
+                        div.command-room-feed id="room-activity-feed" { (room.render_activity()) }
+                    }
+                }
             }
-            (live_view(command_room, "/command-room/events"))
         },
         false,
         "Command Room",
@@ -135,12 +171,8 @@ struct Activity {
 async fn snapshot(db: &Store, board: bool) -> Result<Board, Error> {
     db.run(move |conn| {
         let tx = conn.transaction()?;
-        let mut sessions = sessions(&tx)?;
-        if !board {
-            sessions.retain(|row| row.status != "Ready to publish");
-        }
         Ok(Board {
-            sessions,
+            sessions: sessions(&tx)?,
             activity: if board {
                 Vec::new()
             } else {
@@ -221,105 +253,111 @@ fn activity(conn: &Connection, after: Option<i64>) -> Result<Vec<Activity>, Erro
 
 impl Board {
     fn render(&self) -> Markup {
+        html! {
+            (self.render_stage())
+            template id="room-workflows-update" { (self.render_workflows()) }
+            template id="room-activity-update" { (self.render_activity()) }
+        }
+    }
+
+    fn render_stage(&self) -> Markup {
         let mut next = self
             .sessions
             .iter()
             .rev()
-            .filter(|row| row.lane == Lane::Attention)
+            .filter(|row| row.lane == Lane::Attention && row.status != "Ready to publish")
             .collect::<Vec<_>>();
         next.sort_by_key(|row| row.priority());
         html! {
-            div.command-room-top {
-                div data-room-panel="next" {
-                    (card(Some("command-room-panel command-room-next-panel"), Some("command-room-next"), html! {
-                        h2 id="command-room-next" { "Do next" }
-                        (badge(next.len(), "outline", None))
-                    }, html! {
-                        div.command-room-focus {
-                            @if next.is_empty() {
-                                div.command-room-spotlight { h3 { "All caught up" } p.review-meta { "Nothing needs your attention right now." } }
-                            } @else {
-                                @for row in &next {
-                                    article.command-room-spotlight data-spotlight=(&row.ticket) {
-                                        (row.status_pill())
-                                        h3 { (&row.title) }
-                                        p.review-meta { (&row.context) }
-                                        p.command-room-reason {
-                                            @if let Some(title) = row.revision_title.as_ref().filter(|t| *t != &row.title) {
-                                                @if row.status == "Review code" { "The current revision, “" (title) "”, is waiting for a review decision." }
-                                                @else { "Revision: “" (title) "”. " (row.reason()) }
-                                            } @else { (row.reason()) }
-                                        }
-                                        @if let Some((href, _)) = &row.link { (button_link(row.action(), href, Some("command-room-action"))) }
-                                        @if let Some(review) = &row.review { (review.render()) }
-                                    }
+            (card(Some("command-room-panel command-room-next-panel"), Some("command-room-next"), html! {
+                h2 id="command-room-next" { "On stage" }
+                (badge(next.len(), "outline", None))
+            }, html! {
+                div.command-room-focus {
+                    @if next.is_empty() {
+                        div.command-room-spotlight.command-room-idle {
+                            span.command-room-idle-icon aria-hidden="true" { "✓" }
+                            h3 { "All caught up" }
+                            p.review-meta { "Nothing needs your attention right now." }
+                        }
+                    } @else {
+                        @for row in &next {
+                            article.command-room-spotlight data-spotlight=(&row.ticket) {
+                                (row.status_pill())
+                                h3 { (&row.title) }
+                                p.review-meta { (&row.context) }
+                                p.command-room-reason {
+                                    @if let Some(title) = row.revision_title.as_ref().filter(|t| *t != &row.title) {
+                                        @if row.status == "Review code" { "The current revision, “" (title) "”, is waiting for a review decision." }
+                                        @else { "Revision: “" (title) "”. " (row.reason()) }
+                                    } @else { (row.reason()) }
                                 }
+                                @if let Some((href, _)) = &row.link { (button_link(row.action(), href, Some("command-room-action"))) }
+                                @if let Some(review) = &row.review { (review.render()) }
                             }
                         }
-                        @if next.len() > 1 {
-                            div.command-room-switcher hidden {
-                                div.command-room-queue-heading {
-                                    h3 { "Action queue" }
-                                    div.command-room-pager hidden {
-                                        button.btn type="button" data-size="sm" data-variant="outline" data-step="-1" aria-label="Previous queue page" { "←" }
-                                        span.review-meta data-page-label role="status" {}
-                                        button.btn type="button" data-size="sm" data-variant="outline" data-step="1" aria-label="Next queue page" { "→" }
-                                    }
-                                }
-                                div.command-room-gallery {
-                                    @for row in &next {
-                                        button type="button" data-pick=(&row.ticket) title=(&row.title) {
-                                            small { (row.status) }
-                                            strong { (&row.title) }
-                                            small.command-room-tile-context { (&row.context) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }))
+                    }
                 }
-                div data-room-panel="activity" {
-                    (card(Some("command-room-panel"), Some("command-room-activity"), html! {
-                        h2 id="command-room-activity" { "Room chat" }
-                        p.review-meta { "Recent activity · read-only" }
-                    }, html! {
-                        @if self.activity.is_empty() {
-                            p.command-room-panel-empty.review-meta { "No activity recorded yet." }
-                        } @else {
-                            ul.command-room-feed {
-                                @for item in self.activity.iter().rev() {
-                                    li data-event-id=(item.id) {
-                                        @let agent = item.harness.as_deref().map(crate::harness::Harness::from_client);
-                                        div.comment-avatar {
-                                            @if let Some(agent) = &agent { (agent.icon()) }
-                                            @else if item.reviewer.is_some() { (super::components::reviewer_icon()) }
-                                            @else { span.wordmark-icon aria-hidden="true" { "SF" } }
-                                        }
-                                        div.command-room-message {
-                                            div.command-room-event {
-                                                strong { (agent.as_ref().map(|a| a.name).or(item.reviewer.as_deref()).unwrap_or("Factory")) }
-                                                (super::timestamp(&item.at))
-                                            }
-                                            p { (&item.label) @if let Some(number) = item.number { " · v" (number) } }
-                                            @if let Some(href) = &item.href { a href=(href) { (&item.title) } }
-                                            @else { span { (&item.title) } }
-                                            @if let Some(model) = &item.model { p.review-meta { "Model · " (model) } }
-                                            @if !item.outcomes.is_empty() {
-                                                div.command-room-outcomes {
-                                                    @for (status, count) in &item.outcomes {
-                                                        @let state = match status.as_str() { "passed" => "approved", "failed" | "errored" => "blocked", _ => "waiting" };
-                                                        (badge(format!("{count} {status}"), "outline", Some(state)))
-                                                    }
-                                                }
-                                            }
-                                            p.review-meta { (&item.context) }
-                                        }
-                                    }
+                @if next.len() > 1 {
+                    div.command-room-switcher hidden {
+                        div.command-room-queue-heading {
+                            h3 { "Action queue" }
+                            div.command-room-pager hidden {
+                                button.btn type="button" data-size="sm" data-variant="outline" data-step="-1" aria-label="Previous queue page" { "←" }
+                                span.review-meta data-page-label role="status" {}
+                                button.btn type="button" data-size="sm" data-variant="outline" data-step="1" aria-label="Next queue page" { "→" }
+                            }
+                        }
+                        div.command-room-gallery {
+                            @for row in &next {
+                                button type="button" data-pick=(&row.ticket) title=(&row.title) {
+                                    small { (row.status) }
+                                    strong { (&row.title) }
+                                    small.command-room-tile-context { (&row.context) }
                                 }
                             }
                         }
-                    }))
+                    }
+                }
+            }))
+        }
+    }
+
+    fn render_activity(&self) -> Markup {
+        html! {
+            @if self.activity.is_empty() {
+                p.command-room-panel-empty.review-meta { "No activity recorded yet." }
+            } @else {
+                ul.command-room-messages {
+                    @for item in self.activity.iter().rev() {
+                        li data-event-id=(item.id) {
+                            @let agent = item.harness.as_deref().map(crate::harness::Harness::from_client);
+                            div.comment-avatar {
+                                @if let Some(agent) = &agent { (agent.icon()) }
+                                @else if item.reviewer.is_some() { (super::components::reviewer_icon()) }
+                                @else { span.wordmark-icon aria-hidden="true" { "SF" } }
+                            }
+                            div.command-room-message {
+                                div.command-room-event {
+                                    strong { (agent.as_ref().map(|a| a.name).or(item.reviewer.as_deref()).unwrap_or("Factory")) }
+                                    (super::timestamp(&item.at))
+                                }
+                                p { (&item.label) @if let Some(number) = item.number { " · v" (number) } }
+                                @if let Some(href) = &item.href { a href=(href) { (&item.title) } }
+                                @else { span { (&item.title) } }
+                                @if let Some(model) = &item.model { p.review-meta { "Model · " (model) } }
+                                @if !item.outcomes.is_empty() {
+                                    div.command-room-outcomes {
+                                        @for (status, count) in &item.outcomes {
+                                            @let state = match status.as_str() { "passed" => "approved", "failed" | "errored" => "blocked", _ => "waiting" };
+                                            (badge(format!("{count} {status}"), "outline", Some(state)))
+                                        }
+                                    }
+                                }
+                                p.review-meta { (&item.context) }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -338,14 +376,16 @@ impl Board {
                         h2 { (heading) " " (badge(rows.len(), "outline", None)) }
                         @if rows.is_empty() { p.command-room-empty.review-meta { (empty) } }
                         @for row in rows {
-                            (card(Some("command-room-session"), None, html! {
-                                (row.status_pill())
-                                h3 { (row.revision_title.as_ref().unwrap_or(&row.title)) }
-                                p.review-meta { (&row.context) }
-                            }, html! {
-                                @if let Some(detail) = &row.detail { p.review-meta { (detail) } }
-                                @if let Some((href, label)) = &row.link { (button_link(label, href, None)) }
-                            }))
+                            div data-workflow-ticket=(&row.ticket) data-workflow-status=(row.status) {
+                                (card(Some("command-room-session"), None, html! {
+                                    (row.status_pill())
+                                    h3 { (row.revision_title.as_ref().unwrap_or(&row.title)) }
+                                    p.review-meta { (&row.context) }
+                                }, html! {
+                                    @if let Some(detail) = &row.detail { p.review-meta { (detail) } }
+                                    @if let Some((href, label)) = &row.link { (button_link(label, href, None)) }
+                                }))
+                            }
                         }
                     }
                 }
@@ -612,6 +652,7 @@ mod tests {
         let sessions = [
             (Lane::Attention, "Review plan", "Newer approval"),
             (Lane::Active, "Code checks", "Still running"),
+            (Lane::Attention, "Ready to publish", "Reviewed code"),
             (Lane::Attention, "Review code", "Older approval"),
             (Lane::Attention, "Implementation blocked", "Unblock this"),
         ]
@@ -632,12 +673,13 @@ mod tests {
             sessions,
             activity: Vec::new(),
         }
-        .render()
+        .render_stage()
         .into_string();
         let positions = ["Unblock this", "Older approval", "Newer approval"]
             .map(|title| board.find(&format!("data-spotlight=\"{title}\"")).unwrap());
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(board.matches("data-pick=").count(), 3);
         assert!(!board.contains("Still running"));
+        assert!(!board.contains("Reviewed code"));
     }
 }

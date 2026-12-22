@@ -45,6 +45,10 @@ pub(crate) fn browser_router(
         .route("/command-room", get(command_room::page))
         .route("/command-room/events", get(command_room::events))
         .route(
+            "/command-room/chat",
+            get(command_room::chat::events).post(command_room::chat::send),
+        )
+        .route(
             "/assets/command-room.js",
             get(async || js(include_str!("assets/command-room.js"))),
         )

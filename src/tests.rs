@@ -3970,7 +3970,11 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     assert!(html.contains("Review &lt;this&gt;"));
     assert!(html.contains("data-harness=\"pi\"") && html.contains("test/model"));
     assert!(html.contains(&format!("href=\"/reviews/{version}\"")));
-    assert!(!html.contains("Awaiting submission"));
+    assert!(html.contains("aria-controls=\"room-workflows\""));
+    assert!(
+        html.contains("id=\"room-workflows\" aria-labelledby=\"room-workflows-heading\" hidden")
+    );
+    assert!(html.contains("Awaiting submission"));
     let list = app.clone().oneshot(request("/")?).await?;
     let list = String::from_utf8(to_bytes(list.into_body(), 100_000).await?.to_vec())?;
     assert!(list.contains("href=\"/\" aria-current=\"page\">List</a>"));
@@ -3999,7 +4003,11 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     };
     let (incoming, event) = next(stream).await?;
     stream = incoming;
-    assert!(event.contains("event: board") && !event.contains("Agent activity"));
+    assert!(event.contains("event: board") && event.contains("Agent activity"));
+    assert!(event.contains("id=\"room-workflows-update\""));
+    assert!(
+        event.contains("data-workflow-ticket=\"ticket-1\" data-workflow-status=\"Plan checks\"")
+    );
     let (board_stream, board_event) = next(live_board.into_body().into_data_stream()).await?;
     assert!(board_event.contains("Plan checks") && !board_event.contains("Recent activity"));
     assert!(event.contains("Plan submitted") && !event.contains("Review plan"));
@@ -4013,7 +4021,7 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     .await?;
     let (incoming, event) = next(stream).await?;
     stream = incoming;
-    assert!(event.contains("Review plan"));
+    assert!(event.contains("data-workflow-status=\"Review plan\""));
     assert!(event.contains("Plan v1 · <time"));
     assert!(event.contains("<dt>Checks</dt><dd class=\"command-room-outcomes\"><span class=\"badge\" data-state=\"approved\" data-variant=\"outline\">2 passed"));
     assert_eq!(event.matches("Plan checks finished").count(), 1);
@@ -4043,7 +4051,7 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     .await?;
     let (_, event) = next(stream).await?;
     assert!(event.contains("Implementation blocked") && event.contains("Missing test data"));
-    assert!(!event.contains("Review plan"));
+    assert!(!event.contains("data-workflow-status=\"Review plan\""));
     assert!(event.contains("Plan approved"));
     let blocked_pill = "class=\"status-pill\" data-state=\"blocked\">Implementation blocked</span>";
     assert!(event.contains(blocked_pill));
@@ -4052,7 +4060,7 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     assert!(board.contains(blocked_pill));
     let reloaded = app.clone().oneshot(request("/command-room")?).await?;
     let html = String::from_utf8(to_bytes(reloaded.into_body(), 100_000).await?.to_vec())?;
-    assert!(html.contains("Do next") && html.contains("Recent activity"));
+    assert!(html.contains("On stage") && html.contains("Recent activity"));
     assert!(html.contains("Plan checks finished") && html.contains("Plan approved"));
     assert!(html.contains("Europe/Amsterdam"));
     assert!(html.contains("2 passed") && html.contains("<strong>Reviewer</strong>"));
@@ -4090,7 +4098,8 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     let html = String::from_utf8(to_bytes(page.into_body(), 100_000).await?.to_vec())?;
     for room in [&html, &event] {
         assert!(room.contains("All caught up") && room.contains("Code approved"));
-        assert!(!room.contains("Ready to publish"));
+        assert!(room.contains("data-workflow-status=\"Ready to publish\""));
+        assert!(!room.contains("data-spotlight=\"ticket-1\""));
     }
     let board = app.oneshot(request("/workflows")?).await?;
     let html = String::from_utf8(to_bytes(board.into_body(), 100_000).await?.to_vec())?;
@@ -4599,5 +4608,94 @@ IFS= read -r end || exit 0
     assert_eq!(version.decision, Decision::Pending);
     assert_eq!(version.checks[0].status, Status::Failed);
     assert_eq!(version.checks[0].findings.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn command_room_chat_validates_persists_and_streams_messages() -> anyhow::Result<()> {
+    use futures_util::StreamExt;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("chat.db");
+    let db = Store::open(path.clone())?;
+    let app = web::router(
+        db.clone(),
+        vec!["localhost".into()],
+        Some("Room reviewer".into()),
+    );
+    let get = |path| {
+        Request::builder()
+            .uri(path)
+            .header("host", "localhost")
+            .body(Body::empty())
+    };
+    let send = |body: String, origin| {
+        Request::builder()
+            .method("POST")
+            .uri("/command-room/chat")
+            .header("host", "localhost")
+            .header("origin", origin)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("accept", "text/plain")
+            .body(Body::from(body))
+    };
+    for (body, origin, status) in [
+        (
+            "body=+%0A+".into(),
+            "http://localhost",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            format!("body={}", "a".repeat(2001)),
+            "http://localhost",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            "body=blocked".into(),
+            "http://elsewhere",
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        assert_eq!(
+            app.clone().oneshot(send(body, origin)?).await?.status(),
+            status
+        );
+    }
+    let read_only = web::router(db, vec!["localhost".into()], None);
+    assert_eq!(
+        read_only
+            .oneshot(send("body=blocked".into(), "http://localhost")?)
+            .await?
+            .status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let response = app.clone().oneshot(get("/command-room/chat")?).await?;
+    let mut stream = response.into_body().into_data_stream();
+    let initial = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await?
+        .unwrap()?;
+    assert!(std::str::from_utf8(&initial)?.contains("No messages yet"));
+    let response = app
+        .oneshot(send(
+            "body=+Hello+%3Croom%3E+&author=Impostor".into(),
+            "http://localhost",
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let update = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await?
+        .unwrap()?;
+    let update = std::str::from_utf8(&update)?;
+    assert!(update.contains("event: chat") && update.contains("Hello &lt;room&gt;"));
+    assert!(update.contains("Room reviewer") && !update.contains("Impostor"));
+
+    let reopened = web::router(Store::open(path)?, vec!["localhost".into()], None);
+    let page = reopened.oneshot(get("/command-room")?).await?;
+    let page = to_bytes(page.into_body(), 100_000).await?;
+    let page = std::str::from_utf8(&page)?;
+    assert!(page.contains("Hello &lt;room&gt;") && page.contains("Chat is read-only"));
+    assert!(!page.contains("name=\"body\""));
     Ok(())
 }

@@ -429,6 +429,7 @@ impl Store {
             include_str!("migrations/review_parity.sql"),
             include_str!("migrations/plan_finding_dismissals.sql"),
             include_str!("migrations/approval_feedback.sql"),
+            include_str!("migrations/command_room_chat.sql"),
         ];
         if !(0..=migrations.len() as i64).contains(&version) {
             anyhow::bail!("Unsupported plan database version {version}");
