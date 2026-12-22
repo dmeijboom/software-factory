@@ -33,8 +33,8 @@ pub(super) async fn page(
     State(db): State<Store>,
     Extension(reviewer): Extension<Option<String>>,
 ) -> Result<Html<String>, WebError> {
-    let room = snapshot(&db, false).await?;
-    let messages = chat::snapshot(&db).await?;
+    let room = snapshot(&db).await?;
+    let feed = chat::snapshot(&db).await?;
     Ok(review_layout(
         "Command Room",
         html! {
@@ -56,21 +56,13 @@ pub(super) async fn page(
                         svg viewBox="0 0 24 24" aria-hidden="true" { rect x="3" y="4" width="18" height="16" rx="2" {} path d="M9 4v16m6-16v16" {} }
                         span { "Board" }
                     }
-                    button.btn data-variant="outline" type="button" data-room-view="chat" aria-controls="room-chat" aria-pressed="true" hidden {
+                    button.btn data-variant="outline" type="button" data-room-chat aria-controls="room-chat" aria-pressed="true" hidden {
                         svg viewBox="0 0 24 24" aria-hidden="true" { path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.5-4A8.5 8.5 0 1 1 21 11.5Z" {} }
                         "Chat"
                     }
-                    button.btn data-variant="outline" type="button" data-room-view="activity" aria-controls="room-activity" aria-pressed="false" hidden {
-                        svg viewBox="0 0 24 24" aria-hidden="true" { path d="M3 12h4l3-7 4 14 3-7h4" {} }
-                        "Activity"
-                    }
                 }
                 aside.command-room-dock aria-label="Room conversation" {
-                    (chat::panel(&messages, reviewer.as_deref()))
-                    section.card.command-room-panel id="room-activity" aria-labelledby="command-room-activity" {
-                        header { h2 id="command-room-activity" { "Factory activity" } p.review-meta { "Recent activity" } }
-                        div.command-room-feed id="room-activity-feed" { (room.render_activity()) }
-                    }
+                    (chat::panel(&feed, reviewer.as_deref()))
                 }
             }
         },
@@ -80,7 +72,7 @@ pub(super) async fn page(
 }
 
 pub(super) async fn workflow_page(State(db): State<Store>) -> Result<Html<String>, WebError> {
-    let board = snapshot(&db, true).await?.render_workflows();
+    let board = snapshot(&db).await?.render_workflows();
     Ok(review_layout(
         "Reviews · Board",
         html! {
@@ -124,7 +116,7 @@ pub(super) async fn events(
         move |(db, mut timer, mut previous)| async move {
             loop {
                 timer.tick().await;
-                let board = match snapshot(&db, view.board).await {
+                let board = match snapshot(&db).await {
                     Ok(board) => board,
                     Err(error) => {
                         eprintln!("Command Room update failed: {error}");
@@ -150,7 +142,6 @@ pub(super) async fn events(
 #[derive(PartialEq)]
 struct Board {
     sessions: Vec<Session>,
-    activity: Vec<Activity>,
 }
 
 #[derive(PartialEq)]
@@ -168,16 +159,11 @@ struct Activity {
     number: Option<i64>,
 }
 
-async fn snapshot(db: &Store, board: bool) -> Result<Board, Error> {
-    db.run(move |conn| {
+async fn snapshot(db: &Store) -> Result<Board, Error> {
+    db.run(|conn| {
         let tx = conn.transaction()?;
         Ok(Board {
             sessions: sessions(&tx)?,
-            activity: if board {
-                Vec::new()
-            } else {
-                activity(&tx, None)?
-            },
         })
     })
     .await
@@ -256,7 +242,6 @@ impl Board {
         html! {
             (self.render_stage())
             template id="room-workflows-update" { (self.render_workflows()) }
-            template id="room-activity-update" { (self.render_activity()) }
         }
     }
 
@@ -323,46 +308,6 @@ impl Board {
         }
     }
 
-    fn render_activity(&self) -> Markup {
-        html! {
-            @if self.activity.is_empty() {
-                p.command-room-panel-empty.review-meta { "No activity recorded yet." }
-            } @else {
-                ul.command-room-messages {
-                    @for item in self.activity.iter().rev() {
-                        li data-event-id=(item.id) {
-                            @let agent = item.harness.as_deref().map(crate::harness::Harness::from_client);
-                            div.comment-avatar {
-                                @if let Some(agent) = &agent { (agent.icon()) }
-                                @else if item.reviewer.is_some() { (super::components::reviewer_icon()) }
-                                @else { span.wordmark-icon aria-hidden="true" { "SF" } }
-                            }
-                            div.command-room-message {
-                                div.command-room-event {
-                                    strong { (agent.as_ref().map(|a| a.name).or(item.reviewer.as_deref()).unwrap_or("Factory")) }
-                                    (super::timestamp(&item.at))
-                                }
-                                p { (&item.label) @if let Some(number) = item.number { " · v" (number) } }
-                                @if let Some(href) = &item.href { a href=(href) { (&item.title) } }
-                                @else { span { (&item.title) } }
-                                @if let Some(model) = &item.model { p.review-meta { "Model · " (model) } }
-                                @if !item.outcomes.is_empty() {
-                                    div.command-room-outcomes {
-                                        @for (status, count) in &item.outcomes {
-                                            @let state = match status.as_str() { "passed" => "approved", "failed" | "errored" => "blocked", _ => "waiting" };
-                                            (badge(format!("{count} {status}"), "outline", Some(state)))
-                                        }
-                                    }
-                                }
-                                p.review-meta { (&item.context) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     fn render_workflows(&self) -> Markup {
         html! {
             div.command-room-grid data-room-panel="workflows" {
@@ -388,6 +333,41 @@ impl Board {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+impl Activity {
+    fn render(&self) -> Markup {
+        html! {
+            li data-entry=(format!("activity-{}", self.id)) {
+                @let agent = self.harness.as_deref().map(crate::harness::Harness::from_client);
+                div.comment-avatar {
+                    @if let Some(agent) = &agent { (agent.icon()) }
+                    @else if self.reviewer.is_some() { (super::components::reviewer_icon()) }
+                    @else { span.wordmark-icon aria-hidden="true" { "SF" } }
+                }
+                div.command-room-message.command-room-activity-message {
+                    div.command-room-event {
+                        strong { (agent.as_ref().map(|a| a.name).or(self.reviewer.as_deref()).unwrap_or("Factory")) }
+                        span.review-meta { "Activity" }
+                        (super::timestamp(&self.at))
+                    }
+                    p { (&self.label) @if let Some(number) = self.number { " · v" (number) } }
+                    @if let Some(href) = &self.href { a href=(href) { (&self.title) } }
+                    @else { span { (&self.title) } }
+                    @if let Some(model) = &self.model { p.review-meta { "Model · " (model) } }
+                    @if !self.outcomes.is_empty() {
+                        div.command-room-outcomes {
+                            @for (status, count) in &self.outcomes {
+                                @let state = match status.as_str() { "passed" => "approved", "failed" | "errored" => "blocked", _ => "waiting" };
+                                (badge(format!("{count} {status}"), "outline", Some(state)))
+                            }
+                        }
+                    }
+                    p.review-meta { (&self.context) }
                 }
             }
         }
@@ -669,12 +649,7 @@ mod tests {
             link: None,
         })
         .collect();
-        let board = Board {
-            sessions,
-            activity: Vec::new(),
-        }
-        .render_stage()
-        .into_string();
+        let board = Board { sessions }.render_stage().into_string();
         let positions = ["Unblock this", "Older approval", "Newer approval"]
             .map(|title| board.find(&format!("data-spotlight=\"{title}\"")).unwrap());
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));

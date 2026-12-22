@@ -1268,6 +1268,7 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 .command-room-outcomes { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .125rem; }
 .command-room-message .review-meta { font-size: .75rem; margin-top: .125rem; }
 .command-room-message { background: var(--muted); padding: .35rem .75rem; line-height: 1.3; border-radius: .75rem .75rem .75rem .15rem; font-size: .875rem; }
+.command-room-activity-message { background: var(--background); border: 1px solid var(--border); }
 .command-room-event { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; font-size: .75rem; }
 .command-room-event strong { font-size: .875rem; }
 .command-room-event time { font-size: .75rem; color: var(--muted-foreground); margin-left: auto; }

@@ -4010,7 +4010,7 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     );
     let (board_stream, board_event) = next(live_board.into_body().into_data_stream()).await?;
     assert!(board_event.contains("Plan checks") && !board_event.contains("Recent activity"));
-    assert!(event.contains("Plan submitted") && !event.contains("Review plan"));
+    assert!(!event.contains("Plan submitted") && !event.contains("Review plan"));
     db.run(move |conn| {
         conn.execute(
             "UPDATE checks SET status = 'passed' WHERE plan_version_id = ?1",
@@ -4024,8 +4024,7 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     assert!(event.contains("data-workflow-status=\"Review plan\""));
     assert!(event.contains("Plan v1 · <time"));
     assert!(event.contains("<dt>Checks</dt><dd class=\"command-room-outcomes\"><span class=\"badge\" data-state=\"approved\" data-variant=\"outline\">2 passed"));
-    assert_eq!(event.matches("Plan checks finished").count(), 1);
-    assert!(event.contains("data-event-id=\"1\"") && event.contains("data-event-id=\"2\""));
+    assert!(!event.contains("Plan checks finished"));
     let (_, board_event) = next(board_stream).await?;
     assert!(board_event.contains("Review plan") && !board_event.contains("Plan checks finished"));
     db.run(move |conn| {
@@ -4052,7 +4051,7 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     let (_, event) = next(stream).await?;
     assert!(event.contains("Implementation blocked") && event.contains("Missing test data"));
     assert!(!event.contains("data-workflow-status=\"Review plan\""));
-    assert!(event.contains("Plan approved"));
+    assert!(!event.contains("Plan approved"));
     let blocked_pill = "class=\"status-pill\" data-state=\"blocked\">Implementation blocked</span>";
     assert!(event.contains(blocked_pill));
     let board = app.clone().oneshot(request("/workflows")?).await?;
@@ -4060,8 +4059,9 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     assert!(board.contains(blocked_pill));
     let reloaded = app.clone().oneshot(request("/command-room")?).await?;
     let html = String::from_utf8(to_bytes(reloaded.into_body(), 100_000).await?.to_vec())?;
-    assert!(html.contains("On stage") && html.contains("Recent activity"));
-    assert!(html.contains("Plan checks finished") && html.contains("Plan approved"));
+    assert!(html.contains("On stage") && html.contains("Messages and Factory activity"));
+    assert_eq!(html.matches("Plan checks finished").count(), 1);
+    assert!(html.contains("Plan approved") && html.contains("data-entry=\"activity-2\""));
     assert!(html.contains("Europe/Amsterdam"));
     assert!(html.contains("2 passed") && html.contains("<strong>Reviewer</strong>"));
     db.run(move |conn| {
@@ -4097,10 +4097,11 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     let page = app.clone().oneshot(request("/command-room")?).await?;
     let html = String::from_utf8(to_bytes(page.into_body(), 100_000).await?.to_vec())?;
     for room in [&html, &event] {
-        assert!(room.contains("All caught up") && room.contains("Code approved"));
+        assert!(room.contains("All caught up"));
         assert!(room.contains("data-workflow-status=\"Ready to publish\""));
         assert!(!room.contains("data-spotlight=\"ticket-1\""));
     }
+    assert!(html.contains("Code approved") && !event.contains("Code approved"));
     let board = app.oneshot(request("/workflows")?).await?;
     let html = String::from_utf8(to_bytes(board.into_body(), 100_000).await?.to_vec())?;
     assert!(html.contains("Ready to publish") && html.contains("Fix &lt;edge&gt;"));
@@ -4612,7 +4613,8 @@ IFS= read -r end || exit 0
 }
 
 #[tokio::test]
-async fn command_room_chat_validates_persists_and_streams_messages() -> anyhow::Result<()> {
+async fn command_room_chat_validates_persists_and_streams_the_combined_timeline()
+-> anyhow::Result<()> {
     use futures_util::StreamExt;
     use std::time::Duration;
 
@@ -4662,7 +4664,7 @@ async fn command_room_chat_validates_persists_and_streams_messages() -> anyhow::
             status
         );
     }
-    let read_only = web::router(db, vec!["localhost".into()], None);
+    let read_only = web::router(db.clone(), vec!["localhost".into()], None);
     assert_eq!(
         read_only
             .oneshot(send("body=blocked".into(), "http://localhost")?)
@@ -4676,7 +4678,16 @@ async fn command_room_chat_validates_persists_and_streams_messages() -> anyhow::
     let initial = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await?
         .unwrap()?;
-    assert!(std::str::from_utf8(&initial)?.contains("No messages yet"));
+    assert!(std::str::from_utf8(&initial)?.contains("No messages or activity yet"));
+    let version = db.run(|conn| {
+        let version = submit(conn, submission("chat-timeline", None, "A plan"))?.version;
+        conn.execute("UPDATE command_room_activity SET occurred_at = '2000-01-01 00:00:00' WHERE plan_id = ?1", [version])?;
+        Ok(version)
+    }).await?;
+    let activity = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await?
+        .unwrap()?;
+    assert!(std::str::from_utf8(&activity)?.contains("Plan submitted"));
     let response = app
         .oneshot(send(
             "body=+Hello+%3Croom%3E+&author=Impostor".into(),
@@ -4690,12 +4701,33 @@ async fn command_room_chat_validates_persists_and_streams_messages() -> anyhow::
     let update = std::str::from_utf8(&update)?;
     assert!(update.contains("event: chat") && update.contains("Hello &lt;room&gt;"));
     assert!(update.contains("Room reviewer") && !update.contains("Impostor"));
+    assert!(
+        update.find("data-entry=\"activity-1\"").unwrap()
+            < update.find("data-entry=\"message-1\"").unwrap()
+    );
+
+    db.run(move |conn| {
+        store::decide(
+            conn,
+            version,
+            Decision::Approved { feedback: None },
+            "Reviewer",
+        )?;
+        Ok(())
+    })
+    .await?;
+    let activity = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await?
+        .unwrap()?;
+    let activity = std::str::from_utf8(&activity)?;
+    assert!(activity.contains("Plan approved") && activity.contains("Hello &lt;room&gt;"));
 
     let reopened = web::router(Store::open(path)?, vec!["localhost".into()], None);
     let page = reopened.oneshot(get("/command-room")?).await?;
     let page = to_bytes(page.into_body(), 100_000).await?;
     let page = std::str::from_utf8(&page)?;
     assert!(page.contains("Hello &lt;room&gt;") && page.contains("Chat is read-only"));
-    assert!(!page.contains("name=\"body\""));
+    assert!(!page.contains("name=\"body\"") && !page.contains("room-activity-feed"));
+    assert!(page.contains("Plan submitted") && page.contains("Plan approved"));
     Ok(())
 }

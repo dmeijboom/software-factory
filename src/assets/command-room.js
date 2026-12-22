@@ -6,10 +6,10 @@ const workflowScroll = workflows?.querySelector('.command-room-workflow-scroll')
 const boardToggle = document.querySelector('[data-room-board]');
 const wideRoom = matchMedia('(min-width: 56rem)');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-const activity = document.querySelector('#room-activity-feed');
+const chatToggle = document.querySelector('[data-room-chat]');
+const chatPanel = document.querySelector('#room-chat');
 const chat = document.querySelector('#room-chat-feed');
-const controls = [...document.querySelectorAll('[data-room-view]')];
-let view = 'chat';
+let chatOpen = false;
 let boardLive = false;
 let chatLive = false;
 
@@ -29,73 +29,69 @@ function enter(element, direction = 'Y', distance = 6) {
   ], { duration: 180, easing: 'ease-out' });
 }
 
-function showDock(next, animate = false) {
-  view = next;
-  room.classList.toggle('command-room-dock-closed', !view);
-  for (const control of controls) {
-    const open = control.dataset.roomView === view;
-    control.setAttribute('aria-pressed', String(open));
-    const panel = document.getElementById(control.getAttribute('aria-controls'));
-    panel.hidden = !open;
-    if (open) {
-      const feed = panel.querySelector('.command-room-feed');
-      feed.scrollTop = feed.scrollHeight;
-      if (animate) enter(panel, 'X', 8);
-    }
+function showDock(open, animate = false) {
+  chatOpen = open;
+  room.classList.toggle('command-room-dock-closed', !open);
+  chatToggle.setAttribute('aria-pressed', String(open));
+  chatPanel.hidden = !open;
+  if (open) {
+    chat.scrollTop = chat.scrollHeight;
+    if (animate) enter(chatPanel, 'X', 8);
   }
   updateBoardControl();
-  if (animate && !view && !wideRoom.matches) enter(workflows.hidden ? board : workflows);
+  if (animate && !open && !wideRoom.matches) enter(workflows.hidden ? board : workflows);
 }
 function updateBoardControl() {
-  boardToggle.setAttribute('aria-pressed', String(!workflows.hidden && (!view || wideRoom.matches)));
+  boardToggle.setAttribute('aria-pressed', String(!workflows.hidden && (!chatOpen || wideRoom.matches)));
 }
 if (room) {
   boardToggle.hidden = false;
   boardToggle.addEventListener('click', () => {
-    const open = workflows.hidden || (!wideRoom.matches && Boolean(view));
+    const open = workflows.hidden || (!wideRoom.matches && chatOpen);
     workflows.hidden = !open;
     board.hidden = open;
-    if (!wideRoom.matches && view) showDock(null);
+    if (!wideRoom.matches && chatOpen) showDock(false);
     else updateBoardControl();
     enter(open ? workflows : board);
   });
-  for (const control of controls) {
-    control.hidden = false;
-    control.addEventListener('click', () => {
-      showDock(view === control.dataset.roomView ? null : control.dataset.roomView, true);
-    });
-  }
+  chatToggle.hidden = false;
+  chatToggle.addEventListener('click', () => showDock(!chatOpen, true));
   wideRoom.addEventListener('change', updateBoardControl);
   room.dataset.roomReady = '';
-  showDock(location.hash === '#room-chat' || wideRoom.matches ? view : null);
+  showDock(location.hash === '#room-chat' || wideRoom.matches);
 }
 
-function updateFeed(feed, content, append = false) {
-  const list = feed.querySelector('ul');
-  const incoming = content.querySelector('ul');
-  const last = BigInt(list?.lastElementChild?.dataset.eventId ?? 0);
-  const top = feed.scrollTop;
-  const followLatest = feed.scrollHeight - feed.clientHeight - top < 2;
-  if (append && list && incoming) {
-    const first = BigInt(incoming.firstElementChild.dataset.eventId);
-    const anchor = [...list.children].find(item => BigInt(item.dataset.eventId) >= first);
-    const offset = anchor?.offsetTop;
-    while (list.firstElementChild && BigInt(list.firstElementChild.dataset.eventId) < first) {
-      list.firstElementChild.remove();
-    }
-    for (const item of [...incoming.children]) {
-      if (BigInt(item.dataset.eventId) <= last) continue;
-      item.classList.add('command-room-arrival');
-      list.append(item);
-    }
-    feed.scrollTop = followLatest ? feed.scrollHeight : top - (offset ?? 0) + (anchor?.offsetTop ?? 0);
-  } else {
-    for (const item of incoming?.children ?? []) {
-      if (BigInt(item.dataset.eventId) > last) item.classList.add('command-room-arrival');
-    }
-    feed.replaceChildren(content);
-    feed.scrollTop = followLatest ? feed.scrollHeight : top;
+function updateFeed(content) {
+  const list = chat.querySelector('ul');
+  const incoming = [...content.querySelector('ul').children];
+  const keys = new Set(incoming.map(item => item.dataset.entry));
+  const existing = new Map([...list.children].map(item => [item.dataset.entry, item]));
+  const followLatest = chat.scrollHeight - chat.clientHeight - chat.scrollTop < 2;
+  const anchor = [...list.children].find(item => keys.has(item.dataset.entry) &&
+    item.getBoundingClientRect().bottom > chat.getBoundingClientRect().top);
+  const offset = anchor?.getBoundingClientRect().top;
+  for (const [key, item] of existing) {
+    if (!keys.has(key)) item.remove();
   }
+  // Reuse entries so the log announces only arrivals and focused links stay in place.
+  let cursor = list.firstElementChild;
+  for (const item of incoming) {
+    const current = existing.get(item.dataset.entry);
+    if (!current) item.classList.add('command-room-arrival');
+    else if (item.dataset.entry.startsWith('activity-')) {
+      const time = item.querySelector('time');
+      const shownTime = current.querySelector('time');
+      if (time && shownTime?.dateTime === time.dateTime) time.textContent = shownTime.textContent;
+      if (item.innerHTML !== current.innerHTML) current.replaceChildren(...item.childNodes);
+    }
+    if (current && current === cursor) cursor = cursor.nextElementSibling;
+    else list.insertBefore(current ?? item, cursor);
+  }
+  chat.querySelector('.command-room-panel-empty')?.remove();
+  const empty = content.querySelector('.command-room-panel-empty');
+  if (empty) chat.prepend(empty);
+  if (followLatest) chat.scrollTop = chat.scrollHeight;
+  else if (anchor) chat.scrollTop += anchor.getBoundingClientRect().top - offset;
 }
 
 function fragment(markup) {
@@ -109,7 +105,7 @@ if (chat) {
   messages.addEventListener('chat', ({ data }) => {
     chatLive = true;
     showConnection();
-    updateFeed(chat, fragment(data), true);
+    updateFeed(fragment(data));
   });
   messages.onerror = () => { chatLive = false; showConnection(); };
   const form = document.querySelector('form.command-room-compose');
@@ -205,7 +201,7 @@ events.addEventListener('board', ({ data }) => {
   if (data === previous) return;
   previous = data;
   const active = document.activeElement;
-  const region = [board, activity, workflowScroll].find(panel => panel?.contains(active));
+  const region = [board, workflowScroll].find(panel => panel?.contains(active));
   const focused = region && active.href;
   const label = focused && active.textContent;
   const pick = active.dataset.pick;
@@ -213,14 +209,6 @@ events.addEventListener('board', ({ data }) => {
   const ticket = selected;
   const focusScroll = board.querySelector('.command-room-focus')?.scrollTop;
   const update = fragment(data);
-  const activityUpdate = update.querySelector('#room-activity-update');
-  if (activity && activityUpdate) {
-    if (activityUpdate.innerHTML !== activity.dataset.snapshot) {
-      activity.dataset.snapshot = activityUpdate.innerHTML;
-      updateFeed(activity, activityUpdate.content);
-    }
-    activityUpdate.remove();
-  }
   const workflowUpdate = update.querySelector('#room-workflows-update');
   if (workflowScroll && workflowUpdate) {
     if (workflowUpdate.innerHTML !== workflowScroll.dataset.snapshot) {

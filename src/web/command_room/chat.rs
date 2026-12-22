@@ -24,12 +24,30 @@ pub(super) struct Message {
     sent_at: String,
 }
 
-pub(super) async fn snapshot(db: &Store) -> Result<Vec<Message>, Error> {
+#[derive(PartialEq)]
+pub(super) enum Entry {
+    Message(Message),
+    Activity(super::Activity),
+}
+
+impl Entry {
+    fn timestamp(&self) -> &str {
+        match self {
+            Self::Message(message) => &message.sent_at,
+            Self::Activity(activity) => &activity.at,
+        }
+    }
+}
+
+pub(super) async fn snapshot(db: &Store) -> Result<Vec<Entry>, Error> {
     db.run(|conn| {
-        let mut query = conn.prepare(
+        let tx = conn.transaction()?;
+        let mut feed: Vec<_> = super::activity(&tx, None)?
+            .into_iter().rev().map(Entry::Activity).collect();
+        let mut query = tx.prepare(
             "SELECT id, author, body, sent_at FROM command_room_messages ORDER BY id DESC LIMIT 100",
         )?;
-        let mut messages = query
+        let messages = query
             .query_map([], |row| Ok(Message {
                 id: row.get(0)?,
                 author: row.get(1)?,
@@ -37,20 +55,21 @@ pub(super) async fn snapshot(db: &Store) -> Result<Vec<Message>, Error> {
                 sent_at: row.get(3)?,
             }))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        messages.reverse();
-        Ok(messages)
+        feed.extend(messages.into_iter().rev().map(Entry::Message));
+        feed.sort_by(|left, right| left.timestamp().cmp(right.timestamp()));
+        Ok(feed)
     }).await
 }
 
-pub(super) fn panel(messages: &[Message], reviewer: Option<&str>) -> Markup {
+pub(super) fn panel(feed: &[Entry], reviewer: Option<&str>) -> Markup {
     html! {
         section.card.command-room-panel.command-room-chat id="room-chat" aria-labelledby="room-chat-heading" {
             header {
                 h2 id="room-chat-heading" { "Room chat" }
-                p.review-meta { "Shared with everyone in this Factory" }
+                p.review-meta { "Messages and Factory activity" }
             }
-            div.command-room-feed id="room-chat-feed" role="log" aria-label="Chat messages" data-events="/command-room/chat" {
-                (render(messages))
+            div.command-room-feed id="room-chat-feed" role="log" aria-label="Room timeline" data-events="/command-room/chat" {
+                (render(feed))
             }
             @if let Some(reviewer) = reviewer {
                 form.command-room-compose method="post" action="/command-room/chat" {
@@ -68,21 +87,25 @@ pub(super) fn panel(messages: &[Message], reviewer: Option<&str>) -> Markup {
     }
 }
 
-fn render(messages: &[Message]) -> Markup {
+fn render(feed: &[Entry]) -> Markup {
     html! {
-        @if messages.is_empty() {
-            p.command-room-panel-empty.review-meta { "No messages yet. Start the conversation." }
-        } @else {
-            ul.command-room-messages {
-                @for message in messages {
-                    li data-event-id=(message.id) {
-                        div.comment-avatar { (reviewer_icon()) }
-                        div.command-room-message {
-                            div.command-room-event {
-                                strong { (&message.author) }
-                                (crate::web::timestamp(&message.sent_at))
+        @if feed.is_empty() {
+            p.command-room-panel-empty.review-meta { "No messages or activity yet." }
+        }
+        ul.command-room-messages {
+            @for entry in feed {
+                @match entry {
+                    Entry::Activity(activity) => { (activity.render()) }
+                    Entry::Message(message) => {
+                        li data-entry=(format!("message-{}", message.id)) {
+                            div.comment-avatar { (reviewer_icon()) }
+                            div.command-room-message {
+                                div.command-room-event {
+                                    strong { (&message.author) }
+                                    (crate::web::timestamp(&message.sent_at))
+                                }
+                                p.command-room-chat-text { (&message.body) }
                             }
-                            p.command-room-chat-text { (&message.body) }
                         }
                     }
                 }
@@ -140,19 +163,18 @@ pub(crate) async fn events(
         |(db, mut timer, previous)| async move {
             loop {
                 timer.tick().await;
-                let messages = match snapshot(&db).await {
+                let feed = match snapshot(&db).await {
                     Ok(messages) => messages,
                     Err(error) => {
                         eprintln!("Command Room chat update failed: {error}");
                         return None;
                     }
                 };
-                let latest = messages.last().map_or(0, |message| message.id);
-                if previous != Some(latest) {
+                if previous.as_ref() != Some(&feed) {
                     let update = Event::default()
                         .event("chat")
-                        .data(render(&messages).into_string());
-                    return Some((Ok(update), (db, timer, Some(latest))));
+                        .data(render(&feed).into_string());
+                    return Some((Ok(update), (db, timer, Some(feed))));
                 }
             }
         },
