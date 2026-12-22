@@ -109,13 +109,17 @@ pub(super) async fn page(
                         form method="dialog" { button.btn type="submit" data-variant="outline" autofocus { "Close" } }
                     }
                     div.command-room-preview-content {}
-                    footer { (button_link("Open full review", "/", Some("command-room-full-review"))) }
+                    footer { (full_review_link("/")) }
                 }
             }
         },
         false,
         "Command Room",
     ))
+}
+
+fn full_review_link(href: &str) -> Markup {
+    html! { a.command-room-full-review.command-room-review-link href=(href) { span.command-room-review-link-label { "Open full review" } span aria-hidden="true" { "→" } } }
 }
 
 pub(super) async fn workflow_page(State(db): State<Store>) -> Result<Html<String>, WebError> {
@@ -335,7 +339,7 @@ impl Board {
                                         div.command-room-review-links {
                                             @if let Some(review) = &row.review {
                                                 (button_link(if review.kind == "Plan" { "View plan" } else { "View changes" }, href, Some("command-room-action")))
-                                                (button_link("Open full review", href, Some("command-room-full-review")))
+                                                (full_review_link(href))
                                             } @else { (button_link(row.action(), href, Some("command-room-action command-room-full-review"))) }
                                         }
                                         @if let Some(review) = &row.review {

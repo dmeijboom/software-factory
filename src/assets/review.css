@@ -1527,6 +1527,12 @@ main.shell:has(> .file-browser) > :not(.file-browser) { flex-shrink: 0; }
 .command-room-next-panel > .command-room-focus { align-items: safe center; container-type: inline-size; }
 .command-room-spotlight:not(.command-room-idle) { padding: clamp(1rem, 2.5vw, 2rem); }
 .command-room-review-links, .command-room-decision-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
+.command-room-review-links { align-items: end; column-gap: .875rem; }
+.command-room-review-links .command-room-action,
+.command-room-review-link { min-height: 2.75rem; font-size: .9375rem; line-height: 1.25rem; }
+.command-room-review-link { display: inline-flex; align-items: center; color: var(--muted-foreground); }
+.command-room-review-link:hover { color: var(--foreground); }
+.command-room-review-link-label { text-decoration: underline; text-underline-offset: .15em; }
 .command-room-spotlight .command-room-review-summary {
   display: grid;
   gap: .75rem;
@@ -1545,7 +1551,7 @@ main.shell:has(> .file-browser) > :not(.file-browser) { flex-shrink: 0; }
 @container (min-width: 46rem) {
   .command-room-spotlight:has(> .command-room-decision) {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(15rem, 19rem);
+    grid-template-columns: minmax(0, 1fr) minmax(17rem, 22rem);
     align-items: start;
     gap: 1.25rem;
   }
@@ -1556,7 +1562,7 @@ main.shell:has(> .file-browser) > :not(.file-browser) { flex-shrink: 0; }
     border-inline-start: 1px solid var(--border);
   }
 }
-.command-room-decision textarea { resize: vertical; }
+.command-room-decision textarea { min-height: 8rem; resize: vertical; }
 .command-room-decision-buttons .btn { flex: 1 1 auto; min-height: 2.75rem; }
 [data-room-decision-error] { color: var(--danger-ink); }
 #room-decision-status:not(:empty) {
@@ -1584,6 +1590,13 @@ main.shell:has(> .file-browser) > :not(.file-browser) { flex-shrink: 0; }
   overflow: clip;
 }
 .command-room-preview[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+@media (prefers-reduced-motion: no-preference) {
+  .command-room-preview[open] { animation: command-room-preview-in 180ms ease-out; }
+  @keyframes command-room-preview-in {
+    from { opacity: 0; transform: translateY(.375rem); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
 .command-room-preview::backdrop { background: rgb(0 0 0 / .55); }
 .command-room-preview > header, .command-room-preview > footer { padding: .75rem var(--room-inset); }
 .command-room-preview > header { display: flex; justify-content: space-between; gap: .75rem; align-items: start; border-bottom: 1px solid var(--border); }

@@ -85,7 +85,7 @@ pub(super) fn decision_form(
             @else if !can_approve { p.review-meta { "Approval requires a Git-bound plan." } }
             label.field {
                 span.label { "Feedback" }
-                textarea.textarea name="feedback" rows="2" maxlength="4096" placeholder=(if notes_required { "Optional for approval; required to request changes" } else { "Optional feedback" }) {}
+                textarea.textarea name="feedback" rows="5" maxlength="4096" placeholder=(if notes_required { "Optional for approval; required to request changes" } else { "Optional feedback" }) {}
             }
             div.command-room-decision-buttons {
                 button.btn type="submit" name="decision" value="changes" data-variant="outline" disabled[!has_reviewer] { "Request changes" }
