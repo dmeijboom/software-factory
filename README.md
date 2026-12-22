@@ -25,6 +25,16 @@ This runs the [local Codex workflow](nix/fabro/codex.fabro.in) directly in that 
 
 If a process manager started before Fabro was added is still running, use `devenv shell -- fabro-local` to start Fabro in the foreground without interrupting Factory. Stop it with Ctrl+C before starting a new process manager that includes Fabro.
 
+### Plan a ticket with human review
+
+In a devenv shell, save the ticket title, description, constraints, and acceptance criteria as a Markdown brief. It can be copied from Kaneo; Fabro does not fetch or update the ticket. From the target Git worktree, run:
+
+```sh
+fabro-plan /path/to/ticket.md
+```
+
+Open the printed Fabro run URL. Codex inspects the worktree read-only and presents the full Markdown draft, with the Factory-style TL;DR and design choices, at the review gate. Type feedback to request a new draft, choose **Approve plan** to finish, or cancel the run to reject it. This workflow does not implement the plan, publish anything, or create a review in Factory.
+
 ## Start the review server
 
 From this repository:

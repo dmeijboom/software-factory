@@ -54,6 +54,15 @@ let
     cp ${codexGraph} "$out/codex.fabro"
     cp ${./fabro/codex.toml} "$out/codex.toml"
   '';
+  planGraph = pkgs.replaceVars ./fabro/plan.fabro.in {
+    codexAcp = "${codexAcp}/bin/codex-acp";
+  };
+  planWorkflow = pkgs.runCommand "fabro-plan-workflow" { } ''
+    mkdir -p "$out"
+    cp ${planGraph} "$out/plan.fabro"
+    cp ${./fabro/plan.toml} "$out/plan.toml"
+    cp ${./fabro/plan.md} "$out/plan.md"
+  '';
 in
 {
   packages = lib.optionals supported [
@@ -121,6 +130,26 @@ in
         exit 1
       fi
       sed -n 's/^FABRO_DEV_TOKEN=//p' "$FABRO_HOME/server.env"
+    '';
+    fabro-plan.exec = ''
+      set -eu
+      if [ "$#" -ne 1 ] || [ ! -f "$1" ] || [ ! -s "$1" ]; then
+        echo "Usage: fabro-plan /path/to/ticket.md" >&2
+        exit 2
+      fi
+      ticket=$(${pkgs.coreutils}/bin/realpath -- "$1")
+      if ! repo_root=$(git rev-parse --show-toplevel 2>/dev/null); then
+        echo "Run fabro-plan from the ticket's Git worktree." >&2
+        exit 1
+      fi
+      if ! codex login status >/dev/null 2>&1; then
+        echo "Sign in to Codex with codex login before running a task." >&2
+        exit 1
+      fi
+      ${fabroEndpoint}
+      cd "$repo_root"
+      run_id=$(fabro run --server "$fabro_origin" --detach ${planWorkflow}/plan.toml --goal-file "$ticket")
+      printf 'Plan run: %s/runs/%s\n' "$fabro_origin" "$run_id"
     '';
     fabro-codex.exec = ''
       set -eu

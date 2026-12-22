@@ -1,0 +1,15 @@
+[workflow]
+graph = "plan.fabro"
+
+[run.environment]
+id = "local"
+
+[environments.local]
+provider = "local"
+
+[run.run_branch]
+enabled = false
+push = false
+
+[run.pull_request]
+enabled = false

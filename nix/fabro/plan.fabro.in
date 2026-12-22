@@ -1,0 +1,19 @@
+digraph PlanTicket {
+  start [shape=Mdiamond]
+  plan [
+    label="Draft the ticket plan",
+    backend="acp",
+    fidelity="summary:high",
+    goal_gate=true,
+    acp.command="INITIAL_AGENT_MODE=read-only @codexAcp@",
+    prompt="@plan.md"
+  ]
+  review [shape=hexagon, label="Approve this plan, or type the changes you want", goal_gate=true]
+  done [shape=Msquare]
+
+  start -> plan
+  plan -> review [condition="outcome=succeeded"]
+  plan -> done
+  review -> done [label="[A] Approve plan"]
+  review -> plan [freeform=true]
+}
