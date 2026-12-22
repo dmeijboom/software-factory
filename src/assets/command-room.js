@@ -3,6 +3,11 @@ const connection = document.querySelector('#command-room-connection');
 const room = document.querySelector('.command-room');
 const workflows = document.querySelector('#room-workflows');
 const workflowScroll = workflows?.querySelector('.command-room-workflow-scroll');
+const list = document.querySelector('#room-list');
+const listContent = list?.querySelector('.command-room-workflow-scroll');
+const views = { stage: board, board: workflows, list };
+let listQuery = new URLSearchParams(location.search);
+let listRequest;
 const viewSwitch = document.querySelector('.command-room-view-switch');
 const wideRoom = matchMedia('(min-width: 56rem)');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -38,17 +43,47 @@ function showDock(open, animate = false) {
     chat.scrollTop = chat.scrollHeight;
     if (animate) enter(chatPanel, 'X', 8);
   }
-  if (animate && !open && !wideRoom.matches) enter(workflows.hidden ? board : workflows);
+  if (animate && !open && !wideRoom.matches) enter(Object.values(views).find(panel => !panel.hidden));
 }
 function showView(option) {
-  const open = option.value === 'board';
+  const panel = views[option.value];
   const reveal = !wideRoom.matches && chatOpen;
-  if (open === board.hidden && !reveal) return;
-  workflows.hidden = !open;
-  board.hidden = open;
+  if (!panel.hidden && !reveal) return;
+  for (const view of Object.values(views)) view.hidden = view !== panel;
   if (reveal) showDock(false);
-  enter(open ? workflows : board);
+  enter(panel);
+  if (panel === list) refreshList();
 }
+
+async function refreshList(query = listQuery, manual = false) {
+  listRequest?.abort();
+  const request = new AbortController();
+  listRequest = request;
+  try {
+    const response = await fetch(`/command-room/list?${query}`, { signal: request.signal, redirect: 'error' });
+    const content = response.ok && fragment(await response.text()).querySelector('[data-room-list-content]');
+    if (!content) throw new Error('List unavailable');
+    if (request.signal.aborted || (!manual && listContent.contains(document.activeElement))) return;
+    listQuery = query;
+    const expanded = [...listContent.querySelectorAll('details')].map(group => group.open);
+    if (!manual) content.querySelectorAll('details').forEach((group, i) => { group.open = expanded[i] ?? group.open; });
+    const scroll = listContent.scrollTop;
+    listContent.replaceChildren(content);
+    listContent.scrollTop = manual ? 0 : scroll;
+    if (manual) listContent.querySelector('#q')?.focus({ preventScroll: true });
+  } catch (error) {
+    if (error.name !== 'AbortError' && manual) roomStatus('Could not update the list. Try again.');
+  }
+}
+
+let statusTimeout;
+function roomStatus(message) {
+  const status = document.querySelector('#room-decision-status');
+  status.textContent = message;
+  clearTimeout(statusTimeout);
+  statusTimeout = setTimeout(() => { status.textContent = ''; }, 6000);
+}
+
 if (room) {
   viewSwitch.hidden = false;
   viewSwitch.addEventListener('change', event => showView(event.target));
@@ -60,6 +95,83 @@ if (room) {
   chatToggle.addEventListener('click', () => showDock(!chatOpen, true));
   room.dataset.roomReady = '';
   showDock(location.hash === '#room-chat' || wideRoom.matches);
+}
+
+if (room) {
+  const dialog = room.querySelector('.command-room-preview');
+  const title = dialog.querySelector('h2');
+  const content = dialog.querySelector('.command-room-preview-content');
+  let previewRequest;
+  dialog.addEventListener('close', () => previewRequest?.abort());
+  room.addEventListener('click', async event => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest('a');
+    if (!link || link.target || link.hasAttribute('download')) return;
+    if (link.hasAttribute('data-room-clear')) {
+      event.preventDefault();
+      refreshList(new URLSearchParams(), true);
+      return;
+    }
+    if (link.closest('dialog') || link.classList.contains('command-room-full-review') || link.origin !== location.origin ||
+      link.search || link.hash || !/^\/(reviews|revisions)\/\d+$/.test(link.pathname)) return;
+    event.preventDefault();
+    const request = new AbortController();
+    previewRequest = request;
+    title.textContent = 'Review preview';
+    dialog.querySelector('.command-room-full-review').href = link.href;
+    content.textContent = 'Loading review…';
+    dialog.showModal();
+    try {
+      const response = await fetch(`/command-room/review${link.pathname}`, { signal: request.signal, redirect: 'error' });
+      const body = response.ok && fragment(await response.text()).querySelector('[data-room-preview]');
+      if (!body) throw new Error('Preview unavailable');
+      if (request.signal.aborted) return;
+      title.textContent = body.dataset.roomPreview;
+      content.replaceChildren(body);
+      content.scrollTop = 0;
+    } catch (error) {
+      if (error.name !== 'AbortError') content.textContent = 'Could not load the preview. You can still open the full review.';
+    }
+  });
+  room.addEventListener('submit', async event => {
+    const form = event.target;
+    if (form.matches('.directory-filters')) {
+      event.preventDefault();
+      refreshList(new URLSearchParams(new FormData(form)), true);
+      return;
+    }
+    if (!form.matches('[data-room-decision]')) return;
+    event.preventDefault();
+    if (form.dataset.pending) return;
+    const fields = new FormData(form, event.submitter);
+    if (!fields.has('decision')) return;
+    const feedback = form.elements.feedback;
+    const status = form.querySelector('[data-room-decision-error]');
+    const enabled = [...form.querySelectorAll('button:enabled')];
+    form.dataset.pending = 'true';
+    for (const button of enabled) button.disabled = true;
+    feedback.readOnly = true;
+    status.hidden = true;
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST', headers: { Accept: 'text/plain' },
+        body: new URLSearchParams(fields), redirect: 'manual',
+      });
+      if (response.status !== 204) {
+        const body = fragment(await response.text());
+        throw new Error(body.querySelector('.notice p')?.textContent || 'Decision not recorded. Try again or open the full review.');
+      }
+      feedback.value = '';
+      roomStatus(fields.get('decision') === 'approve' ? 'Approval recorded.' : 'Changes requested.');
+    } catch (error) {
+      status.hidden = false;
+      status.textContent = error.message;
+      if (!form.isConnected) roomStatus(error.message);
+      delete form.dataset.pending;
+      for (const button of enabled) button.disabled = false;
+      feedback.readOnly = false;
+    }
+  });
 }
 
 function updateFeed(content) {
@@ -200,6 +312,7 @@ events.addEventListener('board', ({ data }) => {
   boardLive = true;
   showConnection();
   if (data === previous) return;
+  if (previous && list && !list.hidden) refreshList();
   previous = data;
   const active = document.activeElement;
   const region = [board, workflowScroll].find(panel => panel?.contains(active));
@@ -225,6 +338,12 @@ events.addEventListener('board', ({ data }) => {
     }
     workflowUpdate.remove();
   }
+  const formFocus = active.closest('[data-room-decision]') ? active : null;
+  const drafts = new Map([...board.querySelectorAll('[data-room-decision]')].map(form => [form.getAttribute('action'), form]));
+  for (const form of update.querySelectorAll('[data-room-decision]')) {
+    const draft = drafts.get(form.getAttribute('action'));
+    if (draft) form.replaceWith(draft);
+  }
   board.replaceChildren(update);
   spotlight(ticket);
   if (ticket && selected !== ticket) enter(board.querySelector('.command-room-spotlight:not([hidden])'));
@@ -232,6 +351,7 @@ events.addEventListener('board', ({ data }) => {
   showQueuePage(queuePage, pick);
   if (step) board.querySelector(`[data-step="${step}"]:enabled`)?.focus({ preventScroll: true });
   if (pick) [...board.querySelectorAll('[data-pick]')].find(button => button.dataset.pick === pick)?.focus({ preventScroll: true });
+  if (formFocus?.isConnected) formFocus.focus({ preventScroll: true });
   if (focused) {
     const links = Array.from(region.querySelectorAll('a'));
     const link = links.find(link => link.href === focused && link.textContent === label);

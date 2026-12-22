@@ -1060,7 +1060,7 @@ main.shell:has(.check-card) { padding-top: clamp(1.25rem, 3vw, 2rem); }
 }
 .plan-attachments > ul:not(.plan-attachment-list) { font-size: .875rem; overflow-wrap: anywhere; }
 
-.shell:has(> .command-room) {
+main.shell:has(> .command-room) {
   width: 100%;
   padding: 0;
 }
@@ -1517,4 +1517,79 @@ main.shell:has(> .file-browser) > :not(.file-browser) { flex-shrink: 0; }
     grid-template-rows: min(30%, 12rem) minmax(0, 1fr);
   }
   .file-browser-tree { border-inline-end: 0; border-bottom: 1px solid var(--border); }
+}
+
+#room-list { grid-template-rows: minmax(0, 1fr); }
+#room-list .directory-heading h2 { font-size: 1.25rem; }
+#room-list .directory-filters { grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); }
+#room-list .directory-filters .directory-search { grid-column: auto; }
+#room-list .directory-heading { color: var(--foreground); }
+.command-room-next-panel > .command-room-focus { align-items: safe center; container-type: inline-size; }
+.command-room-spotlight:not(.command-room-idle) { padding: clamp(1rem, 2.5vw, 2rem); }
+.command-room-review-links, .command-room-decision-buttons { display: flex; flex-wrap: wrap; gap: .5rem; }
+.command-room-spotlight .command-room-review-summary {
+  display: grid;
+  gap: .75rem;
+  margin-top: 1rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--border);
+}
+.command-room-review-summary dt { font-weight: 650; font-size: .8125rem; }
+.command-room-review-summary dd { font-size: .875rem; }
+.command-room-checks { display: grid; gap: .4rem; margin-top: .5rem; }
+.command-room-checks > li { padding: .5rem .65rem; border: 1px solid var(--border); border-radius: var(--radius); }
+.command-room-check-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .35rem; font-size: .875rem; }
+.command-room-checks details { margin-top: .375rem; font-size: .875rem; }
+.command-room-checks details ul { list-style: disc; padding-inline-start: 1.25rem; }
+.command-room-decision { display: grid; gap: .5rem; margin-top: 1rem; }
+@container (min-width: 46rem) {
+  .command-room-spotlight:has(> .command-room-decision) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(15rem, 19rem);
+    align-items: start;
+    gap: 1.25rem;
+  }
+  .command-room-spotlight:has(> .command-room-decision)[hidden] { display: none; }
+  .command-room-spotlight > .command-room-decision {
+    margin-top: 0;
+    padding-inline-start: 1.25rem;
+    border-inline-start: 1px solid var(--border);
+  }
+}
+.command-room-decision textarea { resize: vertical; }
+.command-room-decision-buttons .btn { flex: 1 1 auto; min-height: 2.75rem; }
+[data-room-decision-error] { color: var(--danger-ink); }
+#room-decision-status:not(:empty) {
+  position: fixed;
+  inset: auto var(--room-gap) calc(4.5rem + var(--room-gap)) auto;
+  z-index: 1;
+  width: auto;
+  height: auto;
+  clip-path: none;
+  white-space: normal;
+  max-width: min(30rem, calc(100% - 2 * var(--room-gap)));
+  padding: .5rem .75rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--background);
+}
+.command-room-preview {
+  width: min(64rem, calc(100% - 2rem));
+  max-height: min(54rem, calc(100dvh - 2rem));
+  margin: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--foreground);
+  background: var(--background);
+  overflow: clip;
+}
+.command-room-preview[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.command-room-preview::backdrop { background: rgb(0 0 0 / .55); }
+.command-room-preview > header, .command-room-preview > footer { padding: .75rem var(--room-inset); }
+.command-room-preview > header { display: flex; justify-content: space-between; gap: .75rem; align-items: start; border-bottom: 1px solid var(--border); }
+.command-room-preview > header h2 { overflow-wrap: anywhere; font-weight: 650; }
+.command-room-preview > footer { border-top: 1px solid var(--border); }
+.command-room-preview-content { min-width: 0; overflow: auto; padding: 1rem var(--room-inset); }
+@media (max-width: 40rem) {
+  .command-room-view-switch span { min-width: auto; padding-inline: .5rem; }
 }

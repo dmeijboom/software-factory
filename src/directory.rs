@@ -16,7 +16,7 @@ use crate::{
         components::{
             ButtonStyle, button_link, card, pull_request_link, status_pill, submit_button,
         },
-        repository_link, review_layout, review_tab,
+        repository_link, review_tab,
     },
 };
 
@@ -27,6 +27,15 @@ pub struct Filters {
     repo: String,
     board: String,
     state: String,
+}
+
+impl Filters {
+    pub(crate) fn active(&self) -> bool {
+        !self.q.is_empty()
+            || !self.repo.is_empty()
+            || !self.board.is_empty()
+            || !self.state.is_empty()
+    }
 }
 
 struct CodeReview {
@@ -44,10 +53,14 @@ impl CodeReview {
     }
 }
 
-pub async fn home(
+pub(crate) async fn list_fragment(
     State(db): State<Store>,
     Query(filters): Query<Filters>,
 ) -> Result<Html<String>, WebError> {
+    Ok(Html(render_list(db, filters).await?.into_string()))
+}
+
+pub(crate) async fn render_list(db: Store, filters: Filters) -> Result<Markup, WebError> {
     let (plans, revisions, adopted, planless) = db
         .run(|conn| {
             let tx = conn.transaction()?;
@@ -175,12 +188,15 @@ pub async fn home(
         || !filters.repo.is_empty()
         || !filters.board.is_empty()
         || !filters.state.is_empty();
-    Ok(review_layout(
-        "Reviews",
-        html! {
-            (overview_header(false))
+    Ok(html! {
+        div data-room-list-content {
+            header.review-title.directory-heading {
+                h2 { "Reviews" }
+                (button_link("Adopt GitHub PR", "/adopt", None))
+            }
             @if has_reviews {
                 form.directory-filters method="get" action="/" aria-label="Filter reviews" {
+                    input type="hidden" name="view" value="list";
                     div.field.directory-search {
                         label.label for="q" { "Search" }
                         input.input id="q" name="q" type="search" value=(filters.q) placeholder="Ticket, repository, or person";
@@ -219,7 +235,7 @@ pub async fn home(
                 (card(Some("notice"), None, html! {
                     @if has_reviews {
                         h2 { "No reviews match these filters" }
-                        p { a href="/" { "Clear filters" } }
+                        p { a href="/?view=list" data-room-clear { "Clear filters" } }
                     } @else {
                         h2 { "No reviews yet" }
                         p { "Submit a plan or revision from Pi, or adopt a GitHub PR to start a review." }
@@ -286,10 +302,8 @@ pub async fn home(
                     }
                 }
             }
-        },
-        false,
-        "Overview",
-    ))
+        }
+    })
 }
 
 pub(crate) fn overview_header(board: bool) -> Markup {
@@ -299,7 +313,7 @@ pub(crate) fn overview_header(board: bool) -> Markup {
             (button_link("Adopt GitHub PR", "/adopt", None))
         }
         nav.review-tabs.overview-tabs aria-label="Review views" {
-            (review_tab("List", "/", !board, None))
+            (review_tab("List", "/?view=list", !board, None))
             (review_tab("Board", "/workflows", board, None))
         }
     }

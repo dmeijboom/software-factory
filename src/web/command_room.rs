@@ -1,4 +1,5 @@
 pub(super) mod chat;
+pub(super) mod review;
 pub(crate) mod slack;
 
 use std::{convert::Infallible, time::Duration};
@@ -29,12 +30,21 @@ use super::{
     review_layout,
 };
 
+#[derive(Deserialize)]
+pub(super) struct RoomView {
+    view: Option<String>,
+}
+
 pub(super) async fn page(
     State(db): State<Store>,
     Extension(reviewer): Extension<Option<String>>,
+    Query(view): Query<RoomView>,
+    Query(filters): Query<crate::directory::Filters>,
 ) -> Result<Html<String>, WebError> {
+    let list_selected = view.view.as_deref() == Some("list") || filters.active();
     let room = snapshot(&db).await?;
     let feed = chat::snapshot(&db).await?;
+    let list = crate::directory::render_list(db, filters).await?;
     Ok(review_layout(
         "Command Room",
         html! {
@@ -44,17 +54,20 @@ pub(super) async fn page(
                     (connection_status())
                 }
                 div.command-room-stage {
-                    (live_view(room.render_stage(), "/command-room/events"))
+                    (live_view_with_visibility(room.render_stage(reviewer.is_some()), "/command-room/events", list_selected))
                     section.card.command-room-panel id="room-workflows" aria-labelledby="room-workflows-heading" hidden {
                         header { h2 id="room-workflows-heading" { "Workflow board" } }
                         div.command-room-workflow-scroll { (room.render_workflows()) }
                     }
+                    section.card.command-room-panel id="room-list" aria-label="Review list" hidden[!list_selected] {
+                        div.command-room-workflow-scroll { (list) }
+                    }
                 }
                 nav.command-room-controls aria-label="Room controls" {
-                    noscript { (button_link("Workflow board", "/workflows", None)) }
+                    noscript { (button_link("Stage", "/", None)) (button_link("Workflow board", "/workflows", None)) (button_link("List", "/?view=list", None)) }
                     div.command-room-view-switch role="radiogroup" aria-label="Room view" hidden {
                         label {
-                            input.visually-hidden type="radio" name="room-view" value="stage" aria-controls="command-room-board" checked;
+                            input.visually-hidden type="radio" name="room-view" value="stage" aria-controls="command-room-board" checked[!list_selected];
                             span {
                                 svg viewBox="0 0 24 24" aria-hidden="true" {
                                     rect x="3" y="4" width="18" height="16" rx="2" {}
@@ -73,6 +86,13 @@ pub(super) async fn page(
                                 "Board"
                             }
                         }
+                        label {
+                            input.visually-hidden type="radio" name="room-view" value="list" aria-controls="room-list" checked[list_selected];
+                            span {
+                                svg viewBox="0 0 24 24" aria-hidden="true" { path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" {} }
+                                "List"
+                            }
+                        }
                     }
                     button.btn data-variant="outline" type="button" data-room-chat aria-controls="room-chat" aria-pressed="true" hidden {
                         svg viewBox="0 0 24 24" aria-hidden="true" { path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.5-4A8.5 8.5 0 1 1 21 11.5Z" {} }
@@ -81,6 +101,15 @@ pub(super) async fn page(
                 }
                 aside.command-room-dock aria-label="Room conversation" {
                     (chat::panel(&feed, reviewer.as_deref()))
+                }
+                p.visually-hidden id="room-decision-status" role="status" {}
+                dialog.command-room-preview aria-labelledby="room-preview-title" {
+                    header {
+                        h2 id="room-preview-title" { "Review preview" }
+                        form method="dialog" { button.btn type="submit" data-variant="outline" autofocus { "Close" } }
+                    }
+                    div.command-room-preview-content {}
+                    footer { (button_link("Open full review", "/", Some("command-room-full-review"))) }
                 }
             }
         },
@@ -110,9 +139,13 @@ fn connection_status() -> Markup {
 }
 
 fn live_view(content: Markup, events: &str) -> Markup {
+    live_view_with_visibility(content, events, false)
+}
+
+fn live_view_with_visibility(content: Markup, events: &str, hidden: bool) -> Markup {
     html! {
         noscript { p.review-meta { "Live updates require JavaScript. Reload for the latest snapshot." } }
-        div id="command-room-board" data-events=(events) { (content) }
+        div id="command-room-board" data-events=(events) hidden[hidden] { (content) }
         script src="/assets/command-room.js" defer {}
     }
 }
@@ -126,7 +159,9 @@ pub(super) struct LiveView {
 pub(super) async fn events(
     State(db): State<Store>,
     Query(view): Query<LiveView>,
+    Extension(reviewer): Extension<Option<String>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let has_reviewer = reviewer.is_some();
     let mut timer = tokio::time::interval(Duration::from_secs(3));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     Sse::new(stream::unfold(
@@ -145,7 +180,7 @@ pub(super) async fn events(
                     let content = if view.board {
                         board.render_workflows()
                     } else {
-                        board.render()
+                        board.render(has_reviewer)
                     };
                     let event = Event::default().event("board").data(content.into_string());
                     previous = Some(board);
@@ -256,14 +291,14 @@ fn activity(conn: &Connection, after: Option<i64>) -> Result<Vec<Activity>, Erro
 }
 
 impl Board {
-    fn render(&self) -> Markup {
+    fn render(&self, has_reviewer: bool) -> Markup {
         html! {
-            (self.render_stage())
+            (self.render_stage(has_reviewer))
             template id="room-workflows-update" { (self.render_workflows()) }
         }
     }
 
-    fn render_stage(&self) -> Markup {
+    fn render_stage(&self, has_reviewer: bool) -> Markup {
         let mut next = self
             .sessions
             .iter()
@@ -286,17 +321,33 @@ impl Board {
                     } @else {
                         @for row in &next {
                             article.command-room-spotlight data-spotlight=(&row.ticket) {
-                                (row.status_pill())
-                                h3 { (&row.title) }
-                                p.review-meta { (&row.context) }
-                                p.command-room-reason {
-                                    @if let Some(title) = row.revision_title.as_ref().filter(|t| *t != &row.title) {
-                                        @if row.status == "Review code" { "The current revision, “" (title) "”, is waiting for a review decision." }
-                                        @else { "Revision: “" (title) "”. " (row.reason()) }
-                                    } @else { (row.reason()) }
+                                div.command-room-review-content {
+                                    (row.status_pill())
+                                    h3 { (&row.title) }
+                                    p.review-meta { (&row.context) }
+                                    p.command-room-reason {
+                                        @if let Some(title) = row.revision_title.as_ref().filter(|t| *t != &row.title) {
+                                            @if row.status == "Review code" { "The current revision, “" (title) "”, is waiting for a review decision." }
+                                            @else { "Revision: “" (title) "”. " (row.reason()) }
+                                        } @else { (row.reason()) }
+                                    }
+                                    @if let Some((href, _)) = &row.link {
+                                        div.command-room-review-links {
+                                            @if let Some(review) = &row.review {
+                                                (button_link(if review.kind == "Plan" { "View plan" } else { "View changes" }, href, Some("command-room-action")))
+                                                (button_link("Open full review", href, Some("command-room-full-review")))
+                                            } @else { (button_link(row.action(), href, Some("command-room-action command-room-full-review"))) }
+                                        }
+                                        @if let Some(review) = &row.review {
+                                            (review.render())
+                                        }
+                                    }
                                 }
-                                @if let Some((href, _)) = &row.link { (button_link(row.action(), href, Some("command-room-action"))) }
-                                @if let Some(review) = &row.review { (review.render()) }
+                                @if matches!(row.status, "Review plan" | "Review code") {
+                                    @if let (Some((href, _)), Some(review)) = (&row.link, &row.review) {
+                                        (review::decision_form(href, has_reviewer, review.can_approve, review.notes_required))
+                                    }
+                                }
                             }
                         }
                     }
@@ -456,10 +507,20 @@ struct ReviewSummary {
     number: i64,
     submitted_at: String,
     outcomes: std::collections::BTreeMap<Status, usize>,
+    checks: Vec<Check>,
+    can_approve: bool,
+    notes_required: bool,
 }
 
 impl ReviewSummary {
-    fn new(kind: &'static str, number: i64, submitted_at: String, checks: &[Check]) -> Self {
+    fn new(
+        kind: &'static str,
+        number: i64,
+        submitted_at: String,
+        checks: &[Check],
+        can_approve: bool,
+        notes_required: bool,
+    ) -> Self {
         let mut outcomes = std::collections::BTreeMap::new();
         for check in checks {
             *outcomes.entry(check.status).or_insert(0) += 1;
@@ -469,6 +530,9 @@ impl ReviewSummary {
             number,
             submitted_at,
             outcomes,
+            checks: checks.to_vec(),
+            can_approve,
+            notes_required,
         }
     }
 
@@ -493,6 +557,40 @@ impl ReviewSummary {
                                 _ => "waiting",
                             };
                             (badge(format!("{count} {}", status.as_str()), "outline", Some(state)))
+                        }
+                    }
+                }
+            }
+            @if !self.checks.is_empty() {
+                ul.command-room-checks aria-label="Review checks" {
+                    @for check in &self.checks {
+                        li {
+                            div.command-room-check-heading {
+                                strong { (&check.name) }
+                                (status_pill(match check.status {
+                                    Status::Passed => "approved",
+                                    Status::Failed | Status::Errored => "blocked",
+                                    Status::Running | Status::Queued => "pending",
+                                    _ => "waiting",
+                                }, check.status.as_str()))
+                            }
+                            @if let Some(details) = check.error.as_ref().or(check.details.as_ref()) {
+                                p.review-meta { (details) }
+                            }
+                            @if !check.findings.is_empty() {
+                                details {
+                                    summary { (check.findings.len()) " findings" }
+                                    ul {
+                                        @for finding in &check.findings {
+                                            li {
+                                                strong { (&finding.title) }
+                                                @if let Some(path) = &finding.path { p.review-meta { (path) @if let Some(line) = finding.line { ":" (line) } } }
+                                                p { (&finding.evidence) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -604,6 +702,8 @@ fn sessions(conn: &Connection) -> Result<Vec<Session>, Error> {
                         entry.number,
                         entry.submitted_at.clone(),
                         &review.checks,
+                        true,
+                        review.adoption.is_none(),
                     ));
                 }
                 sessions.push(row);
@@ -630,6 +730,8 @@ fn sessions(conn: &Connection) -> Result<Vec<Session>, Error> {
                     plan.number,
                     plan.submitted_at,
                     &plan.checks,
+                    plan.workspace.commit.is_some(),
+                    true,
                 ));
             }
         }
@@ -667,7 +769,7 @@ mod tests {
             link: None,
         })
         .collect();
-        let board = Board { sessions }.render_stage().into_string();
+        let board = Board { sessions }.render_stage(false).into_string();
         let positions = ["Unblock this", "Older approval", "Newer approval"]
             .map(|title| board.find(&format!("data-spotlight=\"{title}\"")).unwrap());
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));

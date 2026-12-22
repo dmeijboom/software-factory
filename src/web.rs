@@ -40,7 +40,12 @@ pub(crate) fn browser_router(
     oidc: Option<oidc::Auth>,
 ) -> Router {
     let router = Router::new()
-        .route("/", get(crate::directory::home))
+        .route("/", get(command_room::page))
+        .route("/command-room/list", get(crate::directory::list_fragment))
+        .route(
+            "/command-room/review/{kind}/{id}",
+            get(command_room::review::preview).post(command_room::review::decide),
+        )
         .route("/workflows", get(command_room::workflow_page))
         .route("/command-room", get(command_room::page))
         .route("/command-room/events", get(command_room::events))
@@ -323,7 +328,7 @@ pub(crate) fn review_layout(
                                     path d="M3.5 8h2.25L7 5.75l2 4.5L10.25 8h2.25" {}
                                 }
                                 span.visually-hidden { "Command Room" }
-                            }, "/command-room", Some("site-command-room")))
+                            }, "/", Some("site-command-room")))
                         }
                     }
                     main.shell { (content) }

@@ -148,7 +148,7 @@ pub(crate) async fn send(
         {
             StatusCode::NO_CONTENT.into_response()
         } else {
-            Redirect::to("/command-room#room-chat").into_response()
+            Redirect::to("/#room-chat").into_response()
         },
     )
 }

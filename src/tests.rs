@@ -202,7 +202,13 @@ async fn review_flow_and_browser_write_boundary() -> anyhow::Result<()> {
     ] {
         let response = app
             .clone()
-            .oneshot(req("GET", &format!("/{query}"), host, None, "")?)
+            .oneshot(req(
+                "GET",
+                &format!("/command-room/list{query}"),
+                host,
+                None,
+                "",
+            )?)
             .await?;
         let body = to_bytes(response.into_body(), 262_144).await?;
         let body = std::str::from_utf8(&body)?;
@@ -1232,8 +1238,18 @@ async fn revision_web_review_rejects_stale_and_unreadable_snapshots() -> anyhow:
             assert!(body.contains(">Review code<span aria-hidden=\"true\">→</span></a>"));
         }
         if path == "/" || path.starts_with("/reviews/") {
-            assert!(body.contains("href=\"/revisions/2\""));
-            assert!(!body.contains("href=\"/revisions/1\""));
+            let directory = if path == "/" {
+                body.split_once("data-room-list-content")
+                    .unwrap()
+                    .1
+                    .split_once("<nav class=\"command-room-controls\"")
+                    .unwrap()
+                    .0
+            } else {
+                body
+            };
+            assert!(directory.contains("href=\"/revisions/2\""));
+            assert!(!directory.contains("href=\"/revisions/1\""));
         }
         assert!(!body.contains(excluded), "{path}: {excluded}");
         assert!(
@@ -2968,17 +2984,22 @@ IFS= read -r end || exit 0
     let response = get("/command-room".into()).await?;
     let html = String::from_utf8(to_bytes(response.into_body(), 262_144).await?.to_vec())?;
     assert!(html.contains("The current revision is waiting for a review decision."));
+    let preview = get(format!("/command-room/review/revisions/{first_id}")).await?;
+    assert_eq!(preview.status(), StatusCode::OK);
+    let preview = to_bytes(preview.into_body(), 262_144).await?;
+    assert!(std::str::from_utf8(&preview)?.contains("diff-file"));
     let response = app
         .clone()
         .oneshot(
-            Request::post(format!("/revisions/{first_id}/changes"))
+            Request::post(format!("/command-room/review/revisions/{first_id}"))
                 .header("host", "localhost")
                 .header("origin", "http://localhost")
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from("feedback="))?,
+                .header("accept", "text/plain")
+                .body(Body::from("decision=changes&feedback="))?,
         )
         .await?;
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
     let reviewed = revisions::wait(&db, "ticket-1".into(), first_id, None, Duration::ZERO).await?;
     assert_eq!(
         reviewed.decision,
@@ -3977,11 +3998,11 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
         html.contains("id=\"room-workflows\" aria-labelledby=\"room-workflows-heading\" hidden")
     );
     assert!(html.contains("Awaiting submission"));
-    let list = app.clone().oneshot(request("/")?).await?;
+    let list = app.clone().oneshot(request("/?view=list")?).await?;
     let list = String::from_utf8(to_bytes(list.into_body(), 100_000).await?.to_vec())?;
-    assert!(list.contains("href=\"/\" aria-current=\"page\">List</a>"));
+    assert!(list.contains("value=\"list\" aria-controls=\"room-list\" checked"));
     assert!(list.contains("class=\"btn site-command-room\""));
-    assert_eq!(list.matches("href=\"/command-room\"").count(), 1);
+    assert!(list.contains("href=\"/\""));
     let board = app.clone().oneshot(request("/workflows")?).await?;
     assert_eq!(board.status(), StatusCode::OK);
     let board = String::from_utf8(to_bytes(board.into_body(), 100_000).await?.to_vec())?;
@@ -4025,6 +4046,7 @@ async fn command_room_streams_plan_decisions_and_blockers() -> anyhow::Result<()
     stream = incoming;
     assert!(event.contains("data-workflow-status=\"Review plan\""));
     assert!(event.contains("Plan v1 · <time"));
+    assert!(event.contains("aria-label=\"Review checks\"") && event.contains("test-1"));
     assert!(event.contains("<dt>Checks</dt><dd class=\"command-room-outcomes\"><span class=\"badge\" data-state=\"approved\" data-variant=\"outline\">2 passed"));
     assert!(!event.contains("Plan checks finished"));
     let (_, board_event) = next(board_stream).await?;
@@ -4731,5 +4753,81 @@ async fn command_room_chat_validates_persists_and_streams_the_combined_timeline(
     assert!(page.contains("Hello &lt;room&gt;") && page.contains("Chat is read-only"));
     assert!(!page.contains("name=\"body\"") && !page.contains("room-activity-feed"));
     assert!(page.contains("Plan submitted") && page.contains("Plan approved"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn command_room_previews_and_decides_the_exact_plan_version() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::open(dir.path().join("room.db"))?;
+    let id = db
+        .run(|conn| {
+            Ok(submit(
+                conn,
+                submission(
+                    "room-preview",
+                    None,
+                    "# Plan preview\n\nRead this before approving.",
+                ),
+            )?
+            .version)
+        })
+        .await?;
+    let app = web::router(
+        db.clone(),
+        vec!["localhost".into()],
+        Some("Room reviewer".into()),
+    );
+    let path = format!("/command-room/review/reviews/{id}");
+    let page = app
+        .clone()
+        .oneshot(
+            Request::get("/")
+                .header("host", "localhost")
+                .body(Body::empty())?,
+        )
+        .await?;
+    let page = to_bytes(page.into_body(), 262_144).await?;
+    let page = std::str::from_utf8(&page)?;
+    assert!(page.contains("<h1>Command Room</h1>") && page.contains("View plan"));
+    assert!(page.contains(&format!("action=\"{path}\"")));
+    let preview = app
+        .clone()
+        .oneshot(
+            Request::get(&path)
+                .header("host", "localhost")
+                .body(Body::empty())?,
+        )
+        .await?;
+    let preview = to_bytes(preview.into_body(), 100_000).await?;
+    assert!(std::str::from_utf8(&preview)?.contains("Read this before approving."));
+    for (body, expected) in [
+        ("decision=changes", StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            "decision=approve&feedback=Looks+good",
+            StatusCode::NO_CONTENT,
+        ),
+        ("decision=changes&feedback=Too+late", StatusCode::CONFLICT),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post(&path)
+                    .header("host", "localhost")
+                    .header("origin", "http://localhost")
+                    .header("accept", "text/plain")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(body))?,
+            )
+            .await?;
+        assert_eq!(response.status(), expected);
+    }
+    let plan = db.run(move |conn| store::get(conn, id)).await?;
+    assert_eq!(
+        plan.decision,
+        Decision::Approved {
+            feedback: Some("Looks good".into())
+        }
+    );
     Ok(())
 }
