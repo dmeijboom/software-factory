@@ -124,7 +124,7 @@ struct Agent {
     review_focus: Option<String>,
     tools: Vec<Tool>,
     output: Output,
-    timeout_seconds: u32,
+    timeout_seconds: Option<u32>,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
@@ -352,6 +352,7 @@ struct File {
 }
 
 pub const MAX_TIMEOUT: u32 = 600;
+const DEFAULT_CHECK_TIMEOUT_SECONDS: u32 = 600;
 
 fn validate_settings(name: &str, model: &str, timeout: u32) -> anyhow::Result<()> {
     ensure!(
@@ -525,7 +526,10 @@ impl Config {
                     && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
                 "invalid agent name: {name}"
             );
-            validate_settings(&name, &agent.model, agent.timeout_seconds)?;
+            let timeout_seconds = agent
+                .timeout_seconds
+                .unwrap_or(DEFAULT_CHECK_TIMEOUT_SECONDS);
+            validate_settings(&name, &agent.model, timeout_seconds)?;
             ensure!(
                 agent.review_focus.as_ref().is_none_or(|focus| {
                     !focus.trim().is_empty()
@@ -542,7 +546,7 @@ impl Config {
                     model: agent.model,
                     tools: agent.tools,
                     output: agent.output,
-                    timeout_seconds: agent.timeout_seconds,
+                    timeout_seconds,
                     prompt,
                     review_focus: agent.review_focus,
                     path_globs: Vec::new(),
@@ -574,10 +578,9 @@ impl Config {
                 review_model
             };
             let model = settings.model.unwrap_or_else(|| default_model.to_owned());
-            let timeout_seconds =
-                settings
-                    .timeout_seconds
-                    .unwrap_or(if grouping { 90 } else { 180 });
+            let timeout_seconds = settings
+                .timeout_seconds
+                .unwrap_or(DEFAULT_CHECK_TIMEOUT_SECONDS);
             let prompt = match settings.prompt_file {
                 Some(path) => load_prompt(dir, &path, name)?,
                 None => prompt.to_owned(),
@@ -774,6 +777,55 @@ mod tests {
             "prompt": "Review the snapshot."
         }))?;
         assert!(profile.tools.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn review_checks_default_to_ten_minutes() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let pi = dir.path().join("pi");
+        fs::write(&pi, "")?;
+        fs::write(dir.path().join("review.md"), "Review the snapshot.")?;
+        let path = dir.path().join("factory.toml");
+        fs::write(
+            &path,
+            format!(
+                r#"
+pi = {pi:?}
+pi_agent_dir = {:?}
+[agents.custom]
+runner = "pi"
+model = "fixture/reviewer"
+prompt_file = "review.md"
+tools = []
+output = "review-findings"
+[[workflows]]
+on = "plan.submitted"
+agent = "custom"
+repositories = ["github:example/repo"]
+"#,
+                dir.path()
+            ),
+        )?;
+        let config = FactoryConfig::discover(Some(&path), None)?
+            .agents
+            .context("missing config")?;
+        for name in [
+            "custom",
+            ADR_REVIEW,
+            "builtin:plan-alignment",
+            DUPLICATE_REVIEW,
+        ] {
+            assert!(
+                config
+                    .workflows
+                    .iter()
+                    .any(|workflow| workflow.agent == name)
+            );
+        }
+        for workflow in config.workflows {
+            assert_eq!(workflow.profile.timeout_seconds, 600, "{}", workflow.agent);
+        }
         Ok(())
     }
 

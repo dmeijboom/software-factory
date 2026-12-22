@@ -22,7 +22,6 @@ prompt_file = "prompts/adr-review.md"
 review_focus = "Whether code changes comply with applicable architecture decisions"
 tools = ["read", "grep", "find", "ls"]
 output = "review-findings"
-timeout_seconds = 180
 
 [[workflows]]
 on = "revision.submitted"
@@ -44,7 +43,6 @@ model = "anthropic/claude-sonnet-4-6"
 prompt_file = "prompts/plan-review.md"
 tools = []
 output = "review-findings"
-timeout_seconds = 180
 
 [[workflows]]
 on = "plan.submitted"
