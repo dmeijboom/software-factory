@@ -33,7 +33,11 @@ In a devenv shell, save the ticket title, description, constraints, and acceptan
 fabro-plan /path/to/ticket.md
 ```
 
-Open the printed Fabro run URL. Codex inspects the worktree read-only and presents the full Markdown draft, with the Factory-style TL;DR and design choices, at the review gate. Type feedback to request a new draft, choose **Approve plan** to finish, or cancel the run to reject it. This workflow does not implement the plan, publish anything, or create a review in Factory.
+Open the printed Fabro run URL. Codex inspects the worktree read-only; the review gate shows a short URL to the rendered Markdown in **Factory Next**. Copy it from Fabro's context panel if it isn't clickable. Each draft gets a separate link. Type feedback in Fabro to revise, choose **Approve plan** to finish, or cancel the run to reject it. Approval does not implement anything or create a review in the original Factory.
+
+Fabro saves the workflow with each run. After updating the workflow, open a fresh `devenv shell` and start a new `fabro-plan` run; retrying an older run reuses its saved workflow.
+
+`devenv up` starts Factory Next on port 8411. For an already-running process manager that doesn't know about it, run `cargo build --locked --bin factory-next` in a devenv shell and then `factory-next-local`. Publishing and raw draft access are loopback-only; on dev-01, rendered pages are accessible through private NetBird by possession of their unlisted link. Keep links private. Plan drafts are stored in `.devenv/state/factory-next/plans`. The current publishing adapter requires Fabro and Factory Next to run on the same host.
 
 ## Start the review server
 

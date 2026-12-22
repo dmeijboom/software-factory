@@ -55,6 +55,8 @@ let
     cp ${./fabro/codex.toml} "$out/codex.toml"
   '';
   planGraph = pkgs.replaceVars ./fabro/plan.fabro.in {
+    python = "${pkgs.python314}/bin/python3";
+    viewer = ./fabro/plan-viewer.py;
     codexAcp = "${codexAcp}/bin/codex-acp";
   };
   planWorkflow = pkgs.runCommand "fabro-plan-workflow" { } ''
@@ -144,6 +146,10 @@ in
       fi
       if ! codex login status >/dev/null 2>&1; then
         echo "Sign in to Codex with codex login before running a task." >&2
+        exit 1
+      fi
+      if ! ${pkgs.curl}/bin/curl --fail --silent --max-time 2 http://127.0.0.1:8411/health >/dev/null; then
+        echo "Start Factory Next before drafting a plan." >&2
         exit 1
       fi
       ${fabroEndpoint}

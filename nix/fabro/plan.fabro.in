@@ -5,10 +5,10 @@ digraph PlanTicket {
     backend="acp",
     fidelity="summary:high",
     goal_gate=true,
-    acp.command="INITIAL_AGENT_MODE=read-only @codexAcp@",
+    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ @codexAcp@",
     prompt="@plan.md"
   ]
-  review [shape=hexagon, label="Approve this plan, or type the changes you want", goal_gate=true]
+  review [shape=hexagon, label="Open the linked plan, then approve or type the changes you want", goal_gate=true]
   done [shape=Msquare]
 
   start -> plan

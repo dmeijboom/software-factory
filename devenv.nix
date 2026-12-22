@@ -53,9 +53,40 @@ in
     exec = "cargo build --locked --target-dir target --bin software-factory";
   };
 
-  scripts = fabro.scripts;
+  tasks."factory-next:build" = {
+    cwd = config.devenv.root;
+    exec = "cargo build --locked --target-dir target --bin factory-next";
+  };
+
+  scripts = fabro.scripts // {
+    factory-next-local.exec = ''
+      set -eu
+      umask 077
+      host=127.0.0.1
+      bind=$host
+      if [ "$(hostname -s)" = dev-01 ]; then
+        host=dev-01.brain.hive
+        bind=$(getent ahostsv4 "$host" | awk 'NR == 1 { print $1 }')
+        if [ -z "$bind" ] || ! ip -o -4 addr show dev wt0 | awk -v addr="$bind" 'split($4, ip, "/") && ip[1] == addr { found=1 } END { exit !found }'; then
+          echo "Could not resolve $host to this host's NetBird interface." >&2
+          exit 1
+        fi
+      fi
+      exec "${config.devenv.root}/target/debug/factory-next" --bind "$bind:8411" \
+        --origin "http://$host:8411" --store "${config.devenv.state}/factory-next/plans"
+    '';
+  };
 
   processes = fabro.processes // {
+    factory-next = {
+      cwd = config.devenv.root;
+      after = [ "factory-next:build" ];
+      ready.http.get = {
+        port = 8411;
+        path = "/health";
+      };
+      exec = "exec factory-next-local";
+    };
     factory-web = factoryProcess (reviewHost + webBind) "web --no-worker";
     factory-mcp = factoryProcess reviewHost "mcp-http";
     factory-worker = factoryProcess "" "worker";
