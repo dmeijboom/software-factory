@@ -1,0 +1,144 @@
+{ config, pkgs }:
+
+let
+  inherit (pkgs) lib stdenv;
+  platform = stdenv.hostPlatform.system;
+  releases = {
+    x86_64-linux = {
+      target = "x86_64-unknown-linux-musl";
+      hash = "27ff7a930950a322fcd5debdba7e35f63e999179169ccbaadbe502090094d7b0";
+    };
+    aarch64-linux = {
+      target = "aarch64-unknown-linux-musl";
+      hash = "1c3e7f25410f14d2407782b1effebc450138a65e3b5e844937c5edb6474c8731";
+    };
+    aarch64-darwin = {
+      target = "aarch64-apple-darwin";
+      hash = "cc77fad7a34ceefb4d2ee1e7f56a4f3fb1aeaf993069437e6a309ddcf9f53f10";
+    };
+  };
+  supported = builtins.hasAttr platform releases;
+  release = releases.${platform};
+  fabroEndpoint = ''
+    fabro_host=127.0.0.1
+    if [ "$(hostname -s)" = dev-01 ]; then
+      fabro_host=dev-01.brain.hive
+    fi
+    fabro_origin="http://$fabro_host:8410"
+  '';
+  codexAcp = pkgs.buildNpmPackage {
+    pname = "codex-acp";
+    version = "2.17.0";
+    src = ./codex-acp;
+    npmDepsHash = "sha256-zO9FNmnQc3gQsQpR01R6LWCNmvAPjdFOqJZ6QDVm0lE=";
+    npmFlags = [ "--ignore-scripts" ];
+    dontNpmBuild = true;
+    nativeBuildInputs = [ pkgs.makeWrapper ] ++ lib.optionals stdenv.hostPlatform.isLinux [ pkgs.autoPatchelfHook ];
+    buildInputs = lib.optionals stdenv.hostPlatform.isLinux [ stdenv.cc.cc.lib ];
+    installPhase = ''
+      runHook preInstall
+      mkdir -p "$out/lib/codex-acp"
+      cp -r node_modules "$out/lib/codex-acp/"
+      makeWrapper ${pkgs.nodejs}/bin/node "$out/bin/codex-acp" \
+        --add-flags "$out/lib/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js"
+      makeWrapper ${pkgs.nodejs}/bin/node "$out/bin/codex" \
+        --add-flags "$out/lib/codex-acp/node_modules/@openai/codex/bin/codex.js"
+      runHook postInstall
+    '';
+  };
+  codexGraph = pkgs.replaceVars ./fabro/codex.fabro.in {
+    codexAcp = "${codexAcp}/bin/codex-acp";
+  };
+  codexWorkflow = pkgs.runCommand "fabro-codex-workflow" { } ''
+    mkdir -p "$out"
+    cp ${codexGraph} "$out/codex.fabro"
+    cp ${./fabro/codex.toml} "$out/codex.toml"
+  '';
+in
+{
+  packages = lib.optionals supported [
+    (stdenv.mkDerivation rec {
+      pname = "fabro";
+      version = "0.254.0";
+      src = pkgs.fetchurl {
+        url = "https://github.com/fabro-sh/fabro/releases/download/v${version}/fabro-${release.target}.tar.gz";
+        sha256 = release.hash;
+      };
+      dontStrip = true;
+      installPhase = ''
+        install -Dm755 fabro "$out/bin/fabro"
+      '';
+    })
+    codexAcp
+  ] ++ lib.optionals stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ];
+
+  env = lib.optionalAttrs supported {
+    FABRO_HOME = "${config.devenv.root}/.devenv/fabro";
+    FABRO_NO_UPGRADE_CHECK = "1";
+  };
+
+  processes = lib.optionalAttrs supported {
+    fabro = {
+      cwd = config.devenv.root;
+      ready.exec = ''
+        ${fabroEndpoint}
+        ${pkgs.curl}/bin/curl --fail --silent --max-time 1 "$fabro_origin/health" >/dev/null
+      '';
+      exec = "exec fabro-local";
+    };
+  };
+
+  scripts = lib.optionalAttrs supported {
+    fabro-local.exec = ''
+      set -eu
+      umask 077
+      mkdir -p "$FABRO_HOME"
+      ${fabroEndpoint}
+      fabro_addr="$fabro_host"
+      if [ "$fabro_host" = dev-01.brain.hive ]; then
+        fabro_addr=$(getent ahostsv4 "$fabro_host" | awk 'NR == 1 { print $1 }')
+        if [ -z "$fabro_addr" ] || ! ip -o -4 addr show dev wt0 | awk -v addr="$fabro_addr" 'split($4, ip, "/") && ip[1] == addr { found=1 } END { exit !found }'; then
+          echo "Could not resolve $fabro_host to this host's NetBird interface." >&2
+          exit 1
+        fi
+      fi
+      sed -e "s|@listen@|$fabro_addr:8410|g" -e "s|@origin@|$fabro_origin|g" \
+        ${./fabro/server.toml} > "$FABRO_HOME/managed-server.toml"
+      if [ ! -s "$FABRO_HOME/server.env" ]; then
+        python3 -c 'import secrets; print("SESSION_SECRET=" + secrets.token_hex(32)); print("FABRO_DEV_TOKEN=fabro_dev_" + secrets.token_hex(32))' > "$FABRO_HOME/server.env.tmp"
+        mv "$FABRO_HOME/server.env.tmp" "$FABRO_HOME/server.env"
+      fi
+      SESSION_SECRET=$(sed -n 's/^SESSION_SECRET=//p' "$FABRO_HOME/server.env")
+      FABRO_DEV_TOKEN=$(sed -n 's/^FABRO_DEV_TOKEN=//p' "$FABRO_HOME/server.env")
+      export SESSION_SECRET FABRO_DEV_TOKEN
+      fabro auth login --server "$fabro_origin" --dev-token "$FABRO_DEV_TOKEN"
+      exec fabro server start --foreground --config "$FABRO_HOME/managed-server.toml" \
+        --storage-dir "$FABRO_HOME/storage"
+    '';
+    fabro-token.exec = ''
+      if [ ! -s "$FABRO_HOME/server.env" ]; then
+        echo "Start Fabro with devenv processes start fabro first." >&2
+        exit 1
+      fi
+      sed -n 's/^FABRO_DEV_TOKEN=//p' "$FABRO_HOME/server.env"
+    '';
+    fabro-codex.exec = ''
+      set -eu
+      if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+        echo 'Usage: fabro-codex "Describe the change and how to verify it"' >&2
+        exit 2
+      fi
+      if ! repo_root=$(git rev-parse --show-toplevel 2>/dev/null); then
+        echo "Run fabro-codex from a Git worktree." >&2
+        exit 1
+      fi
+      if ! codex login status >/dev/null 2>&1; then
+        echo "Sign in to Codex with codex login before running a task." >&2
+        exit 1
+      fi
+      ${fabroEndpoint}
+      cd "$repo_root"
+      exec fabro run --server "$fabro_origin" ${codexWorkflow}/codex.toml --goal "$1"
+    '';
+  };
+}

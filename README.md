@@ -8,6 +8,23 @@ The `software-factory` binary serves the web UI and the `plan_review` MCP tools.
 
 From this checkout, run `devenv up`. It builds Software Factory once and starts `factory-web` (port 8401), `factory-mcp` (port 8402), and `factory-worker` against the same `.agents/plans.sqlite3`. The worker stays idle if no agent runner is configured. Stop any manually started instances first, or set `AGENTS_PORT` and `AGENTS_MCP_PORT` to free ports before running `devenv up`.
 
+## Run Fabro locally with Codex
+
+`devenv up` starts Fabro alongside Factory. To start only Fabro in the background, run `devenv processes start fabro`. Run history, server settings, and automatically generated local credentials live under `.devenv/fabro`; nothing needs to be configured manually.
+
+On dev-01, open `http://dev-01.brain.hive:8410` from a device connected to NetBird. Fabro binds only to dev-01’s NetBird interface; on other hosts, it binds to loopback at `http://127.0.0.1:8410`. The Fabro CLI is signed in automatically. To sign in to the browser on first use, run `fabro-token` from `devenv shell` and paste the token into the login page.
+
+In `devenv shell`, sign in to Codex once if `codex login status` says you are not logged in. Fabro uses the same user's saved Codex login; it doesn't need its own OpenAI provider configuration. Then run a task from a dedicated Git worktree:
+
+```sh
+cd /path/to/your/task-worktree
+fabro-codex "Fix the duplicate notification and run the relevant tests"
+```
+
+This runs the [local Codex workflow](nix/fabro/codex.fabro.in) directly in that worktree. Review the uncommitted changes when it finishes. The workflow does not create checkpoint branches or publish a PR. Fabro's local execution mode is not a host security boundary; run only trusted workflows and repositories.
+
+If a process manager started before Fabro was added is still running, use `devenv shell -- fabro-local` to start Fabro in the foreground without interrupting Factory. Stop it with Ctrl+C before starting a new process manager that includes Fabro.
+
 ## Start the review server
 
 From this repository:

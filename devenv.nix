@@ -1,6 +1,7 @@
 { config, pkgs, ... }:
 
 let
+  fabro = import ./nix/fabro.nix { inherit config pkgs; };
   reviewHost = ''
     if [[ $(hostname -s) == dev-01 ]]; then
       export AGENTS_REVIEW_HOST="''${AGENTS_REVIEW_HOST:-dev-01.brain.hive}"
@@ -26,7 +27,7 @@ let
   };
 in
 {
-  packages = with pkgs; [
+  packages = (with pkgs; [
     difftastic
     fd
     git
@@ -34,23 +35,27 @@ in
     python314
     ripgrep
     uv
-  ];
+  ]) ++ fabro.packages;
 
   languages.rust = {
     enable = true;
     toolchainFile = ./rust-toolchain.toml;
   };
 
-  env.UV_PYTHON_DOWNLOADS = "never";
-  env.FACTORY_TRACE_RENDERER = "${pkgs.librsvg}/bin/rsvg-convert";
-  env.FACTORY_TRACE_FONTCONFIG = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
+  env = fabro.env // {
+    UV_PYTHON_DOWNLOADS = "never";
+    FACTORY_TRACE_RENDERER = "${pkgs.librsvg}/bin/rsvg-convert";
+    FACTORY_TRACE_FONTCONFIG = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
+  };
 
   tasks."software-factory:build" = {
     cwd = config.devenv.root;
     exec = "cargo build --locked --target-dir target --bin software-factory";
   };
 
-  processes = {
+  scripts = fabro.scripts;
+
+  processes = fabro.processes // {
     factory-web = factoryProcess (reviewHost + webBind) "web --no-worker";
     factory-mcp = factoryProcess reviewHost "mcp-http";
     factory-worker = factoryProcess "" "worker";
