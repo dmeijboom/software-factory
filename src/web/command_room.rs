@@ -49,10 +49,6 @@ pub(super) async fn page(
         "Command Room",
         html! {
             div.command-room {
-                header.command-room-heading {
-                    h1 { "Command Room" }
-                    (connection_status())
-                }
                 div.command-room-stage {
                     (live_view_with_visibility(room.render_stage(reviewer.is_some()), "/command-room/events", list_selected))
                     section.card.command-room-panel id="room-workflows" aria-labelledby="room-workflows-heading" hidden {

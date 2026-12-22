@@ -65,7 +65,10 @@ pub(super) fn panel(feed: &[Entry], reviewer: Option<&str>) -> Markup {
     html! {
         section.card.command-room-panel.command-room-chat id="room-chat" aria-labelledby="room-chat-heading" {
             header {
-                h2 id="room-chat-heading" { "Room chat" }
+                div.command-room-chat-heading {
+                    h2 id="room-chat-heading" { "Room chat" }
+                    (super::connection_status())
+                }
                 p.review-meta { "Messages and Factory activity" }
             }
             div.command-room-feed id="room-chat-feed" role="log" aria-label="Room timeline" data-events="/command-room/chat" {

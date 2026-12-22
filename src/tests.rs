@@ -4789,7 +4789,12 @@ async fn command_room_previews_and_decides_the_exact_plan_version() -> anyhow::R
         .await?;
     let page = to_bytes(page.into_body(), 262_144).await?;
     let page = std::str::from_utf8(&page)?;
-    assert!(page.contains("<h1>Command Room</h1>") && page.contains("View plan"));
+    assert!(!page.contains("<h1>Command Room</h1>"));
+    assert!(page.contains("View plan"));
+    assert!(page.contains(concat!(
+        "<div class=\"command-room-chat-heading\"><h2 id=\"room-chat-heading\">Room chat</h2>",
+        "<p class=\"command-room-connection review-meta\" id=\"command-room-connection\""
+    )));
     assert!(page.contains(&format!("action=\"{path}\"")));
     let preview = app
         .clone()
