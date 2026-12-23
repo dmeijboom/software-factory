@@ -19,7 +19,7 @@ in
   };
 
   config = {
-    packages = [ pkgs.git pkgs.python314 ] ++ fabro.packages;
+    packages = [ pkgs.git ] ++ fabro.packages;
     languages.rust = {
       enable = true;
       toolchainFile = ./rust-toolchain.toml;

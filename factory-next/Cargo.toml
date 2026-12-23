@@ -2,7 +2,7 @@
 name = "factory-next"
 version = "0.1.0"
 edition = "2024"
-description = "A stateless review viewer and MCP submission endpoint for Fabro workflows"
+description = "A stateless review viewer and local stage runner for Fabro workflows"
 
 [dependencies]
 anyhow = "1"

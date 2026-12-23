@@ -23,6 +23,9 @@ let
     ${listen.selectHost}
     fabro_origin="http://$review_host:8410"
   '';
+  randomHex = bytes: ''
+    ${pkgs.coreutils}/bin/od -An -v -tx1 -N ${toString bytes} /dev/urandom | ${pkgs.coreutils}/bin/tr -d '[:space:]'
+  '';
   codexAcp = pkgs.buildNpmPackage {
     pname = "codex-acp";
     version = "2.17.0";
@@ -51,19 +54,11 @@ let
     cp ${codexGraph} "$out/codex.fabro"
     cp ${./fabro/codex.toml} "$out/codex.toml"
   '';
-  bridge = pkgs.runCommand "factory-next-fabro-bridge" { } ''
-    mkdir -p "$out"
-    cp ${./fabro/acp-bridge.py} "$out/acp-bridge.py"
-    cp ${./fabro/revision_flow.py} "$out/revision_flow.py"
-  '';
   planGraph = pkgs.replaceVars ./fabro/plan.fabro.in {
-    python = "${pkgs.python314}/bin/python3";
-    viewer = "${bridge}/acp-bridge.py";
-    revisionFlow = "${bridge}/revision_flow.py";
+    factoryNext = lib.escapeShellArg "${config.devenv.root}/target/debug/factory-next";
     jj = "${pkgs.jujutsu}/bin/jj";
     codexCli = "${codexAcp}/bin/codex";
     checkPrompts = ../prompts;
-    codexAcp = "${codexAcp}/bin/codex-acp";
   };
   planWorkflow = pkgs.runCommand "fabro-plan-workflow" { } ''
     mkdir -p "$out"
@@ -120,7 +115,10 @@ in
       sed -e "s|@listen@|$review_addr:8410|g" -e "s|@origin@|$fabro_origin|g" \
         ${./fabro/server.toml} > "$FABRO_HOME/managed-server.toml"
       if [ ! -s "$FABRO_HOME/server.env" ]; then
-        python3 -c 'import secrets; print("SESSION_SECRET=" + secrets.token_hex(32)); print("FABRO_DEV_TOKEN=fabro_dev_" + secrets.token_hex(32))' > "$FABRO_HOME/server.env.tmp"
+        session_secret=$(${randomHex 32})
+        dev_token=$(${randomHex 32})
+        [ "''${#session_secret}" -eq 64 ] && [ "''${#dev_token}" -eq 64 ] || exit 1
+        printf 'SESSION_SECRET=%s\nFABRO_DEV_TOKEN=fabro_dev_%s\n' "$session_secret" "$dev_token" > "$FABRO_HOME/server.env.tmp"
         mv "$FABRO_HOME/server.env.tmp" "$FABRO_HOME/server.env"
       fi
       SESSION_SECRET=$(sed -n 's/^SESSION_SECRET=//p' "$FABRO_HOME/server.env")
@@ -163,7 +161,8 @@ in
         exit 1
       fi
       base=$(git rev-parse --verify HEAD)
-      handoff=$(${pkgs.python314}/bin/python3 -c 'import secrets; print(secrets.token_hex(16))')
+      handoff=$(${randomHex 16})
+      [ "''${#handoff}" -eq 32 ] || exit 1
       origin_file=$(mktemp "$FABRO_HOME/factory-next-origin.XXXXXXXX")
       printf 'http://%s:8411\n' "$review_host" > "$origin_file"
       mv "$origin_file" "$FABRO_HOME/factory-next-origin"

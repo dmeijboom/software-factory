@@ -4,7 +4,7 @@ Factory Next is a thin local review layer for [Fabro](https://fabro.sh/). Fabro 
 
 ## Start
 
-Run `devenv up` from this directory or the monorepo root. Either starts only Factory Next and Fabro. The default UI and API listen on loopback. A host-specific private listener can be enabled by the enclosing devenv configuration.
+Run `devenv up` from this directory or the monorepo root. Either starts only Factory Next and Fabro. The default viewer listens on loopback. A host-specific private listener can be enabled by the enclosing devenv configuration.
 
 Build or test without devenv with `cargo build --locked` or `cargo test --locked` from this directory.
 
@@ -33,7 +33,7 @@ In a devenv shell, save the ticket title, description, constraints, and acceptan
 fabro-plan /path/to/ticket.md
 ```
 
-Open the printed Fabro run URL. Codex inspects the worktree read-only and submits a title and Markdown body through the `submit_plan_draft` tool. The loopback MCP endpoint stages the typed draft in a per-turn directory. After a successful turn, the Fabro workflow publishes it as an artifact; chat and progress output are not part of the plan. Fabro runs an independent Codex review of that exact draft against the ticket and ADRs from the starting Git commit. The reviewer uses Factory's ADR rules and judges whether the plan is ready, needs changes, or needs a human decision.
+Open the printed Fabro run URL. Codex inspects the worktree read-only and writes a title and Markdown body to a schema-validated output file. The Rust stage runner publishes it only after Codex succeeds and the draft passes validation; chat and progress output are not part of the plan. Fabro runs an independent Codex review of that exact draft against the ticket and ADRs from the starting Git commit. The reviewer uses Factory's ADR rules and judges whether the plan is ready, needs changes, or needs a human decision.
 
 Actionable findings or a check error send the draft back to Codex for up to five automatic revisions per run. A ready verdict, a human decision request, or an exhausted budget pauses for your review. The Fabro gate shows the plan URL and check feedback; an error is not a pass. Type feedback in the Fabro gate to request another draft, choose **Approve plan** to start implementation, or choose **Reject plan** to stop without approving. Fabro records the rejection as an interview answer and ends the run as failed. Human feedback does not reset the automatic budget.
 
@@ -43,11 +43,11 @@ Plan approval starts Codex implementation in that worktree. The runner records a
 
 Each reviewed commit gets an immutable Factory Next revision URL with the plan, diff, file source, and findings. An actionable root cause gets three automatic fix attempts per occurrence, with a churn guard and a 12-round run cap. A clean result, exhausted budget, missing evidence, or check failure pauses for **human code review** in Fabro. Type feedback there to request a new revision; **Approve revision** verifies the exact Git head and ends the run. **Reject revision** ends the run without approval and leaves local commits intact. Nothing is pushed, published as a PR, or edited through the viewer.
 
-Fabro saves the workflow with each run. Start a new `fabro-plan` run from a fresh `devenv shell` after upgrading; runs using the old stdio submission workflow cannot switch to HTTP MCP in place. Previously published links are still readable if the optional legacy artifact directory is available; it is never written to.
+Fabro saves the workflow with each run. Start a new `fabro-plan` run from a fresh `devenv shell` after upgrading; runs using the old adapter cannot switch to the Rust runner in place. Previously published links are still readable if the optional legacy artifact directory is available; it is never written to.
 
 ## Boundaries
 
-- Factory Next serves Streamable HTTP MCP on loopback only. The ACP adapter supplies the per-turn URL to Codex and hands successful typed submissions back to Fabro. Pinned Fabro does not supply HTTP MCP configuration or typed tool results to the ACP workflow directly, so the adapter is still needed. There is no separate MCP executable to configure.
+- Fabro runs `factory-next workflow` stages using the existing Rust binary. The runner invokes Codex CLI and returns the stage result to Fabro over ACP. No MCP registration, Python workflow adapter, or extra binary is required. Fabro still owns workflow routing and human approval.
 - The workflow writes plans and Git-backed review snapshots under `$FABRO_HOME/plan-handoffs/{plans,revisions}` (by default under `.devenv/fabro`). These are workflow-managed files, not Fabro's native artifact API. Factory Next reads those files to render `/plans/{id}` and `/revisions/{id}`; it does not persist workflow state, approve changes, or write Git commits.
 - Fabro and Factory Next currently run on the same host. The viewer listens on port 8411. If NetBird is configured, anyone on that private network with an unlisted link can open the rendered page. Keep links private.
 

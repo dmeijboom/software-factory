@@ -5,14 +5,14 @@ digraph PlanTicket {
     backend="acp",
     fidelity="summary:high",
     goal_gate=true,
-    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ draft {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexAcp@",
+    acp.command="@factoryNext@ workflow draft {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexCli@ @checkPrompts@ @jj@",
     prompt="@plan.md"
   ]
   checks [
     label="Check ADRs and judge plan readiness",
     backend="acp",
     fidelity="summary:high",
-    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ review {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexAcp@",
+    acp.command="@factoryNext@ workflow plan-review {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexCli@ @checkPrompts@ @jj@",
     prompt="@plan-checks.md"
   ]
   budget [shape=diamond, label="Automatic plan revision budget"]
@@ -20,27 +20,27 @@ digraph PlanTicket {
   exhausted [shape=hexagon, label="Automatic revision budget exhausted. Review the last draft and checks before deciding.", goal_gate=true]
   implement [
     label="Implement approved plan", backend="acp", goal_gate=true,
-    acp.command="FACTORY_JJ=@jj@ INITIAL_AGENT_MODE=workspace-write @python@ @viewer@ implement {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexAcp@",
+    acp.command="@factoryNext@ workflow implement {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexCli@ @checkPrompts@ @jj@",
     prompt="@implement.md"
   ]
   repair [
     label="Fix eligible grouped findings", backend="acp", goal_gate=true,
-    acp.command="FACTORY_JJ=@jj@ INITIAL_AGENT_MODE=workspace-write @python@ @viewer@ rewrite {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexAcp@",
+    acp.command="@factoryNext@ workflow rewrite {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexCli@ @checkPrompts@ @jj@",
     prompt="@implement.md"
   ]
   human_repair [
     label="Address human code review", backend="acp", fidelity="summary:high", goal_gate=true,
-    acp.command="FACTORY_JJ=@jj@ INITIAL_AGENT_MODE=workspace-write @python@ @viewer@ human_repair {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexAcp@",
+    acp.command="@factoryNext@ workflow human-repair {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexCli@ @checkPrompts@ @jj@",
     prompt="@implement.md"
   ]
   code_review [
     label="Review committed code and group findings", backend="acp", timeout="45m", goal_gate=true,
-    acp.command="@python@ @revisionFlow@ review {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexCli@ @checkPrompts@",
+    acp.command="@factoryNext@ workflow code-review {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexCli@ @checkPrompts@ @jj@",
     prompt="Review the committed candidate, group findings, and return the revision link."
   ]
   revision_gate [shape=hexagon, label="Open the revision URL. Approve, reject, or type the changes you want.", goal_gate=true]
   verify [shape=parallelogram, label="Verify approved Git head", goal_gate=true,
-    script="@python@ @revisionFlow@ verify {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexCli@ @checkPrompts@"]
+    script="@factoryNext@ workflow verify {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexCli@ @checkPrompts@ @jj@"]
   reject_revision [shape=parallelogram, label="Revision rejected by reviewer", script="echo 'Revision rejected by reviewer'; exit 1", goal_gate=true]
   reject [shape=parallelogram, label="Plan rejected by reviewer", script="echo 'Plan rejected by reviewer'; exit 1", goal_gate=true]
   done [shape=Msquare]

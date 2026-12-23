@@ -2,16 +2,16 @@ use std::{net::SocketAddr, path::PathBuf};
 
 use axum::{
     Router,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{Path, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse},
-    routing::{get, post},
+    routing::get,
 };
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use maud::{DOCTYPE, html};
 mod markdown;
 mod revision;
-mod submit_tool;
+mod workflow;
 
 const MAX_PLAN: usize = 64 * 1024;
 const ID_LENGTH: usize = 32;
@@ -21,9 +21,17 @@ struct Args {
     #[arg(long, default_value = "127.0.0.1:8411")]
     bind: SocketAddr,
     #[arg(long)]
-    workflow_artifacts: PathBuf,
+    workflow_artifacts: Option<PathBuf>,
     #[arg(long)]
     legacy_plans: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Execute a stage of the local Fabro workflow.
+    Workflow(workflow::Options),
 }
 
 #[derive(Clone)]
@@ -35,31 +43,29 @@ struct Plans {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    if let Some(Command::Workflow(options)) = args.command {
+        return workflow::serve(options);
+    }
     let state = Plans {
-        root: args.workflow_artifacts,
+        root: args
+            .workflow_artifacts
+            .ok_or_else(|| anyhow::anyhow!("--workflow-artifacts is required for the viewer"))?,
         legacy: args.legacy_plans,
     };
     let local = SocketAddr::from(([127, 0, 0, 1], args.bind.port()));
-    let local_listener = tokio::net::TcpListener::bind(local).await?;
-    let local_app = local_viewer().with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind(args.bind).await?;
+    let app = viewer().with_state(state);
+    eprintln!("Factory Next listening at {}", args.bind);
     if args.bind == local {
-        eprintln!("Factory Next listening at {}", args.bind);
-        axum::serve(local_listener, local_app).await?;
+        axum::serve(listener, app).await?;
     } else {
-        let listener = tokio::net::TcpListener::bind(args.bind).await?;
-        eprintln!("Factory Next listening at {}", args.bind);
+        let local = tokio::net::TcpListener::bind(local).await?;
         tokio::try_join!(
-            axum::serve(local_listener, local_app).into_future(),
-            axum::serve(listener, viewer().with_state(state)).into_future(),
+            axum::serve(listener, app.clone()).into_future(),
+            axum::serve(local, app).into_future(),
         )?;
     }
     Ok(())
-}
-
-fn local_viewer() -> Router<Plans> {
-    viewer()
-        .route("/mcp/{turn}", post(submit_tool::http))
-        .layer(DefaultBodyLimit::max(MAX_PLAN * 6 + 4096))
 }
 
 fn viewer() -> Router<Plans> {
@@ -244,49 +250,18 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn mcp_stages_a_draft_privately_and_the_viewer_reads_the_workflow_artifact() {
+    async fn viewer_renders_a_workflow_artifact() {
         let dir = tempfile::tempdir().unwrap();
         let state = Plans {
             root: dir.path().to_owned(),
             legacy: None,
         };
-        let local = local_viewer().with_state(state.clone());
         let network = viewer().with_state(state);
-        let turn = "b".repeat(ID_LENGTH);
         let id = "a".repeat(ID_LENGTH);
         let path = format!("/plans/{id}");
-        let staging = dir.path().join("submissions").join(&turn);
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::create_dir(dir.path().join("plans")).unwrap();
-        let post = || {
-            Request::post(format!("/mcp/{turn}"))
-                .header("content-type", "application/json")
-                .body(Body::from(r###"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"submit_plan_draft","arguments":{"title":"A typed title","markdown":"# Keep this heading in the body\n\n## TL;DR\n\n<script>alert(1)</script>"}}}"###))
-                .unwrap()
-        };
-        assert_eq!(
-            network.clone().oneshot(post()).await.unwrap().status(),
-            StatusCode::NOT_FOUND
-        );
-        let response = local.oneshot(post()).await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = to_bytes(response.into_body(), 4096).await.unwrap();
-        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(result["result"]["isError"], false);
-        assert_eq!(
-            network
-                .clone()
-                .oneshot(Request::get(&path).body(Body::empty()).unwrap())
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::NOT_FOUND
-        );
-        std::fs::rename(
-            staging.join("draft.json"),
-            dir.path().join("plans").join(format!("{id}.json")),
-        )
-        .unwrap();
+        let plans = dir.path().join("plans");
+        std::fs::create_dir(&plans).unwrap();
+        std::fs::write(plans.join(format!("{id}.json")), r###"{"title":"A typed title","markdown":"# Keep this heading in the body\n\n## TL;DR\n\n<script>alert(1)</script>"}"###).unwrap();
         let page = network
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
             .await
