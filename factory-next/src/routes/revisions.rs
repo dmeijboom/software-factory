@@ -1,14 +1,24 @@
 use axum::{
+    Router,
     extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
+    routing::get,
 };
 use maud::html;
 use serde::{Deserialize, Serialize};
 
 use crate::{Plans, asset, page, valid_id};
 
-pub const MAX_REVISION: usize = 8 * 1024 * 1024;
+pub(crate) fn router() -> Router<Plans> {
+    Router::new()
+        .route("/revisions/{id}", get(view))
+        .route("/highlight.js", get(highlight))
+        .route("/revision.js", get(script))
+        .route("/revision-highlight.js", get(worker))
+}
+
+const MAX_REVISION: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct FileChange {
@@ -48,7 +58,7 @@ struct Group {
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Revision {
+struct Revision {
     plan: String,
     base: String,
     head: String,
@@ -65,14 +75,14 @@ fn sha(value: &str) -> bool {
 }
 
 #[derive(Default, Deserialize)]
-pub struct View {
+struct View {
     #[serde(default)]
     file: usize,
     #[serde(default)]
     source: bool,
 }
 
-pub async fn view(
+async fn view(
     State(state): State<Plans>,
     Path(id): Path<String>,
     Query(query): Query<View>,
@@ -175,27 +185,28 @@ pub async fn view(
     Ok(page("Revision review", body, &["/revision.js"]))
 }
 
-pub async fn highlight() -> impl IntoResponse {
-    asset("text/javascript", include_str!("assets/highlight.min.js"))
-}
-pub async fn script() -> impl IntoResponse {
-    asset("text/javascript", include_str!("assets/revision.js"))
-}
-
-pub async fn worker() -> impl IntoResponse {
+async fn highlight() -> impl IntoResponse {
     asset(
         "text/javascript",
-        include_str!("assets/revision-highlight.js"),
+        include_str!("../assets/highlight.min.js"),
+    )
+}
+async fn script() -> impl IntoResponse {
+    asset("text/javascript", include_str!("../assets/revision.js"))
+}
+
+async fn worker() -> impl IntoResponse {
+    asset(
+        "text/javascript",
+        include_str!("../assets/revision-highlight.js"),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use axum::{
-        Router,
         body::{Body, to_bytes},
         http::Request,
-        routing::get,
     };
     use tower::ServiceExt;
 
@@ -211,9 +222,7 @@ mod tests {
             root: store.path().to_owned(),
             legacy: None,
         };
-        let public = Router::new()
-            .route("/revisions/{id}", get(view))
-            .with_state(state);
+        let public = crate::viewer().with_state(state);
         let mut links = Vec::new();
         for (sha, source) in [("b", "first()"), ("c", "second() <script>")] {
             let draft = serde_json::json!({"plan":plan, "base":"a".repeat(40), "head":sha.repeat(40),

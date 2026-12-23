@@ -2,7 +2,6 @@ use std::{net::SocketAddr, path::PathBuf};
 
 use axum::{
     Router,
-    extract::{Path, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse},
     routing::get,
@@ -10,7 +9,10 @@ use axum::{
 use clap::{Parser, Subcommand};
 use maud::{DOCTYPE, html};
 mod markdown;
-mod revision;
+mod routes {
+    pub(crate) mod plans;
+    pub(crate) mod revisions;
+}
 mod workflow;
 
 const MAX_PLAN: usize = 64 * 1024;
@@ -71,11 +73,8 @@ async fn main() -> anyhow::Result<()> {
 fn viewer() -> Router<Plans> {
     Router::new()
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
-        .route("/plans/{id}", get(view_plan))
-        .route("/revisions/{id}", get(revision::view))
-        .route("/highlight.js", get(revision::highlight))
-        .route("/revision.js", get(revision::script))
-        .route("/revision-highlight.js", get(revision::worker))
+        .merge(routes::plans::router())
+        .merge(routes::revisions::router())
         .route(
             "/plan.css",
             get(|| async {
@@ -143,72 +142,6 @@ impl Draft {
 
 fn valid_id(id: &str) -> bool {
     id.len() == ID_LENGTH && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
-}
-
-async fn read_plan(state: Plans, id: String) -> Result<Draft, StatusCode> {
-    if !valid_id(&id) {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let path = state.root.join("plans").join(format!("{id}.json"));
-    match tokio::fs::read(path).await {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let legacy = state.legacy.ok_or(StatusCode::NOT_FOUND)?;
-            match tokio::fs::read(legacy.join(format!("{id}.json"))).await {
-                Ok(bytes) => {
-                    return serde_json::from_slice(&bytes)
-                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
-            }
-            let markdown = tokio::fs::read_to_string(legacy.join(id))
-                .await
-                .map_err(|error| match error.kind() {
-                    std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
-                    _ => StatusCode::INTERNAL_SERVER_ERROR,
-                })?;
-            Ok(Draft {
-                title: None,
-                markdown,
-            })
-        }
-        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
-    }
-}
-
-async fn view_plan(
-    State(state): State<Plans>,
-    Path(id): Path<String>,
-) -> Result<impl IntoResponse, StatusCode> {
-    let draft = read_plan(state, id).await?;
-    let (title, markdown) = if let Some(title) = &draft.title {
-        (title.as_str(), draft.markdown.as_str())
-    } else {
-        draft
-            .markdown
-            .split_once('\n')
-            .and_then(|(heading, markdown)| Some((heading.strip_prefix("# ")?.trim(), markdown)))
-            .filter(|(title, _)| !title.is_empty())
-            .unwrap_or(("Plan review", &draft.markdown))
-    };
-    let (body, diagrams) = markdown::render(markdown);
-    let body = html! {
-        main {
-            header {
-                p.kicker { "Factory Next · Plan review" }
-                h1 { (title) }
-                p { "Approve, reject, or request changes in Fabro." }
-            }
-            article.plan-markdown { (body) }
-        }
-    };
-    let scripts: &[&str] = if diagrams {
-        &["/mermaid.js", "/diagrams.js"]
-    } else {
-        &[]
-    };
-    Ok(page(title, body, scripts))
 }
 
 fn page(title: &str, body: maud::Markup, scripts: &[&str]) -> axum::response::Response {
