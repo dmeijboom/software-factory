@@ -36,6 +36,18 @@
             cargo = toolchain;
             rustc = toolchain;
           };
+          factoryNextSrc = pkgs.lib.fileset.toSource {
+            root = ./factory-next;
+            fileset = pkgs.lib.fileset.unions [
+              ./factory-next/Cargo.toml
+              ./factory-next/Cargo.lock
+              ./factory-next/src
+              ./factory-next/worker/Cargo.toml
+              ./factory-next/worker/checks.json
+              ./factory-next/worker/prompts
+              ./factory-next/worker/src
+            ];
+          };
           buildCli = name: attrs: rustPlatform.buildRustPackage ({
             pname = name;
             inherit (manifest.package) version;
@@ -70,8 +82,10 @@
           fabro-review-stage = rustPlatform.buildRustPackage {
             pname = "fabro-review-stage";
             version = "0.1.0";
-            src = ./factory-next/worker;
-            cargoLock.lockFile = ./factory-next/worker/Cargo.lock;
+            src = factoryNextSrc;
+            cargoLock.lockFile = ./factory-next/Cargo.lock;
+            cargoBuildFlags = [ "--package" "worker" ];
+            cargoTestFlags = [ "--package" "worker" ];
             meta.mainProgram = "fabro-review-stage";
           };
           factory-next-workflows = import ./factory-next/nix/workflows.nix {
@@ -92,15 +106,10 @@
           factory-next = rustPlatform.buildRustPackage {
             pname = "factory-next";
             version = (builtins.fromTOML (builtins.readFile ./factory-next/Cargo.toml)).package.version;
-            src = pkgs.lib.fileset.toSource {
-              root = ./factory-next;
-              fileset = pkgs.lib.fileset.unions [
-                ./factory-next/Cargo.toml
-                ./factory-next/Cargo.lock
-                ./factory-next/src
-              ];
-            };
+            src = factoryNextSrc;
             cargoLock.lockFile = ./factory-next/Cargo.lock;
+            cargoBuildFlags = [ "--package" "factory-next" ];
+            cargoTestFlags = [ "--package" "factory-next" ];
             meta.mainProgram = "factory-next";
           };
           factory-review = buildCli "factory-review" {

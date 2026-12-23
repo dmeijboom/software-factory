@@ -7,7 +7,7 @@ Run `devenv up` at the root or in `factory-next/` to start the viewer. Fabro run
 
 ```sh
 cargo test --locked --manifest-path factory/Cargo.toml
-cargo test --locked --manifest-path factory-next/Cargo.toml
+cargo test --workspace --locked --manifest-path factory-next/Cargo.toml
 ```
 
 The root Nix flake still defaults to the original Factory; `nix build .#factory-next` builds the new service. The root `pi` path still points to the original Factory integration for existing Pi configurations.

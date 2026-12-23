@@ -1,3 +1,7 @@
+[workspace]
+members = ["worker"]
+resolver = "3"
+
 [package]
 name = "factory-next"
 version = "0.1.0"

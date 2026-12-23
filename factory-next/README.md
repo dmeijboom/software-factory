@@ -44,4 +44,4 @@ For either planning workflow with the Fabro 0.254.0 manifest API, submit a uniqu
 
 Fabro's plan stage clones into the new workspace, checks out that exact commit, and starts Codex ACP without the checkout token. For a surviving matching checkout it leaves the worktree untouched; Fabro owns resume and checkpoint state. If that checkout disappears, the run's adjacent checkout marker prevents a silent re-clone. Use a new run ID and workspace to start fresh. This plan workflow does not push a branch or open a PR.
 
-Run `cargo test --locked` from this directory. Mermaid and Inter are bundled locally; license notices are in `src/assets/`.
+Run `cargo test --workspace --locked` from this directory to test the `factory-next` and `worker` crates. They share one lockfile; the original `factory/` crate is outside this workspace. Mermaid and Inter are bundled locally; license notices are in `src/assets/`.
