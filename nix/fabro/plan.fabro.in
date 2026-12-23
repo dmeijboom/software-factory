@@ -5,14 +5,14 @@ digraph PlanTicket {
     backend="acp",
     fidelity="summary:high",
     goal_gate=true,
-    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ draft {{ inputs.repo_base }} @codexAcp@",
+    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ draft {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexAcp@",
     prompt="@plan.md"
   ]
   checks [
     label="Check ADRs and judge plan readiness",
     backend="acp",
     fidelity="summary:high",
-    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ review {{ inputs.repo_base }} @codexAcp@",
+    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ review {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexAcp@",
     prompt="@plan-checks.md"
   ]
   budget [shape=diamond, label="Automatic plan revision budget"]

@@ -158,8 +158,9 @@ in
       ${fabroEndpoint}
       cd "$repo_root"
       base=$(git rev-parse --verify HEAD)
+      handoff=$(${pkgs.python314}/bin/python3 -c 'import secrets; print(secrets.token_hex(16))')
       run_id=$(fabro run --server "$fabro_origin" --detach ${planWorkflow}/plan.toml \
-        --input "repo_base=$base" --goal-file "$ticket")
+        --input "repo_base=$base" --input "plan_handoff=$handoff" --goal-file "$ticket")
       printf 'Plan run: %s/runs/%s\n' "$fabro_origin" "$run_id"
     '';
     fabro-codex.exec = ''

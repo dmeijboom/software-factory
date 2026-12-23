@@ -1,28 +1,109 @@
 """Publish read-only drafts and pass pinned evidence to Fabro’s plan reviewer."""
 
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
 import threading
 import urllib.request
+from pathlib import Path
 
 LOCAL_API = "http://127.0.0.1:8411/api/plans"
-LINK = re.compile(r"(?m)^  > (https?://[^\s/)]+/plans/([A-Za-z0-9]{32}))$")
+PLAN_URL = re.compile(r"https?://[^\s/)]+/plans/([A-Za-z0-9]{32})")
 MAX_PLAN = 64 * 1024
-PLAN_START = re.compile(r"(?m)^(?:# [^\r\n]+\r?\n[ \t\r\n]*)?## TL;DR[ \t]*\r?$")
+TOOL = {
+    "name": "submit_plan_draft",
+    "description": "Stage one complete plan draft for human review. Does not edit the repository.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "minLength": 1, "maxLength": 200},
+            "markdown": {"type": "string", "minLength": 1, "maxLength": MAX_PLAN},
+        },
+        "required": ["title", "markdown"],
+        "additionalProperties": False,
+    },
+}
 
 
-def plan_markdown(response):
-    start = PLAN_START.search(response)
-    if not start:
-        raise ValueError("draft is missing its required ## TL;DR heading")
-    plan = response[start.start():].strip()
-    prefix = response[:start.start()].rstrip().splitlines()
-    if prefix and prefix[-1].strip() in ("```markdown", "```md", "```") and plan.endswith("\n```"):
-        plan = plan.removesuffix("\n```").rstrip()
-    return plan
+def validated_draft(draft):
+    if not isinstance(draft, dict) or set(draft) != {"title", "markdown"}:
+        raise ValueError("Submit exactly title and markdown")
+    title, body = draft["title"], draft["markdown"]
+    if not isinstance(title, str) or not title.strip() or len(title) > 200 or any(ord(char) < 32 or ord(char) == 127 for char in title) or len(title.splitlines()) != 1:
+        raise ValueError("Title must be one nonempty line of at most 200 characters")
+    if not isinstance(body, str) or not body.strip():
+        raise ValueError("Markdown must not be empty")
+    if len(body.encode()) > MAX_PLAN:
+        raise ValueError("Plan must not exceed 64 KiB")
+    return {"title": title.strip(), "markdown": body}
+
+
+def submit_draft(path, draft):
+    draft = validated_draft(draft)
+    try:
+        with path.open("x", encoding="utf-8") as file:
+            json.dump(draft, file, ensure_ascii=False)
+    except FileExistsError:
+        if json.loads(path.read_text(encoding="utf-8")) != draft:
+            raise ValueError("A different draft was already staged for this turn")
+
+
+def serve_submission(path):
+    for line in sys.stdin:
+        request = json.loads(line)
+        if "id" not in request:
+            continue
+        method = request.get("method")
+        params = request.get("params", {})
+        response = {"jsonrpc": "2.0", "id": request["id"]}
+        if method == "initialize":
+            response["result"] = {
+                "protocolVersion": params.get("protocolVersion", "2025-03-26"),
+                "serverInfo": {"name": "factory_plan", "version": "1"},
+                "capabilities": {"tools": {}},
+            }
+        elif method == "tools/list":
+            response["result"] = {"tools": [TOOL]}
+        elif method == "tools/call" and params.get("name") == TOOL["name"]:
+            try:
+                submit_draft(path, params.get("arguments"))
+                response["result"] = {"content": [{"type": "text", "text": "Draft staged. End the turn without resubmitting it in chat."}]}
+            except (OSError, ValueError) as error:
+                response["result"] = {"isError": True, "content": [{"type": "text", "text": str(error)}]}
+        else:
+            response["error"] = {"code": -32601, "message": "Method not found"}
+        send(response)
+
+
+def read_handoff(path, base):
+    if not path.exists():
+        return None
+    draft = json.loads(path.read_text(encoding="utf-8"))
+    match = PLAN_URL.fullmatch(draft["url"])
+    if draft["base"] != base or not match or match[1] != draft["id"]:
+        raise ValueError("Plan handoff does not match the run's pinned base and draft ID")
+    return draft
+
+
+def publish_draft(staged, handoff, base):
+    if not staged.is_file():
+        raise ValueError("Codex did not call submit_plan_draft with a valid draft")
+    payload = staged.read_bytes()
+    url = call_viewer(urllib.request.Request(LOCAL_API, data=payload, headers={"Content-Type": "application/json"})).strip()
+    match = PLAN_URL.fullmatch(url)
+    if not match:
+        raise ValueError("Unexpected plan URL")
+    draft = {"base": base, "id": match[1], "url": url}
+    with tempfile.NamedTemporaryFile(mode="w", dir=handoff.parent, encoding="utf-8", delete_on_close=False) as file:
+        json.dump(draft, file)
+        file.close()
+        os.replace(file.name, handoff)
+    return json.dumps({"context_updates": {
+        "response.plan": url, "plan_draft_id": draft["id"], "plan_draft_url": url,
+    }})
 
 
 def call_viewer(request):
@@ -54,7 +135,7 @@ def base_adrs(base):
     return records, truncated
 
 
-def review_result(text, url, evidence):
+def review_result(text, draft, evidence):
     try:
         result = json.loads(text)
         verdict, summary = result["verdict"], result["summary"]
@@ -86,13 +167,13 @@ def review_result(text, url, evidence):
         "ready": "Ready for human review", "revise": "Changes requested by checks",
         "human": "Human decision needed", "error": "Plan check error",
     }[verdict]
-    lines = [f"Plan: {url}", f"{status}: {summary}"]
+    lines = [f"Plan: {draft['url']}", f"{status}: {summary}"]
     if not evidence["base_adrs"] or evidence["adr_refs_truncated"]:
         lines.append("ADR coverage is unavailable or incomplete.")
     for finding in findings:
         reference = f" ({finding['adr']})" if finding.get("adr") else ""
         lines.append(f"- {finding['severity']}: {finding['title']}{reference} — {finding['evidence']}")
-    feedback = {"verdict": verdict, "summary": summary, "findings": findings, "relevant_adrs": relevant}
+    feedback = {"draft_id": draft["id"], "verdict": verdict, "summary": summary, "findings": findings, "relevant_adrs": relevant}
     # Fabro merges routing context after its default stage response. Keep machine
     # fields out of the human gate but retain the full review for Codex rework.
     return json.dumps({"context_updates": {
@@ -107,44 +188,43 @@ def send(message, stream=sys.stdout):
     stream.flush()
 
 
-def relay(agent, mode, base, reviewer_cwd):
+def relay(agent, mode, base, cwd, handoff):
     prompt_id = None
     session_id = None
     chunks = []
     size = 0
-    review_url = evidence = None
+    evidence = None
+    draft = read_handoff(handoff, base)
+    staged = cwd / "submitted.json"
 
     def forward():
-        nonlocal prompt_id, session_id, review_url, evidence
+        nonlocal prompt_id, session_id, evidence
         try:
             for line in sys.stdin:
                 message = json.loads(line)
-                if mode == "review" and message.get("method") == "session/new":
-                    message["params"]["cwd"] = reviewer_cwd
-                    message["params"]["mcpServers"] = []
+                if message.get("method") == "session/new":
+                    if mode == "review":
+                        message["params"]["cwd"] = str(cwd)
+                        message["params"]["mcpServers"] = []
+                    else:
+                        message["params"].setdefault("mcpServers", []).append({
+                            "name": "factory_plan", "command": sys.executable,
+                            "args": [__file__, "submit", str(staged)], "env": [],
+                        })
                 if message.get("method") == "session/prompt" and prompt_id is None:
                     prompt_id = message["id"]
                     session_id = message["params"]["sessionId"]
-                    for block in message["params"]["prompt"]:
-                        if block.get("type") != "text":
-                            continue
-                        preamble, _, instructions = block["text"].partition(
-                            "\n\nYou are the independent reviewer" if mode == "review"
-                            else "\n\nDraft a reviewable Markdown plan"
-                        )
-                        # Read the planner's stage response, not URLs in the ticket,
-                        # reviewer notes, or a previous check's output.
-                        _, _, stage = preamble.rpartition("\n## Stage: plan\n")
-                        match = LINK.search(stage.split("\n## ", 1)[0])
-                        if mode == "review" and match and evidence is None:
-                            review_url = match[1]
+                    if mode == "review" and draft is None:
+                        raise ValueError("The current plan was not submitted")
+                    if draft:
+                        plan = call_viewer(f"{LOCAL_API}/{draft['id']}")
+                        if mode == "review":
                             adrs, truncated = base_adrs(base)
-                            evidence = {"plan": call_viewer(f"{LOCAL_API}/{match[2]}"), "base_adrs": adrs, "adr_refs_truncated": truncated}
-                            block["text"] += "\n\nPinned review evidence:\n" + json.dumps(evidence, ensure_ascii=False)
-                        elif mode == "draft" and match and instructions:
-                            block["text"] += "\n\n<previous_plan>\n" + call_viewer(f"{LOCAL_API}/{match[2]}") + "\n</previous_plan>"
-                    if mode == "review" and evidence is None:
-                        raise ValueError("The current plan link is missing")
+                            evidence = {"plan": plan, "base_adrs": adrs, "adr_refs_truncated": truncated}
+                            context = "Pinned review evidence:\n" + json.dumps(evidence, ensure_ascii=False)
+                        else:
+                            context = f"<previous_plan>\n{plan}\n</previous_plan>"
+                        message["params"]["prompt"].append({"type": "text", "text": context})
                 send(message, agent.stdin)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             print(f"Plan viewer: {error}", file=sys.stderr, flush=True)
@@ -155,12 +235,10 @@ def relay(agent, mode, base, reviewer_cwd):
     for line in agent.stdout:
         message = json.loads(line)
         if message.get("method") == "session/update":
-            params = message["params"]
-            update = params["update"]
+            update = message["params"]["update"]
             if update["sessionUpdate"] == "agent_message_chunk":
-                session_id = params["sessionId"]
                 content = update.get("content", {})
-                if content.get("type") == "text":
+                if mode == "review" and content.get("type") == "text":
                     text = content["text"]
                     size += len(text.encode())
                     if size <= MAX_PLAN:
@@ -170,18 +248,12 @@ def relay(agent, mode, base, reviewer_cwd):
             ended = message.get("result", {}).get("stopReason") == "end_turn"
             if ended or (mode == "review" and evidence is not None):
                 try:
-                    complete = ended and 0 < size <= MAX_PLAN
-                    response = "".join(chunks) if complete else ""
                     if mode == "review":
-                        reply = review_result(response, review_url, evidence)
+                        response = "".join(chunks) if ended and 0 < size <= MAX_PLAN else ""
+                        reply = review_result(response, draft, evidence)
                         message = {"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn"}}
                     else:
-                        if not complete:
-                            raise ValueError("empty or oversized plan")
-                        payload = json.dumps({"markdown": plan_markdown(response)}, ensure_ascii=False).encode()
-                        reply = call_viewer(urllib.request.Request(LOCAL_API, data=payload, headers={"Content-Type": "application/json"})).strip()
-                        if not re.fullmatch(r"https?://[^\s/)]+/plans/[A-Za-z0-9]{32}", reply):
-                            raise ValueError("unexpected plan URL")
+                        reply = publish_draft(staged, handoff, base)
                     send({"jsonrpc": "2.0", "method": "session/update", "params": {
                         "sessionId": session_id, "update": {"sessionUpdate": "agent_message_chunk", "content": {
                             "type": "text", "text": reply
@@ -198,15 +270,23 @@ def relay(agent, mode, base, reviewer_cwd):
 
 
 if __name__ == "__main__":
-    mode, base, *command = sys.argv[1:]
-    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
-        sys.exit("Invalid pinned Git base for plan workflow")
-    if mode == "draft" and git("rev-parse", "--verify", "HEAD").decode().strip() != base:
-        sys.exit("The planning worktree HEAD moved; start a new run to use its new base")
-    with tempfile.TemporaryDirectory(prefix="fabro-plan-review-") as reviewer_cwd:
-        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as agent:
-            try:
-                relay(agent, mode, base, reviewer_cwd)
-            finally:
-                if agent.poll() is None:
-                    agent.terminate()
+    mode, *args = sys.argv[1:]
+    if mode == "submit":
+        serve_submission(Path(args[0]))
+    else:
+        base, run_key, *command = args
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
+            sys.exit("Invalid pinned Git base for plan workflow")
+        if not re.fullmatch(r"[0-9a-f]{32}", run_key):
+            sys.exit("Invalid plan handoff ID")
+        if mode == "draft" and git("rev-parse", "--verify", "HEAD").decode().strip() != base:
+            sys.exit("The planning worktree HEAD moved; start a new run to use its new base")
+        handoffs = Path(os.environ["FABRO_HOME"]) / "plan-handoffs"
+        handoffs.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="fabro-plan-stage-") as stage_cwd:
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as agent:
+                try:
+                    relay(agent, mode, base, Path(stage_cwd), handoffs / f"{run_key}.json")
+                finally:
+                    if agent.poll() is None:
+                        agent.terminate()

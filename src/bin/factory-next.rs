@@ -43,7 +43,7 @@ async fn main() -> anyhow::Result<()> {
     let local_app = viewer()
         .route("/api/plans", post(publish))
         .route("/api/plans/{id}", get(raw_plan))
-        .layer(DefaultBodyLimit::max(MAX_PLAN))
+        .layer(DefaultBodyLimit::max(MAX_PLAN * 6 + 4096))
         .with_state(state.clone());
     if args.bind == local {
         eprintln!("Factory Next listening at {}", state.origin);
@@ -95,33 +95,43 @@ fn javascript(source: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript")], source)
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 struct Draft {
+    title: Option<String>,
     markdown: String,
 }
 
 async fn publish(
     State(state): State<Plans>,
-    Json(Draft { markdown: body }): Json<Draft>,
+    Json(mut draft): Json<Draft>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    if body.len() > MAX_PLAN {
+    if draft.markdown.len() > MAX_PLAN {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    if body.trim().is_empty() {
+    if draft.markdown.trim().is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
+    if let Some(title) = &mut draft.title {
+        if title.trim().is_empty()
+            || title.chars().count() > 200
+            || title.chars().any(char::is_control)
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        *title = title.trim().to_owned();
+    }
     let id = tokio::task::spawn_blocking(move || {
-        use std::io::Write;
         let mut file = tempfile::Builder::new()
             .prefix("")
+            .suffix(".json")
             .rand_bytes(ID_LENGTH)
             .tempfile_in(state.root)?;
-        file.write_all(body.as_bytes())?;
+        serde_json::to_writer(&mut file, &draft)?;
         let (_, path) = file.keep()?;
         Ok::<_, anyhow::Error>(format!(
             "{}/plans/{}",
             state.origin,
-            path.file_name().unwrap_or_default().to_string_lossy()
+            path.file_stem().unwrap_or_default().to_string_lossy()
         ))
     })
     .await
@@ -137,41 +147,56 @@ async fn publish(
     ))
 }
 
-async fn read_plan(state: Plans, id: String) -> Result<String, StatusCode> {
+async fn read_plan(state: Plans, id: String) -> Result<Draft, StatusCode> {
     if id.len() != ID_LENGTH || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         return Err(StatusCode::NOT_FOUND);
     }
-    tokio::fs::read_to_string(state.root.join(id))
-        .await
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
-        })
+    match tokio::fs::read(state.root.join(format!("{id}.json"))).await {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Drafts published before typed submissions remain readable at their original URLs.
+            let markdown = tokio::fs::read_to_string(state.root.join(id))
+                .await
+                .map_err(|error| match error.kind() {
+                    std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+                    _ => StatusCode::INTERNAL_SERVER_ERROR,
+                })?;
+            Ok(Draft {
+                title: None,
+                markdown,
+            })
+        }
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
 }
 
 async fn raw_plan(
     State(state): State<Plans>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    Ok((
-        [(header::CACHE_CONTROL, "no-store")],
-        read_plan(state, id).await?,
-    ))
+    let draft = read_plan(state, id).await?;
+    let markdown = match draft.title {
+        Some(title) => format!("# {title}\n\n{}", draft.markdown),
+        None => draft.markdown,
+    };
+    Ok(([(header::CACHE_CONTROL, "no-store")], markdown))
 }
 
 async fn view_plan(
     State(state): State<Plans>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    let source = read_plan(state, id).await?;
-    let (title, markdown) = source
-        .split_once('\n')
-        .and_then(|(heading, markdown)| Some((heading.strip_prefix("# ")?.trim(), markdown)))
-        .filter(|(title, _)| !title.is_empty())
-        .unwrap_or(("Plan review", &source));
+    let draft = read_plan(state, id).await?;
+    let (title, markdown) = if let Some(title) = &draft.title {
+        (title.as_str(), draft.markdown.as_str())
+    } else {
+        draft
+            .markdown
+            .split_once('\n')
+            .and_then(|(heading, markdown)| Some((heading.strip_prefix("# ")?.trim(), markdown)))
+            .filter(|(title, _)| !title.is_empty())
+            .unwrap_or(("Plan review", &draft.markdown))
+    };
     let (body, diagrams) = render_plan_markdown(markdown);
     let page = html! {
         (DOCTYPE)
@@ -236,7 +261,7 @@ mod tests {
             Request::post("/api/plans")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    r###"{"markdown":"## TL;DR\n\n<script>alert(1)</script>"}"###,
+                    r###"{"title":"A typed title","markdown":"# Keep this heading in the body\n\n## TL;DR\n\n<script>alert(1)</script>"}"###,
                 ))
                 .unwrap()
         };
@@ -259,6 +284,8 @@ mod tests {
         assert_eq!(page.headers()[header::REFERRER_POLICY], "no-referrer");
         let body = to_bytes(page.into_body(), 4096).await.unwrap();
         let html = std::str::from_utf8(&body).unwrap();
+        assert!(html.contains("<title>A typed title · Factory Next</title>"));
+        assert!(html.contains("<h1>Keep this heading in the body</h1>"));
         assert!(html.contains("<h2>TL;DR</h2>"));
         assert!(html.contains("&lt;script&gt;"));
         assert!(!html.contains("<script>alert"));

@@ -16,4 +16,5 @@ enabled = false
 
 [run.inputs]
 repo_base = ""
+plan_handoff = ""
 max_automatic_revisions = 5
