@@ -57,6 +57,14 @@
         in
         rec {
           default = software-factory;
+          fabro-runner = pkgs.buildEnv {
+            name = "fabro-runner";
+            paths = (import ./factory-next/nix/fabro-tools.nix { inherit pkgs; }).packages ++ [
+              pkgs.git
+              pkgs.ripgrep
+            ];
+            pathsToLink = [ "/bin" ];
+          };
           software-factory = buildCli "software-factory" {
             TZDIR = "${pkgs.tzdata}/share/zoneinfo";
             nativeCheckInputs = [ pkgs.git pkgs.difftastic pkgs.python3 ];

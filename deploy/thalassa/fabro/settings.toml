@@ -1,0 +1,30 @@
+[server.listen]
+type = "tcp"
+address = "127.0.0.1:8410"
+
+[server.api]
+url = "https://fabro.brainhive.nl/api/v1"
+
+[server.web]
+url = "https://fabro.brainhive.nl"
+
+[server.auth]
+methods = ["dev-token"]
+
+[server.integrations.github]
+strategy = "app"
+app_id = "6362637"
+client_id = "Iv23liXRIzLEMIdhm3NX"
+slug = "brainhive-fabro"
+
+[server.sandbox.providers.docker]
+enabled = false
+
+[server.sandbox.providers.daytona]
+enabled = false
+
+[server.scheduler]
+max_concurrent_runs = 1
+
+[run.environment]
+id = "local"

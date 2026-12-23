@@ -1,0 +1,17 @@
+#cloud-config
+ssh_pwauth: false
+disable_root: true
+users:
+  - name: fabro-admin
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys:
+      - @admin_key@
+package_update: true
+packages:
+  - ca-certificates
+  - certbot
+  - curl
+  - nginx
+  - nix-bin
+  - nix-setup-systemd

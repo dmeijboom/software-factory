@@ -1,0 +1,21 @@
+[Unit]
+Description=Fabro workflow server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=fabro
+Group=fabro
+StateDirectory=fabro
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/fabro
+UMask=0077
+Environment=HOME=/var/lib/fabro FABRO_HOME=/var/lib/fabro FABRO_NO_UPGRADE_CHECK=1
+Environment="NIX_CONFIG=experimental-features = nix-command flakes"
+Environment=PATH=/opt/fabro-runner/bin:/var/lib/fabro/.nix-profile/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/fabro/server.env
+ExecStart=/opt/fabro-runner/bin/fabro server start --foreground --config /etc/fabro/settings.toml --storage-dir /var/lib/fabro/storage
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
