@@ -34,6 +34,8 @@ Use [`plan-and-review.toml`](nix/fabro/plan-and-review.toml) for the full review
 3. An actionable occurrence gets three automatic fix attempts. A verified recurrence starts a new occurrence. The churn guard pauses after three consecutive automatic revisions dominated by new findings. Check errors, incomplete evidence, no progress, or exhausted attempts go to human review instead of being reported as a pass. At the Fabro gate, **Fix all actionable findings** grants ten attempts per current occurrence, including the first response to that request; freeform feedback also goes back to implementation without granting a new budget.
 4. **Approve exact revision** records the precise reviewed commit in Fabro. It does not push, open a PR, or start CI/CD. Rejection stops the run. The web app never starts an agent, enforces a budget, or writes workflow state.
 
+The worker owns the [check roster](worker/checks.json), [review prompts](worker/prompts/checks/), and [workflow prompts](worker/prompts/workflows/). The review prompts carry over the original Factory wording; Factory Next does not read prompt files from the original application.
+
 The [Fabro worker](worker/) is a separate Rust crate alongside the viewer. The root flake packages it as `fabro-review-stage`. It is not a user-facing command. It keeps checkout-local review state under Git metadata and publishes immutable stage artifacts through Fabro; the Factory Next package does not include it. Repository-specific legacy Pi overrides, individual finding selections, and publication/CI are outside this first pass.
 
 ### Plan checkout on the Local Fabro runner

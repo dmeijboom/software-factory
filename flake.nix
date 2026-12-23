@@ -72,7 +72,6 @@
             version = "0.1.0";
             src = ./factory-next/worker;
             cargoLock.lockFile = ./factory-next/worker/Cargo.lock;
-            FACTORY_REVIEW_PROMPTS = ./factory/src/prompts;
             meta.mainProgram = "fabro-review-stage";
           };
           factory-next-workflows = import ./factory-next/nix/workflows.nix {

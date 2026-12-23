@@ -461,7 +461,7 @@ impl Run {
         let evidence = json!({"ticket":ticket,"plan":draft,"base_adrs":adrs,"adr_refs_truncated":truncated,"previous_review":previous});
         let prompt = format!(
             "{}\n\n{}\n\n{}",
-            include_str!("plan-review.md"),
+            include_str!("../prompts/workflows/plan-review.md"),
             fs::read_to_string(self.opts.prompts.join("adr-review.md"))?,
             fs::read_to_string(self.opts.prompts.join("check-output.md"))?
         );
