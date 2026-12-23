@@ -38,7 +38,7 @@ in
         ${listen.selectHost}
         ${listen.resolveBind}
         exec "${root}/target/debug/factory-next" --bind "$review_addr:8411" \
-          --fabro-plan-reader ${fabro.fabroPlanReader "${config.devenv.state}/factory-next/fabro-api-token"}
+          --fabro-review-reader ${fabro.fabroReviewReader "${config.devenv.state}/factory-next/fabro-api-token"}
       '';
     };
 

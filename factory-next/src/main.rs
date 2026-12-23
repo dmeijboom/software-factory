@@ -11,6 +11,7 @@ use maud::{DOCTYPE, html};
 mod markdown;
 mod routes {
     pub(crate) mod plans;
+    pub(crate) mod revisions;
 }
 
 #[derive(Parser)]
@@ -18,12 +19,13 @@ struct Args {
     #[arg(long, default_value = "127.0.0.1:8411")]
     bind: SocketAddr,
     #[arg(long)]
-    fabro_plan_reader: PathBuf,
+    fabro_review_reader: PathBuf,
 }
 
 async fn read_with_helper(
     reader: PathBuf,
     run: String,
+    kind: &'static str,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, StatusCode> {
     use std::{
@@ -34,6 +36,7 @@ async fn read_with_helper(
         let unavailable = |_| StatusCode::BAD_GATEWAY;
         let mut child = Command::new(reader)
             .arg(run)
+            .arg(kind)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -66,7 +69,7 @@ async fn main() -> std::io::Result<()> {
     let args = Args::parse();
     let local = SocketAddr::from(([127, 0, 0, 1], args.bind.port()));
     let listener = tokio::net::TcpListener::bind(args.bind).await?;
-    let app = viewer().with_state(args.fabro_plan_reader);
+    let app = viewer().with_state(args.fabro_review_reader);
     eprintln!("Factory Next listening at {}", args.bind);
     if args.bind == local {
         axum::serve(listener, app).await?;
@@ -84,6 +87,7 @@ fn viewer() -> Router<PathBuf> {
     Router::new()
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .merge(routes::plans::router())
+        .merge(routes::revisions::router())
         .route(
             "/plan.css",
             get(|| async {

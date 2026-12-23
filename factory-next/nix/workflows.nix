@@ -5,9 +5,14 @@ let
     codexAcp = "env PATH=${tools}/bin:/usr/bin:/bin ${tools}/bin/codex-acp";
     validatePlan = "env PATH=${tools}/bin:/usr/bin:/bin /bin/bash ${./fabro/validate-plan.sh}";
   };
+  review = pkgs.replaceVars ./fabro/code-review.fabro.in {
+    captureRevision = "env PATH=${tools}/bin:/usr/bin:/bin ${pkgs.python3}/bin/python3 ${./fabro/capture-revision.py}";
+  };
 in
 pkgs.runCommand "factory-next-workflows" { } ''
   mkdir -p "$out"
+  cp ${review} "$out/code-review.fabro"
+  cp ${./fabro/code-review.toml} "$out/code-review.toml"
   cp ${preview} "$out/plan-preview.fabro"
   cp ${./fabro/plan-preview.toml} "$out/plan-preview.toml"
   cp ${../prompts/workflows/plan-preview.md} "$out/plan-preview.md"

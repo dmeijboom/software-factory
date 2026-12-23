@@ -5,8 +5,8 @@ let
   host = "fabro.brainhive.nl";
 in
 {
-  fabroPlanReader = tokenFile: pkgs.writeShellScript "factory-next-fabro-plan" ''
-    exec ${pkgs.coreutils}/bin/timeout 12s ${pkgs.python3}/bin/python3 \
-      ${./fabro/read-plan.py} https://${host} ${lib.escapeShellArg tokenFile} "$@"
+  fabroReviewReader = tokenFile: pkgs.writeShellScript "factory-next-fabro-review" ''
+    exec ${pkgs.coreutils}/bin/timeout 18s ${pkgs.python3}/bin/python3 \
+      ${./fabro/read-review.py} https://${host} ${lib.escapeShellArg tokenFile} "$@"
   '';
 }

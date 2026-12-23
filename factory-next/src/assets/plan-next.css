@@ -57,3 +57,9 @@ figure { margin: 1rem 0; }
 .plan-diagram button:hover { background: var(--inset); }
 .plan-diagram-viewport { border: 1px solid var(--border); border-radius: .5rem; padding: .5rem; }
 .plan-diagram-viewport.is-fitted img { max-width: 100%; height: auto; }
+
+main.revision { max-width: 76rem; }
+.revision-commits { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+.revision h2 { margin-top: 0; }
+.revision-diff { tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.revision-diff code { font: .9rem/1.5 ui-monospace, monospace; }

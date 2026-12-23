@@ -1,0 +1,13 @@
+digraph CodeReview {
+  start [shape=Mdiamond]
+  revision [label="Capture the commit diff", shape=parallelogram, goal_gate=true, max_retries=0, script="@captureRevision@"]
+  review [shape=hexagon, label="Review the code diff in Factory Next, then approve or reject it"]
+  reject [shape=parallelogram, label="Revision rejected", script="exit 1", goal_gate=true, max_retries=0]
+  done [shape=Msquare]
+  start -> revision
+  revision -> review [condition="outcome=succeeded"]
+  revision -> done
+  review -> done [label="[A] Approve revision"]
+  review -> reject [label="[R] Reject revision"]
+  reject -> done
+}

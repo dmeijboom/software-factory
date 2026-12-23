@@ -50,7 +50,7 @@ async fn view_fabro_plan(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, StatusCode> {
     let url = format!("https://fabro.brainhive.nl/runs/{id}");
-    let bytes = read_with_helper(reader, id, MAX_PLAN * 6 + 4096)
+    let bytes = read_with_helper(reader, id, "plan", MAX_PLAN * 6 + 4096)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
     let artifact = parse_artifact(&bytes)?;
