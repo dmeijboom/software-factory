@@ -64,6 +64,9 @@ let
     cp ${planGraph} "$out/plan.fabro"
     cp ${./fabro/plan.toml} "$out/plan.toml"
     cp ${./fabro/plan.md} "$out/plan.md"
+    cp ${./fabro/plan-checks.md} "$out/plan-checks.md"
+    cp ${../src/prompts/adr-review.md} "$out/adr-review.md"
+    cp ${../src/prompts/check-output.md} "$out/check-output.md"
   '';
 in
 {
@@ -154,7 +157,9 @@ in
       fi
       ${fabroEndpoint}
       cd "$repo_root"
-      run_id=$(fabro run --server "$fabro_origin" --detach ${planWorkflow}/plan.toml --goal-file "$ticket")
+      base=$(git rev-parse --verify HEAD)
+      run_id=$(fabro run --server "$fabro_origin" --detach ${planWorkflow}/plan.toml \
+        --input "repo_base=$base" --goal-file "$ticket")
       printf 'Plan run: %s/runs/%s\n' "$fabro_origin" "$run_id"
     '';
     fabro-codex.exec = ''

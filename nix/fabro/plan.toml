@@ -13,3 +13,7 @@ push = false
 
 [run.pull_request]
 enabled = false
+
+[run.inputs]
+repo_base = ""
+max_automatic_revisions = 5

@@ -5,15 +5,30 @@ digraph PlanTicket {
     backend="acp",
     fidelity="summary:high",
     goal_gate=true,
-    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ @codexAcp@",
+    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ draft {{ inputs.repo_base }} @codexAcp@",
     prompt="@plan.md"
   ]
+  checks [
+    label="Check ADRs and judge plan readiness",
+    backend="acp",
+    fidelity="summary:high",
+    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ review {{ inputs.repo_base }} @codexAcp@",
+    prompt="@plan-checks.md"
+  ]
+  budget [shape=diamond, label="Automatic plan revision budget"]
   review [shape=hexagon, label="Open the linked plan, then approve or type the changes you want", goal_gate=true]
+  exhausted [shape=hexagon, label="Automatic revision budget exhausted. Review the last draft and checks before deciding.", goal_gate=true]
   done [shape=Msquare]
 
   start -> plan
-  plan -> review [condition="outcome=succeeded"]
+  plan -> checks [condition="outcome=succeeded"]
   plan -> done
+  checks -> review [condition="outcome=succeeded && context.plan_review_verdict=ready || outcome=succeeded && context.plan_review_verdict=human"]
+  checks -> budget
+  budget -> plan [condition="context.internal.node_visit_count <= {{ inputs.max_automatic_revisions }}"]
+  budget -> exhausted
   review -> done [label="[A] Approve plan"]
   review -> plan [freeform=true]
+  exhausted -> done [label="[A] Approve plan"]
+  exhausted -> plan [freeform=true]
 }
