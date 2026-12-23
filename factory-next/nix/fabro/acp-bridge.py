@@ -10,6 +10,8 @@ import threading
 import urllib.request
 from pathlib import Path
 
+from revision_flow import Run, base_adrs
+
 LOCAL_API = "http://127.0.0.1:8411/api/plans"
 PLAN_URL = re.compile(r"https?://[^\s/)]+/plans/([A-Za-z0-9]{32})")
 MAX_PLAN = 64 * 1024
@@ -46,28 +48,11 @@ def call_viewer(request):
         return response.read(MAX_PLAN + 1024).decode()
 
 
-ADR_PATHS = ("ADR.md", "adr", "adrs", "docs/adr", "docs/adrs", "docs/architecture/decisions", "docs/decisions")
 SEVERITIES = {"info", "low", "medium", "high", "critical"}
 
 
 def git(*args):
     return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL, timeout=10)
-
-
-def base_adrs(base):
-    files = git("ls-tree", "-r", "-z", "--name-only", base, "--", *ADR_PATHS).split(b"\0")
-    paths = [path.decode() for path in files if path.lower().endswith(b".md")]
-    records, truncated = [], len(paths) > 16
-    for path in paths[:16]:
-        ref = f"{base}:{path}"
-        if int(git("cat-file", "-s", ref)) > 32 * 1024:
-            truncated = True
-            continue
-        try:
-            records.append({"path": path, "text": git("show", ref).decode()})
-        except UnicodeDecodeError:
-            truncated = True
-    return records, truncated
 
 
 def review_result(text, draft, evidence):
@@ -123,7 +108,7 @@ def send(message, stream=sys.stdout):
     stream.flush()
 
 
-def relay(agent, mode, base, cwd, handoff, submit_tool):
+def relay(agent, mode, base, cwd, handoff, submit_tool, code_run=None, code_input=None):
     prompt_id = None
     session_id = None
     chunks = []
@@ -141,7 +126,7 @@ def relay(agent, mode, base, cwd, handoff, submit_tool):
                     if mode == "review":
                         message["params"]["cwd"] = str(cwd)
                         message["params"]["mcpServers"] = []
-                    else:
+                    elif mode == "draft":
                         message["params"].setdefault("mcpServers", []).append({
                             "name": "factory_plan", "command": submit_tool,
                             "args": ["submit-tool", str(staged)], "env": [],
@@ -151,7 +136,9 @@ def relay(agent, mode, base, cwd, handoff, submit_tool):
                     session_id = message["params"]["sessionId"]
                     if mode == "review" and draft is None:
                         raise ValueError("The current plan was not submitted")
-                    if draft:
+                    if code_input is not None:
+                        message["params"]["prompt"].append({"type": "text", "text": "Pinned implementation input:\n" + code_input})
+                    elif draft:
                         plan = call_viewer(f"{LOCAL_API}/{draft['id']}")
                         if mode == "review":
                             adrs, truncated = base_adrs(base)
@@ -173,7 +160,7 @@ def relay(agent, mode, base, cwd, handoff, submit_tool):
             update = message["params"]["update"]
             if update["sessionUpdate"] == "agent_message_chunk":
                 content = update.get("content", {})
-                if mode == "review" and content.get("type") == "text":
+                if mode != "draft" and content.get("type") == "text":
                     text = content["text"]
                     size += len(text.encode())
                     if size <= MAX_PLAN:
@@ -187,6 +174,8 @@ def relay(agent, mode, base, cwd, handoff, submit_tool):
                         response = "".join(chunks) if ended and 0 < size <= MAX_PLAN else ""
                         reply = review_result(response, draft, evidence)
                         message = {"jsonrpc": "2.0", "id": prompt_id, "result": {"stopReason": "end_turn"}}
+                    elif code_run is not None:
+                        reply = code_run.record_implementation(mode, "".join(chunks))
                     else:
                         reply = publish_draft(staged, handoff, base)
                     send({"jsonrpc": "2.0", "method": "session/update", "params": {
@@ -194,7 +183,7 @@ def relay(agent, mode, base, cwd, handoff, submit_tool):
                             "type": "text", "text": reply
                         }},
                     }})
-                except (OSError, ValueError) as error:
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
                     message = {"jsonrpc": "2.0", "id": prompt_id, "error": {
                         "code": -32603, "message": f"Plan {mode} failed: {error}",
                     }}
@@ -214,10 +203,18 @@ if __name__ == "__main__":
         sys.exit("The planning worktree HEAD moved; start a new run to use its new base")
     handoffs = Path(os.environ["FABRO_HOME"]) / "plan-handoffs"
     handoffs.mkdir(mode=0o700, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="fabro-plan-stage-") as stage_cwd:
-        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as agent:
-            try:
-                relay(agent, mode, base, Path(stage_cwd), handoffs / f"{run_key}.json", submit_tool)
-            finally:
-                if agent.poll() is None:
-                    agent.terminate()
+    def start_agent(code_run=None, code_input=None):
+        with tempfile.TemporaryDirectory(prefix="fabro-plan-stage-") as stage_cwd:
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as agent:
+                try:
+                    relay(agent, mode, base, Path(stage_cwd), handoffs / f"{run_key}.json", submit_tool, code_run, code_input)
+                finally:
+                    if agent.poll() is None:
+                        agent.terminate()
+
+    if mode in ("implement", "rewrite", "human_repair"):
+        run = Run(base, run_key)
+        with run.lock():
+            start_agent(run, run.implementation_input(mode))
+    else:
+        start_agent()

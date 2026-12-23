@@ -11,6 +11,7 @@ use axum::{
 use clap::{Parser, Subcommand};
 use maud::{DOCTYPE, html};
 mod markdown;
+mod revision;
 mod submit_tool;
 
 const MAX_PLAN: usize = 64 * 1024;
@@ -64,6 +65,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/plans", post(publish))
         .route("/api/plans/{id}", get(raw_plan))
         .layer(DefaultBodyLimit::max(MAX_PLAN * 6 + 4096))
+        .route(
+            "/api/revisions",
+            post(revision::publish).layer(DefaultBodyLimit::max(revision::MAX_REVISION)),
+        )
         .with_state(state.clone());
     if args.bind == local {
         eprintln!("Factory Next listening at {}", state.origin);
@@ -83,6 +88,10 @@ fn viewer() -> Router<Plans> {
     Router::new()
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .route("/plans/{id}", get(view_plan))
+        .route("/revisions/{id}", get(revision::view))
+        .route("/highlight.js", get(revision::highlight))
+        .route("/revision.js", get(revision::script))
+        .route("/revision-highlight.js", get(revision::worker))
         .route(
             "/plan.css",
             get(|| async {
@@ -109,6 +118,10 @@ fn viewer() -> Router<Plans> {
             "/diagrams.js",
             get(|| async { javascript(include_str!("assets/diagrams.js")) }),
         )
+}
+
+fn asset(mime: &'static str, source: &'static str) -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, mime)], source)
 }
 
 fn javascript(source: &'static str) -> impl IntoResponse {
@@ -179,8 +192,12 @@ async fn publish(
     ))
 }
 
+fn valid_id(id: &str) -> bool {
+    id.len() == ID_LENGTH && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 async fn read_plan(state: Plans, id: String) -> Result<Draft, StatusCode> {
-    if id.len() != ID_LENGTH || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+    if !valid_id(&id) {
         return Err(StatusCode::NOT_FOUND);
     }
     match tokio::fs::read(state.root.join(format!("{id}.json"))).await {
@@ -230,6 +247,25 @@ async fn view_plan(
             .unwrap_or(("Plan review", &draft.markdown))
     };
     let (body, diagrams) = markdown::render(markdown);
+    let body = html! {
+        main {
+            header {
+                p.kicker { "Factory Next · Plan review" }
+                h1 { (title) }
+                p { "Approve, reject, or request changes in Fabro." }
+            }
+            article.plan-markdown { (body) }
+        }
+    };
+    let scripts: &[&str] = if diagrams {
+        &["/mermaid.js", "/diagrams.js"]
+    } else {
+        &[]
+    };
+    Ok(page(title, body, scripts))
+}
+
+fn page(title: &str, body: maud::Markup, scripts: &[&str]) -> axum::response::Response {
     let page = html! {
         (DOCTYPE)
         html lang="en" {
@@ -238,34 +274,23 @@ async fn view_plan(
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " · Factory Next" }
                 link rel="stylesheet" href="/plan.css";
-                @if diagrams {
-                    script src="/mermaid.js" defer {} script src="/diagrams.js" defer {}
-                }
+                @for script in scripts { script src=(script) defer {} }
             }
-            body {
-                main {
-                    header {
-                        p.kicker { "Factory Next · Plan review" }
-                        h1 { (title) }
-                        p { "Approve, reject, or request changes in Fabro." }
-                    }
-                    article.plan-markdown { (body) }
-                }
-            }
+            body { (body) }
         }
     };
-    Ok((
+    (
         [
             (header::CACHE_CONTROL, "no-store"),
             (header::REFERRER_POLICY, "no-referrer"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'",
+                "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'",
             ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         Html(page.into_string()),
-    ))
+    ).into_response()
 }
 
 #[cfg(test)]

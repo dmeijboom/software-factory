@@ -57,3 +57,24 @@ figure { margin: 1rem 0; }
 .plan-diagram button:hover { background: var(--inset); }
 .plan-diagram-viewport { border: 1px solid var(--border); border-radius: .5rem; padding: .5rem; }
 .plan-diagram-viewport.is-fitted img { max-width: 100%; height: auto; }
+
+main.revision { max-width: 82rem; }
+.revision h1 { font-size: clamp(2rem, 3vw, 3rem); }
+.revision h2 { margin: 1.25rem 0 .65rem; overflow-wrap: anywhere; }
+.revision-changes { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr); gap: 1.5rem; margin-top: 2rem; }
+.revision-changes nav label { display: block; font-weight: 600; }
+.revision-changes nav input { box-sizing: border-box; width: 100%; padding: .35rem; font: inherit; }
+.revision-changes nav ul { list-style: none; padding: 0; overflow-wrap: anywhere; }
+.revision-changes nav a { display: block; padding: .3rem .45rem; }
+.revision-changes nav a[aria-current] { background: var(--inset); font-weight: 600; }
+.revision-code pre { font-size: .9rem; tab-size: 4; }
+.revision-notice { color: var(--warning); }
+.hljs-addition, .hljs-string { color: light-dark(#19633f, #94d8ae); }
+.hljs-deletion { color: light-dark(#9e3242, #f4a6b0); }
+.hljs-keyword, .hljs-section { color: var(--link); }
+.hljs-comment { color: var(--muted); }
+@media (max-width: 46rem) { .revision-changes { grid-template-columns: minmax(0, 1fr); gap: .75rem; } }
+.revision-code .file-browser-search:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+.revision-code :is(input, button) { font: inherit; }
+.revision-code .file-browser-code { max-height: 65vh; }
+::highlight(review-file-match) { background: var(--warning-bg); color: var(--warning); text-decoration: underline; }

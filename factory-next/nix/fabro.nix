@@ -51,9 +51,18 @@ let
     cp ${codexGraph} "$out/codex.fabro"
     cp ${./fabro/codex.toml} "$out/codex.toml"
   '';
+  bridge = pkgs.runCommand "factory-next-fabro-bridge" { } ''
+    mkdir -p "$out"
+    cp ${./fabro/acp-bridge.py} "$out/acp-bridge.py"
+    cp ${./fabro/revision_flow.py} "$out/revision_flow.py"
+  '';
   planGraph = pkgs.replaceVars ./fabro/plan.fabro.in {
     python = "${pkgs.python314}/bin/python3";
-    viewer = ./fabro/acp-bridge.py;
+    viewer = "${bridge}/acp-bridge.py";
+    revisionFlow = "${bridge}/revision_flow.py";
+    jj = "${pkgs.jujutsu}/bin/jj";
+    codexCli = "${codexAcp}/bin/codex";
+    checkPrompts = ../prompts;
     submitTool = lib.escapeShellArg "${config.devenv.root}/target/debug/factory-next";
     codexAcp = "${codexAcp}/bin/codex-acp";
   };
@@ -63,6 +72,7 @@ let
     cp ${./fabro/plan.toml} "$out/plan.toml"
     cp ${./fabro/plan.md} "$out/plan.md"
     cp ${./fabro/plan-checks.md} "$out/plan-checks.md"
+    cp ${./fabro/implement.md} "$out/implement.md"
     cp ${../prompts/adr-review.md} "$out/adr-review.md"
     cp ${../prompts/check-output.md} "$out/check-output.md"
   '';
@@ -82,6 +92,7 @@ in
       '';
     })
     codexAcp
+    pkgs.jujutsu
   ] ++ lib.optionals stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ];
 
   env = lib.optionalAttrs supported {
@@ -148,6 +159,10 @@ in
       fi
       ${fabroEndpoint}
       cd "$repo_root"
+      if [ -n "$(git status --porcelain --untracked-files=normal)" ] || [ "$(jj git root 2>/dev/null)" != "$(git rev-parse --path-format=absolute --git-common-dir)" ]; then
+        echo "Run fabro-plan in a clean, dedicated colocated Jujutsu worktree." >&2
+        exit 1
+      fi
       base=$(git rev-parse --verify HEAD)
       handoff=$(${pkgs.python314}/bin/python3 -c 'import secrets; print(secrets.token_hex(16))')
       run_id=$(fabro run --server "$fabro_origin" --detach ${planWorkflow}/plan.toml \

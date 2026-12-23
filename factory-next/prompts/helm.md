@@ -1,0 +1,10 @@
+Review Helm chart changes listed in `changed_paths` using the Helm Chart Best Practices as a guide. Use the pinned checkout to confirm that the paths belong to a chart or supply values to one; ignore unrelated YAML and templates. Trace affected values through defaults, overrides, and templates as needed. For deletions, report concrete breakage in the surviving chart or its consumers.
+
+Keep Helm charts declarative: flag templates that choose deployment settings by branching on an environment name, release name, or namespace instead of taking the desired settings directly from values. For example, flag `if eq .Values.env "prod"` selecting a storage class; recommend setting `storage.className` in the deployment's values file and rendering it from `.Values.storage.className`. Keep environment-specific choices in values files, not in template logic or helpers. Do not flag conditionals that render optional resources or fields based on explicit settings such as `persistence.enabled`.
+
+Before deciding what to report, complete both passes for each affected chart:
+
+1. **Rendered manifests and inputs.** Trace names, namespaces, labels, annotations, and other string fields to their YAML representation. Consider valid inputs that look like YAML booleans or numbers, including a release namespace such as `true`; check whether the template preserves the required type. Check intended overrides against defaults and schemas, compatibility of existing values, selector changes, and dependency declarations and locks.
+2. **Lifecycle and operator instructions.** Read the relevant chart and deployment documentation even when it did not change in the latest revision. Trace install, upgrade, restart, and replacement instructions to the actual controllers and workload strategies. In particular, check whether a stateful or single-writer workload can overlap during the documented replacement; deleting a pod and rolling out a Deployment are different operations.
+
+Report distinct, material issues from either pass. Tie each finding to an affected path and explain the impact and fix. Do not claim to have run `helm lint` or `helm template`.
