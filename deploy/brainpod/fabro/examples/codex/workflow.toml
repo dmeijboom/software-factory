@@ -1,0 +1,10 @@
+_version = 1
+
+[workflow]
+graph = "workflow.fabro"
+
+[run.environment]
+id = "local"
+
+[run.environment.env]
+CODEX_API_KEY = "{{ secrets.CODEX_API_KEY }}"

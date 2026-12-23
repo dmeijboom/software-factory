@@ -1,0 +1,14 @@
+[server.auth]
+methods = ["dev-token"]
+
+[server.sandbox.providers.docker]
+enabled = false
+
+[server.sandbox.providers.daytona]
+enabled = false
+
+[server.scheduler]
+max_concurrent_runs = 1
+
+[run.environment]
+id = "local"
