@@ -11,11 +11,10 @@ import re
 import subprocess
 import sys
 import tempfile
-import urllib.request
+import secrets
 from pathlib import Path
 
 
-API = "http://127.0.0.1:8411/api"
 JJ = os.environ.get("FACTORY_JJ", "jj")
 MAX_FILES = 80
 MAX_SOURCE = 128 * 1024
@@ -77,18 +76,31 @@ def save(path, data):
         os.replace(file.name, path)
 
 
-def viewer(path, data=None):
-    payload = None if data is None else json.dumps(data, ensure_ascii=False).encode()
-    request = urllib.request.Request(API + path, data=payload, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=20) as response:
-        return response.read(66 * 1024).decode()
+def artifacts():
+    return Path(os.environ["FABRO_HOME"]) / "plan-handoffs"
+
+
+def publish_artifact(kind, data):
+    origin = (artifacts().parent / "factory-next-origin").read_text(encoding="utf-8").strip().rstrip("/")
+    directory = artifacts() / kind
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    identifier = secrets.token_hex(16)
+    save(directory / f"{identifier}.json", data)
+    return identifier, f"{origin}/{kind}/{identifier}"
+
+
+def read_plan(identifier):
+    if not ID.fullmatch(identifier):
+        raise ValueError("Invalid plan artifact identifier")
+    draft = json.loads((artifacts() / "plans" / f"{identifier}.json").read_text(encoding="utf-8"))
+    return f"# {draft['title']}\n\n{draft['markdown']}"
 
 
 class Run:
     def __init__(self, base, key):
         if not SHA.fullmatch(base) or not re.fullmatch(r"[0-9a-f]{32}", key):
             raise ValueError("Invalid run base or handoff key")
-        root = Path(os.environ["FABRO_HOME"]) / "plan-handoffs"
+        root = artifacts()
         approved = json.loads((root / f"{key}.json").read_text())
         if approved["base"] != base or not ID.fullmatch(approved["id"]):
             raise ValueError("Approved plan does not match the recorded base")
@@ -120,7 +132,7 @@ class Run:
         if mode == "rewrite" and not self.state["eligible"]:
             raise ValueError("No findings are eligible for automatic rework")
         groups = [g for g in self.state["groups"] if mode != "rewrite" or g["key"] in self.state["eligible"]]
-        return json.dumps({"approved_plan": viewer(f"/plans/{self.plan}"), "review_feedback": groups})
+        return json.dumps({"approved_plan": read_plan(self.plan), "review_feedback": groups})
 
     def record_implementation(self, mode, verification):
         if resolve("HEAD") != self.state["head"]:
@@ -319,7 +331,7 @@ def review(run, codex, prompts):
     run.require_clean()
     state = run.state
     paths, files, incomplete = snapshot(run.base, state["head"])
-    plan = viewer(f"/plans/{run.plan}")
+    plan = read_plan(run.plan)
     adrs, adrs_truncated = base_adrs(run.base)
     roster = [name for name, patterns in CHECKS.items() if not patterns or any(fnmatch.fnmatchcase(path, p) for _, path in paths for p in patterns)]
     def check(name):
@@ -358,9 +370,9 @@ def review(run, codex, prompts):
     state["checks"] = {c["name"]: c for c in checks}
     state["groups"], state["eligible"] = groups, eligible if verdict == "revise" else []
     status = {"human": "Needs human review", "revise": "Changes requested", "ready": "Checks passed"}[verdict]
-    url = viewer("/revisions", {"plan": run.plan, "base": run.base, "head": state["head"], "status": status,
+    _, url = publish_artifact("revisions", {"plan": run.plan, "base": run.base, "head": state["head"], "status": status,
                                "verification": state["verification"], "incomplete": incomplete, "files": files,
-                               "checks": checks, "groups": [{k: v for k, v in g.items() if k != "evidence"} for g in groups]}).strip()
+                               "checks": checks, "groups": [{k: v for k, v in g.items() if k != "evidence"} for g in groups]})
     if not re.fullmatch(r"https?://[^\s/)]+/revisions/[A-Za-z0-9]{32}", url):
         raise ValueError("Unexpected revision URL")
     state["url"] = url

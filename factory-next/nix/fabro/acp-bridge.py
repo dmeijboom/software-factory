@@ -7,12 +7,12 @@ import subprocess
 import sys
 import tempfile
 import threading
-import urllib.request
+import secrets
 from pathlib import Path
 
-from revision_flow import Run, base_adrs
+from revision_flow import Run, artifacts, base_adrs, publish_artifact, read_plan, save
 
-LOCAL_API = "http://127.0.0.1:8411/api/plans"
+MCP_ORIGIN = os.environ.get("FACTORY_NEXT_MCP_ORIGIN", "http://127.0.0.1:8411")
 PLAN_URL = re.compile(r"https?://[^\s/)]+/plans/([A-Za-z0-9]{32})")
 MAX_PLAN = 64 * 1024
 def read_handoff(path, base):
@@ -28,24 +28,12 @@ def read_handoff(path, base):
 def publish_draft(staged, handoff, base):
     if not staged.is_file():
         raise ValueError("Codex did not call submit_plan_draft with a valid draft")
-    payload = staged.read_bytes()
-    url = call_viewer(urllib.request.Request(LOCAL_API, data=payload, headers={"Content-Type": "application/json"})).strip()
-    match = PLAN_URL.fullmatch(url)
-    if not match:
-        raise ValueError("Unexpected plan URL")
-    draft = {"base": base, "id": match[1], "url": url}
-    with tempfile.NamedTemporaryFile(mode="w", dir=handoff.parent, encoding="utf-8", delete_on_close=False) as file:
-        json.dump(draft, file)
-        file.close()
-        os.replace(file.name, handoff)
+    identifier, url = publish_artifact("plans", json.loads(staged.read_text(encoding="utf-8")))
+    draft = {"base": base, "id": identifier, "url": url}
+    save(handoff, draft)
     return json.dumps({"context_updates": {
         "response.plan": url, "plan_draft_id": draft["id"], "plan_draft_url": url,
     }})
-
-
-def call_viewer(request):
-    with urllib.request.urlopen(request, timeout=5) as response:
-        return response.read(MAX_PLAN + 1024).decode()
 
 
 SEVERITIES = {"info", "low", "medium", "high", "critical"}
@@ -108,14 +96,13 @@ def send(message, stream=sys.stdout):
     stream.flush()
 
 
-def relay(agent, mode, base, cwd, handoff, submit_tool, code_run=None, code_input=None):
+def relay(agent, mode, base, cwd, handoff, staged=None, code_run=None, code_input=None):
     prompt_id = None
     session_id = None
     chunks = []
     size = 0
     evidence = None
     draft = read_handoff(handoff, base)
-    staged = cwd / "submitted.json"
 
     def forward():
         nonlocal prompt_id, session_id, evidence
@@ -128,8 +115,8 @@ def relay(agent, mode, base, cwd, handoff, submit_tool, code_run=None, code_inpu
                         message["params"]["mcpServers"] = []
                     elif mode == "draft":
                         message["params"].setdefault("mcpServers", []).append({
-                            "name": "factory_plan", "command": submit_tool,
-                            "args": ["submit-tool", str(staged)], "env": [],
+                            "name": "factory_plan", "type": "http",
+                            "url": f"{MCP_ORIGIN}/mcp/{staged.parent.name}", "headers": [],
                         })
                 if message.get("method") == "session/prompt" and prompt_id is None:
                     prompt_id = message["id"]
@@ -139,7 +126,7 @@ def relay(agent, mode, base, cwd, handoff, submit_tool, code_run=None, code_inpu
                     if code_input is not None:
                         message["params"]["prompt"].append({"type": "text", "text": "Pinned implementation input:\n" + code_input})
                     elif draft:
-                        plan = call_viewer(f"{LOCAL_API}/{draft['id']}")
+                        plan = read_plan(draft["id"])
                         if mode == "review":
                             adrs, truncated = base_adrs(base)
                             evidence = {"plan": plan, "base_adrs": adrs, "adr_refs_truncated": truncated}
@@ -194,23 +181,35 @@ def relay(agent, mode, base, cwd, handoff, submit_tool, code_run=None, code_inpu
 
 
 if __name__ == "__main__":
-    mode, base, run_key, submit_tool, *command = sys.argv[1:]
+    mode, base, run_key, *command = sys.argv[1:]
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
         sys.exit("Invalid pinned Git base for plan workflow")
     if not re.fullmatch(r"[0-9a-f]{32}", run_key):
         sys.exit("Invalid plan handoff ID")
     if mode == "draft" and git("rev-parse", "--verify", "HEAD").decode().strip() != base:
         sys.exit("The planning worktree HEAD moved; start a new run to use its new base")
-    handoffs = Path(os.environ["FABRO_HOME"]) / "plan-handoffs"
+    handoffs = artifacts()
     handoffs.mkdir(mode=0o700, exist_ok=True)
     def start_agent(code_run=None, code_input=None):
         with tempfile.TemporaryDirectory(prefix="fabro-plan-stage-") as stage_cwd:
-            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as agent:
-                try:
-                    relay(agent, mode, base, Path(stage_cwd), handoffs / f"{run_key}.json", submit_tool, code_run, code_input)
-                finally:
-                    if agent.poll() is None:
-                        agent.terminate()
+            staged = None
+            if mode == "draft":
+                submissions = handoffs / "submissions"
+                submissions.mkdir(mode=0o700, exist_ok=True)
+                directory = submissions / secrets.token_hex(16)
+                directory.mkdir(mode=0o700)
+                staged = directory / "draft.json"
+            try:
+                with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as agent:
+                    try:
+                        relay(agent, mode, base, Path(stage_cwd), handoffs / f"{run_key}.json", staged, code_run, code_input)
+                    finally:
+                        if agent.poll() is None:
+                            agent.terminate()
+            finally:
+                if staged is not None:
+                    staged.unlink(missing_ok=True)
+                    directory.rmdir()
 
     if mode in ("implement", "rewrite", "human_repair"):
         run = Run(base, run_key)

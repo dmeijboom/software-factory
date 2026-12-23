@@ -1,16 +1,18 @@
-//! The planner's narrow MCP stdio endpoint. It stages a draft, never publishes it.
+//! The planner's narrow MCP HTTP endpoint. It stages a draft, never publishes it.
 
-use std::{
-    fs::File,
-    io::{BufRead, Write},
-    path::Path,
-};
+use std::{fs::File, path::Path};
 
 use anyhow::{Context, bail};
+use axum::{
+    Json,
+    extract::{Path as RoutePath, State},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Draft, MAX_PLAN};
+use crate::{Draft, MAX_PLAN, Plans, valid_id};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,7 +52,7 @@ fn handle(path: &Path, request: Value) -> Option<Value> {
     let params = &request["params"];
     let result = match request["method"].as_str() {
         Some("initialize") => json!({
-            "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-03-26"),
+            "protocolVersion": params["protocolVersion"].as_str().filter(|v| matches!(*v, "2025-03-26" | "2025-06-18" | "2025-11-25")).unwrap_or("2025-03-26"),
             "serverInfo": {"name": "factory_plan", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": {"tools": {}}
         }),
@@ -87,21 +89,33 @@ fn handle(path: &Path, request: Value) -> Option<Value> {
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-pub fn serve(path: &Path, input: impl BufRead, mut output: impl Write) -> anyhow::Result<()> {
-    for line in input.lines() {
-        let response = match serde_json::from_str(&line?) {
-            Ok(request) => handle(path, request),
-            Err(_) => Some(
-                json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}),
-            ),
-        };
-        if let Some(response) = response {
-            serde_json::to_writer(&mut output, &response)?;
-            output.write_all(b"\n")?;
-            output.flush()?;
-        }
+pub async fn http(
+    State(state): State<Plans>,
+    RoutePath(turn): RoutePath<String>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> Result<impl IntoResponse, StatusCode> {
+    if headers.contains_key("origin") {
+        return Err(StatusCode::FORBIDDEN);
     }
-    Ok(())
+    if !valid_id(&turn) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let directory = state.root.join("submissions").join(turn);
+    if !tokio::fs::metadata(&directory)
+        .await
+        .is_ok_and(|entry| entry.is_dir())
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let response =
+        tokio::task::spawn_blocking(move || handle(&directory.join("draft.json"), request))
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(match response {
+        Some(value) => Json(value).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    })
 }
 
 #[cfg(test)]
@@ -109,41 +123,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stdio_submission_is_typed_and_idempotent() {
+    fn submissions_are_typed_and_idempotent() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("submission.json");
-        let draft = json!({"title": "Retry plan", "markdown": "A complete plan with no Markdown headings."});
-        let call = |id, arguments| {
-            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
-                "name": "submit_plan_draft", "arguments": arguments
-            }})
-        };
-        let input = [
-            json!({"jsonrpc": "2.0", "id": 0, "method": "tools/list"}),
-            call(1, json!({"title": "Missing body"})),
-            call(2, draft.clone()),
-            call(3, draft.clone()),
-            call(
-                4,
-                json!({"title": "Retry plan", "markdown": "A different plan"}),
-            ),
-        ]
-        .map(|message| message.to_string())
-        .join("\n");
-        let mut output = Vec::new();
-        serve(&path, input.as_bytes(), &mut output).unwrap();
-        let replies: Vec<Value> = output
-            .lines()
-            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
-            .collect();
-        assert_eq!(
-            replies[0]["result"]["tools"][0]["name"],
-            "submit_plan_draft"
+        let path = dir.path().join("draft.json");
+        let draft = json!({"title": "Retry plan", "markdown": "A complete plan."});
+        assert!(stage(&path, json!({"title": "Missing body"})).is_err());
+        assert!(!path.exists());
+        stage(&path, draft.clone()).unwrap();
+        stage(&path, draft.clone()).unwrap();
+        assert!(
+            stage(
+                &path,
+                json!({"title": "Different", "markdown": "New body."})
+            )
+            .is_err()
         );
-        assert_eq!(replies[1]["result"]["isError"], true);
-        assert_eq!(replies[2]["result"]["isError"], false);
-        assert_eq!(replies[2]["result"], replies[3]["result"]);
-        assert_eq!(replies[4]["result"]["isError"], true);
         assert_eq!(
             serde_json::from_reader::<_, Value>(File::open(path).unwrap()).unwrap(),
             draft

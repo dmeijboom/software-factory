@@ -40,7 +40,8 @@ in
         ${listen.selectHost}
         ${listen.resolveBind}
         exec "${root}/target/debug/factory-next" --bind "$review_addr:8411" \
-          --origin "http://$review_host:8411" --store "${config.devenv.state}/factory-next/plans"
+          --workflow-artifacts "$FABRO_HOME/plan-handoffs" \
+          --legacy-plans "${config.devenv.state}/factory-next/plans"
       '';
     };
 

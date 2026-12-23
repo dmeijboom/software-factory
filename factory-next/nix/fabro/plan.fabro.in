@@ -5,14 +5,14 @@ digraph PlanTicket {
     backend="acp",
     fidelity="summary:high",
     goal_gate=true,
-    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ draft {{ inputs.repo_base }} {{ inputs.plan_handoff }} @submitTool@ @codexAcp@",
+    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ draft {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexAcp@",
     prompt="@plan.md"
   ]
   checks [
     label="Check ADRs and judge plan readiness",
     backend="acp",
     fidelity="summary:high",
-    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ review {{ inputs.repo_base }} {{ inputs.plan_handoff }} @submitTool@ @codexAcp@",
+    acp.command="INITIAL_AGENT_MODE=read-only @python@ @viewer@ review {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexAcp@",
     prompt="@plan-checks.md"
   ]
   budget [shape=diamond, label="Automatic plan revision budget"]
@@ -20,17 +20,17 @@ digraph PlanTicket {
   exhausted [shape=hexagon, label="Automatic revision budget exhausted. Review the last draft and checks before deciding.", goal_gate=true]
   implement [
     label="Implement approved plan", backend="acp", goal_gate=true,
-    acp.command="FACTORY_JJ=@jj@ INITIAL_AGENT_MODE=workspace-write @python@ @viewer@ implement {{ inputs.repo_base }} {{ inputs.plan_handoff }} @submitTool@ @codexAcp@",
+    acp.command="FACTORY_JJ=@jj@ INITIAL_AGENT_MODE=workspace-write @python@ @viewer@ implement {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexAcp@",
     prompt="@implement.md"
   ]
   repair [
     label="Fix eligible grouped findings", backend="acp", goal_gate=true,
-    acp.command="FACTORY_JJ=@jj@ INITIAL_AGENT_MODE=workspace-write @python@ @viewer@ rewrite {{ inputs.repo_base }} {{ inputs.plan_handoff }} @submitTool@ @codexAcp@",
+    acp.command="FACTORY_JJ=@jj@ INITIAL_AGENT_MODE=workspace-write @python@ @viewer@ rewrite {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexAcp@",
     prompt="@implement.md"
   ]
   human_repair [
     label="Address human code review", backend="acp", fidelity="summary:high", goal_gate=true,
-    acp.command="FACTORY_JJ=@jj@ INITIAL_AGENT_MODE=workspace-write @python@ @viewer@ human_repair {{ inputs.repo_base }} {{ inputs.plan_handoff }} @submitTool@ @codexAcp@",
+    acp.command="FACTORY_JJ=@jj@ INITIAL_AGENT_MODE=workspace-write @python@ @viewer@ human_repair {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexAcp@",
     prompt="@implement.md"
   ]
   code_review [

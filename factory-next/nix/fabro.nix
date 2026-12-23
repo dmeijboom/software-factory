@@ -63,7 +63,6 @@ let
     jj = "${pkgs.jujutsu}/bin/jj";
     codexCli = "${codexAcp}/bin/codex";
     checkPrompts = ../prompts;
-    submitTool = lib.escapeShellArg "${config.devenv.root}/target/debug/factory-next";
     codexAcp = "${codexAcp}/bin/codex-acp";
   };
   planWorkflow = pkgs.runCommand "fabro-plan-workflow" { } ''
@@ -165,6 +164,9 @@ in
       fi
       base=$(git rev-parse --verify HEAD)
       handoff=$(${pkgs.python314}/bin/python3 -c 'import secrets; print(secrets.token_hex(16))')
+      origin_file=$(mktemp "$FABRO_HOME/factory-next-origin.XXXXXXXX")
+      printf 'http://%s:8411\n' "$review_host" > "$origin_file"
+      mv "$origin_file" "$FABRO_HOME/factory-next-origin"
       run_id=$(fabro run --server "$fabro_origin" --detach ${planWorkflow}/plan.toml \
         --input "repo_base=$base" --input "plan_handoff=$handoff" --goal-file "$ticket")
       printf 'Plan run: %s/runs/%s\n' "$fabro_origin" "$run_id"

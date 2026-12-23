@@ -1,14 +1,13 @@
 use std::{net::SocketAddr, path::PathBuf};
 
-use anyhow::Context;
 use axum::{
-    Json, Router,
+    Router,
     extract::{DefaultBodyLimit, Path, State},
     http::{StatusCode, header},
     response::{Html, IntoResponse},
     routing::{get, post},
 };
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use maud::{DOCTYPE, html};
 mod markdown;
 mod revision;
@@ -21,67 +20,46 @@ const ID_LENGTH: usize = 32;
 struct Args {
     #[arg(long, default_value = "127.0.0.1:8411")]
     bind: SocketAddr,
-    #[arg(long, default_value = "http://127.0.0.1:8411")]
-    origin: String,
     #[arg(long)]
-    store: Option<PathBuf>,
-    #[command(subcommand)]
-    command: Option<Command>,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Serve the planner’s MCP submission tool over stdio.
-    SubmitTool { staging_path: PathBuf },
+    workflow_artifacts: PathBuf,
+    #[arg(long)]
+    legacy_plans: Option<PathBuf>,
 }
 
 #[derive(Clone)]
 struct Plans {
     root: PathBuf,
-    origin: String,
+    legacy: Option<PathBuf>,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    if let Some(Command::SubmitTool { staging_path }) = args.command {
-        return submit_tool::serve(
-            &staging_path,
-            std::io::stdin().lock(),
-            std::io::stdout().lock(),
-        );
-    }
-    let store = args
-        .store
-        .context("--store is required when serving HTTP")?;
-    tokio::fs::create_dir_all(&store).await?;
     let state = Plans {
-        root: store,
-        origin: args.origin.trim_end_matches('/').to_owned(),
+        root: args.workflow_artifacts,
+        legacy: args.legacy_plans,
     };
     let local = SocketAddr::from(([127, 0, 0, 1], args.bind.port()));
     let local_listener = tokio::net::TcpListener::bind(local).await?;
-    let local_app = viewer()
-        .route("/api/plans", post(publish))
-        .route("/api/plans/{id}", get(raw_plan))
-        .layer(DefaultBodyLimit::max(MAX_PLAN * 6 + 4096))
-        .route(
-            "/api/revisions",
-            post(revision::publish).layer(DefaultBodyLimit::max(revision::MAX_REVISION)),
-        )
-        .with_state(state.clone());
+    let local_app = local_viewer().with_state(state.clone());
     if args.bind == local {
-        eprintln!("Factory Next listening at {}", state.origin);
+        eprintln!("Factory Next listening at {}", args.bind);
         axum::serve(local_listener, local_app).await?;
     } else {
         let listener = tokio::net::TcpListener::bind(args.bind).await?;
-        eprintln!("Factory Next listening at {}", state.origin);
+        eprintln!("Factory Next listening at {}", args.bind);
         tokio::try_join!(
             axum::serve(local_listener, local_app).into_future(),
             axum::serve(listener, viewer().with_state(state)).into_future(),
         )?;
     }
     Ok(())
+}
+
+fn local_viewer() -> Router<Plans> {
+    viewer()
+        .route("/mcp/{turn}", post(submit_tool::http))
+        .layer(DefaultBodyLimit::max(MAX_PLAN * 6 + 4096))
 }
 
 fn viewer() -> Router<Plans> {
@@ -157,41 +135,6 @@ impl Draft {
     }
 }
 
-async fn publish(
-    State(state): State<Plans>,
-    Json(mut draft): Json<Draft>,
-) -> Result<impl IntoResponse, StatusCode> {
-    if draft.markdown.len() > MAX_PLAN {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE);
-    }
-    draft.validate().map_err(|_| StatusCode::BAD_REQUEST)?;
-    let id = tokio::task::spawn_blocking(move || {
-        let mut file = tempfile::Builder::new()
-            .prefix("")
-            .suffix(".json")
-            .rand_bytes(ID_LENGTH)
-            .tempfile_in(state.root)?;
-        serde_json::to_writer(&mut file, &draft)?;
-        let (_, path) = file.keep()?;
-        Ok::<_, anyhow::Error>(format!(
-            "{}/plans/{}",
-            state.origin,
-            path.file_stem().unwrap_or_default().to_string_lossy()
-        ))
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|error| {
-        eprintln!("Could not save plan: {error}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    Ok((
-        StatusCode::CREATED,
-        [(header::CACHE_CONTROL, "no-store")],
-        id,
-    ))
-}
-
 fn valid_id(id: &str) -> bool {
     id.len() == ID_LENGTH && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
@@ -200,11 +143,20 @@ async fn read_plan(state: Plans, id: String) -> Result<Draft, StatusCode> {
     if !valid_id(&id) {
         return Err(StatusCode::NOT_FOUND);
     }
-    match tokio::fs::read(state.root.join(format!("{id}.json"))).await {
+    let path = state.root.join("plans").join(format!("{id}.json"));
+    match tokio::fs::read(path).await {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            // Drafts published before typed submissions remain readable at their original URLs.
-            let markdown = tokio::fs::read_to_string(state.root.join(id))
+            let legacy = state.legacy.ok_or(StatusCode::NOT_FOUND)?;
+            match tokio::fs::read(legacy.join(format!("{id}.json"))).await {
+                Ok(bytes) => {
+                    return serde_json::from_slice(&bytes)
+                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+            }
+            let markdown = tokio::fs::read_to_string(legacy.join(id))
                 .await
                 .map_err(|error| match error.kind() {
                     std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
@@ -217,18 +169,6 @@ async fn read_plan(state: Plans, id: String) -> Result<Draft, StatusCode> {
         }
         Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
     }
-}
-
-async fn raw_plan(
-    State(state): State<Plans>,
-    Path(id): Path<String>,
-) -> Result<impl IntoResponse, StatusCode> {
-    let draft = read_plan(state, id).await?;
-    let markdown = match draft.title {
-        Some(title) => format!("# {title}\n\n{}", draft.markdown),
-        None => draft.markdown,
-    };
-    Ok(([(header::CACHE_CONTROL, "no-store")], markdown))
 }
 
 async fn view_plan(
@@ -304,22 +244,24 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn private_publish_and_rendered_view_use_distinct_routes() {
+    async fn mcp_stages_a_draft_privately_and_the_viewer_reads_the_workflow_artifact() {
         let dir = tempfile::tempdir().unwrap();
         let state = Plans {
             root: dir.path().to_owned(),
-            origin: "http://viewer".into(),
+            legacy: None,
         };
-        let local = viewer()
-            .route("/api/plans", post(publish))
-            .with_state(state.clone());
+        let local = local_viewer().with_state(state.clone());
         let network = viewer().with_state(state);
+        let turn = "b".repeat(ID_LENGTH);
+        let id = "a".repeat(ID_LENGTH);
+        let path = format!("/plans/{id}");
+        let staging = dir.path().join("submissions").join(&turn);
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::create_dir(dir.path().join("plans")).unwrap();
         let post = || {
-            Request::post("/api/plans")
+            Request::post(format!("/mcp/{turn}"))
                 .header("content-type", "application/json")
-                .body(Body::from(
-                    r###"{"title":"A typed title","markdown":"# Keep this heading in the body\n\n## TL;DR\n\n<script>alert(1)</script>"}"###,
-                ))
+                .body(Body::from(r###"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"submit_plan_draft","arguments":{"title":"A typed title","markdown":"# Keep this heading in the body\n\n## TL;DR\n\n<script>alert(1)</script>"}}}"###))
                 .unwrap()
         };
         assert_eq!(
@@ -327,12 +269,24 @@ mod tests {
             StatusCode::NOT_FOUND
         );
         let response = local.oneshot(post()).await.unwrap();
-        assert_eq!(response.status(), StatusCode::CREATED);
-        let url = to_bytes(response.into_body(), 256).await.unwrap();
-        let path = std::str::from_utf8(&url)
-            .unwrap()
-            .strip_prefix("http://viewer")
-            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(result["result"]["isError"], false);
+        assert_eq!(
+            network
+                .clone()
+                .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        std::fs::rename(
+            staging.join("draft.json"),
+            dir.path().join("plans").join(format!("{id}.json")),
+        )
+        .unwrap();
         let page = network
             .oneshot(Request::get(path).body(Body::empty()).unwrap())
             .await

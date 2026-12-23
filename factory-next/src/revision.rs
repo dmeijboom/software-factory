@@ -1,13 +1,12 @@
 use axum::{
-    Json,
     extract::{Path, Query, State},
-    http::{StatusCode, header},
+    http::StatusCode,
     response::IntoResponse,
 };
 use maud::html;
 use serde::{Deserialize, Serialize};
 
-use crate::{ID_LENGTH, Plans, asset, page, read_plan, valid_id};
+use crate::{Plans, asset, page, valid_id};
 
 pub const MAX_REVISION: usize = 8 * 1024 * 1024;
 
@@ -65,57 +64,6 @@ fn sha(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-pub async fn publish(
-    State(state): State<Plans>,
-    Json(revision): Json<Revision>,
-) -> Result<impl IntoResponse, StatusCode> {
-    if !valid_id(&revision.plan)
-        || !sha(&revision.base)
-        || !sha(&revision.head)
-        || revision.base == revision.head
-        || (revision.files.is_empty() && revision.status != "Needs human review")
-        || revision.files.len() > 200
-        || !matches!(
-            revision.status.as_str(),
-            "Checks passed" | "Changes requested" | "Needs human review"
-        )
-        || revision
-            .files
-            .iter()
-            .any(|file| file.path.is_empty() || file.path.chars().any(|c| c == '\0'))
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    read_plan(state.clone(), revision.plan.clone()).await?;
-    let url = tokio::task::spawn_blocking(move || {
-        let root = state.root.join("revisions");
-        std::fs::create_dir_all(&root)?;
-        let mut file = tempfile::Builder::new()
-            .prefix("")
-            .suffix(".json")
-            .rand_bytes(ID_LENGTH)
-            .tempfile_in(root)?;
-        serde_json::to_writer(&mut file, &revision)?;
-        let (_, path) = file.keep()?;
-        Ok::<_, anyhow::Error>(format!(
-            "{}/revisions/{}",
-            state.origin,
-            path.file_stem().unwrap_or_default().to_string_lossy()
-        ))
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|error| {
-        eprintln!("Could not save revision: {error}");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-    Ok((
-        StatusCode::CREATED,
-        [(header::CACHE_CONTROL, "no-store")],
-        url,
-    ))
-}
-
 #[derive(Default, Deserialize)]
 pub struct View {
     #[serde(default)]
@@ -133,14 +81,24 @@ pub async fn view(
         return Err(StatusCode::NOT_FOUND);
     }
     let path = state.root.join("revisions").join(format!("{id}.json"));
-    let bytes = tokio::fs::read(path)
-        .await
-        .map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
-            _ => StatusCode::INTERNAL_SERVER_ERROR,
-        })?;
+    let bytes = match tokio::fs::read(path).await {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let legacy = state.legacy.ok_or(StatusCode::NOT_FOUND)?;
+            tokio::fs::read(legacy.join("revisions").join(format!("{id}.json")))
+                .await
+                .map_err(|_| StatusCode::NOT_FOUND)?
+        }
+        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    if bytes.len() > MAX_REVISION {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
     let revision: Revision =
         serde_json::from_slice(&bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !sha(&revision.head) || !sha(&revision.base) || !valid_id(&revision.plan) {
+        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+    }
     let file = revision.files.get(query.file);
     if file.is_none() && !(revision.files.is_empty() && query.file == 0) {
         return Err(StatusCode::NOT_FOUND);
@@ -237,7 +195,7 @@ mod tests {
         Router,
         body::{Body, to_bytes},
         http::Request,
-        routing::{get, post},
+        routing::get,
     };
     use tower::ServiceExt;
 
@@ -246,42 +204,27 @@ mod tests {
     #[tokio::test]
     async fn review_urls_keep_their_own_commit_and_source() {
         let store = tempfile::tempdir().unwrap();
-        let plan = "a".repeat(ID_LENGTH);
-        std::fs::write(store.path().join(&plan), "Plan").unwrap();
+        let plan = "a".repeat(crate::ID_LENGTH);
+        let revisions = store.path().join("revisions");
+        std::fs::create_dir(&revisions).unwrap();
         let state = Plans {
             root: store.path().to_owned(),
-            origin: "http://viewer".into(),
+            legacy: None,
         };
-        let public = Router::new().route("/revisions/{id}", get(view));
-        let local = public
-            .clone()
-            .route("/api/revisions", post(publish))
-            .with_state(state.clone());
-        let public = public.with_state(state);
+        let public = Router::new()
+            .route("/revisions/{id}", get(view))
+            .with_state(state);
         let mut links = Vec::new();
         for (sha, source) in [("b", "first()"), ("c", "second() <script>")] {
             let draft = serde_json::json!({"plan":plan, "base":"a".repeat(40), "head":sha.repeat(40),
                 "status":"Checks passed", "verification":"Tests passed", "incomplete":false,
                 "files":[{"path":"app.rs", "status":"M", "source":source, "diff":"+ changed"}],
                 "checks":[], "groups":[]});
-            let request = || {
-                Request::post("/api/revisions")
-                    .header("content-type", "application/json")
-                    .body(Body::from(draft.to_string()))
-                    .unwrap()
-            };
-            assert_eq!(
-                public.clone().oneshot(request()).await.unwrap().status(),
-                StatusCode::NOT_FOUND
-            );
-            let response = local.clone().oneshot(request()).await.unwrap();
-            assert_eq!(response.status(), StatusCode::CREATED);
-            let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
-            links.push(String::from_utf8_lossy(&bytes).into_owned());
+            let id = sha.repeat(crate::ID_LENGTH);
+            std::fs::write(revisions.join(format!("{id}.json")), draft.to_string()).unwrap();
+            links.push(format!("/revisions/{id}"));
         }
-        assert_ne!(links[0], links[1]);
-        for (link, expected) in links.iter().zip(["first()", "second() &lt;script&gt;"]) {
-            let path = link.strip_prefix("http://viewer").unwrap();
+        for (path, expected) in links.iter().zip(["first()", "second() &lt;script&gt;"]) {
             let response = public
                 .clone()
                 .oneshot(
