@@ -39,7 +39,6 @@ pub struct Options {
     key: String,
     codex: PathBuf,
     prompts: PathBuf,
-    jj: PathBuf,
     #[arg(long)]
     checks: Option<PathBuf>,
     #[arg(long)]
@@ -466,12 +465,6 @@ impl Run {
         Ok(state)
     }
     fn implementation(&self, prompt: &str, plan: &str, mut state: State) -> Result<Value> {
-        let jj = || uncredentialed_command(&self.opts.jj);
-        let git_dir = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-        ensure!(
-            output(jj().args(["git", "root"]))? == git_dir,
-            "Implementation requires a colocated Jujutsu workspace"
-        );
         let rewrite = self.opts.stage == Stage::Rewrite;
         ensure!(
             !rewrite || !state.eligible.is_empty(),
@@ -503,20 +496,26 @@ impl Run {
         }
         state.unchanged = !dirty()?;
         if !state.unchanged {
-            output(jj().args([
-                "describe",
+            git(&["add", "--all", "--", "."])?;
+            git(&[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
                 "-m",
                 if self.opts.stage == Stage::Implement {
                     "Implement approved Fabro plan"
                 } else {
                     "Address Fabro revision review"
                 },
-            ]))?;
-            output(jj().arg("new"))?;
+            ])?;
             let new_head = head()?;
             ensure!(
-                new_head != state.head && !dirty()?,
-                "Jujutsu did not produce a clean committed revision"
+                git(&["rev-list", "--parents", "-1", "HEAD"])?
+                    == format!("{new_head} {}", state.head)
+                    && !dirty()?,
+                "Git did not produce a clean revision based on the previous candidate"
             );
             state.head = new_head;
         }
@@ -543,7 +542,7 @@ impl Run {
         if self.opts.stage == Stage::PlanReview {
             return self.plan_review(prompt);
         }
-        // Lock the Git directory used by the colocated ticket worktree.
+        // Lock the Git directory used by the ticket worktree.
         let git_dir = git(&["rev-parse", "--absolute-git-dir"])?;
         let lock = OpenOptions::new()
             .create(true)

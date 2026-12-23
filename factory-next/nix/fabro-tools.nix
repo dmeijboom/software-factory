@@ -54,6 +54,6 @@ let
 in
 {
   inherit supported fabro codexAcp;
-  packages = lib.optionals supported [ fabro codexAcp pkgs.jujutsu ]
+  packages = lib.optionals supported [ fabro codexAcp ]
     ++ lib.optionals stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ];
 }

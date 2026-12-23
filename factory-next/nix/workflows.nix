@@ -3,7 +3,6 @@
 let
   plan = pkgs.replaceVars ./fabro/plan.fabro.in {
     factoryNext = "env PATH=${tools}/bin:/usr/bin:/bin ${factoryNext}/bin/factory-next";
-    jj = "${tools}/bin/jj";
     codexCli = "${tools}/bin/codex";
     gh = "${tools}/bin/gh";
     checkPrompts = ../prompts;
@@ -20,4 +19,6 @@ pkgs.runCommand "factory-next-workflows" { } ''
   cp ${./fabro/plan.toml} "$out/plan.toml"
   cp ${./fabro/codex.toml} "$out/codex.toml"
   cp ${../prompts/workflows}/*.md "$out/"
+  cp ${../prompts/checks/adr-review.md} "$out/adr-review.md"
+  cp ${../prompts/review/check-output.md} "$out/check-output.md"
 ''

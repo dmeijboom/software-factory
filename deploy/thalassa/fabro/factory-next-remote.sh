@@ -24,7 +24,7 @@ mkdir -p "$FABRO_HOME/worktrees"
 work=$(mktemp -d "$FABRO_HOME/worktrees/run.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 python3 -c '
-import pathlib, re, shutil, sys, tarfile
+import pathlib, shutil, sys, tarfile
 root = pathlib.Path(sys.argv[1])
 expected = {"request.json", "goal", "source.bundle"}
 with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
@@ -36,31 +36,21 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
             shutil.copyfileobj(archive.extractfile(member), dst)
 if expected:
     sys.exit("Incomplete workflow upload")
-with (root / "source.bundle").open("rb") as src, (root / "named.bundle").open("wb") as dst:
-    # jj clone expects a branch ref; the input bundle contains only HEAD.
-    count = 0
-    for line in src:
-        if line == b"\n":
-            dst.write(line)
-            break
-        line, replaced = re.subn(rb"^([a-f0-9]{40,64}) HEAD\n$", rb"\1 refs/heads/factory-next-input\n", line)
-        dst.write(line)
-        count += replaced
-    if count != 1:
-        sys.exit("Bundle did not contain exactly one HEAD")
-    shutil.copyfileobj(src, dst)
 ' "$work"
 origin=$(jq -er '.origin | select(test("^(https://github[.]com/|git@github[.]com:|ssh://git@github[.]com/)[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$"))' "$work/request.json")
 base=$(jq -er '.base | select(test("^[0-9a-f]{40}([0-9a-f]{24})?$"))' "$work/request.json")
 viewer=$(jq -er '.viewer | select(test("^http://[a-zA-Z0-9.-]+:8411$"))' "$work/request.json")
-jj git clone --colocate --branch factory-next-input "$work/named.bundle" "$work/checkout" >&2
+object_format=sha1
+if [[ ${#base} == 64 ]]; then object_format=sha256; fi
+git init --quiet --template= --object-format="$object_format" "$work/checkout"
 cd "$work/checkout"
-test "$(git rev-parse HEAD)" = "$base"
-jj git remote remove origin >&2
-jj git remote add origin "$origin" >&2
-jj config set --repo user.name '"brainhive-fabro[bot]"'
-jj config set --repo user.email '"372763239+brainhive-fabro[bot]@users.noreply.github.com"'
-rm -- "$work/source.bundle" "$work/named.bundle"
+git fetch --quiet --no-tags "$work/source.bundle" HEAD
+test "$(git rev-parse --verify FETCH_HEAD)" = "$base"
+git switch --quiet --detach "$base"
+git remote add origin "$origin"
+git config --local user.name 'brainhive-fabro[bot]'
+git config --local user.email '372763239+brainhive-fabro[bot]@users.noreply.github.com'
+rm -- "$work/source.bundle"
 printf 'Prepared commit %s on the Fabro VM.\n' "$base" >&2
 if ! codex login status >/dev/null 2>&1; then
     echo 'Codex is not signed in as fabro on the Thalassa VM.' >&2

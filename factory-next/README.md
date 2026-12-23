@@ -33,7 +33,7 @@ Actionable findings or a check error send the draft back to Codex for up to five
 
 ### Implement and review
 
-Plan approval starts Codex implementation in the VM worktree. The runner records a local Git commit with Jujutsu and reviews the pinned base-to-head changes with the applicable checks from [checks.json](checks.json), then groups the findings. Reviewers run separately under Codex; legacy Pi profiles and custom checks are not imported.
+Plan approval starts Codex implementation in the VM worktree. The runner records a plain Git commit and reviews the pinned base-to-head changes with the applicable checks from [checks.json](checks.json), then groups the findings. Reviewers run separately under Codex; legacy Pi profiles and custom checks are not imported.
 
 Each reviewed commit gets an immutable Factory Next revision URL with the plan, diff, file source, and findings. An actionable root cause gets three automatic fix attempts per occurrence, with a churn guard and a 12-round run cap. A clean result, exhausted budget, missing evidence, or check failure pauses for **human code review** in Fabro. Type feedback there to request a new revision. **Approve revision** starts a sandboxed Codex stage that uses `gh` to publish the exact approved commit and open a PR against the repository's default branch. The run reports the PR URL only after checking that the open PR points to the approved commit. **Reject revision** publishes nothing and leaves local commits intact. The workflow never auto-merges.
 
@@ -49,7 +49,7 @@ The Fabro workflow pins the manifest and prompt directory from the trusted Facto
 
 ## Boundaries
 
-- Fabro runs `factory-next workflow` stages using the existing Rust binary. The runner invokes Codex CLI and returns the stage result to Fabro over ACP. No MCP registration, Python workflow adapter, or extra binary is required. Fabro still owns workflow routing and human approval.
+- The **stage runner** is the `factory-next workflow <stage>` subcommand in [`src/workflow/mod.rs`](src/workflow/mod.rs), not a daemon. A graph node starts a fresh process in the VM checkout. It accepts a prompt over Agent Client Protocol (ACP), runs Codex or reads Git state, and returns validated results and context updates over the same connection. It also writes the review snapshots and records the exact candidate commit. Fabro chooses which node runs next and records human approvals; the stage runner does neither.
 - The workflow writes plans and revision snapshots under the VM's `/var/lib/fabro/plan-handoffs/{plans,revisions}`. Factory Next reads those files through the SSH artifact reader; it does not approve changes or write Git commits.
 - The VM uses Fabro's local execution provider. This is not a host security boundary; run only trusted workflows and repositories. The viewer stays private on port 8411. If NetBird is configured, keep review links private.
 
