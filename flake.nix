@@ -61,9 +61,16 @@
             name = "fabro-runner";
             paths = (import ./factory-next/nix/fabro-tools.nix { inherit pkgs; }).packages ++ [
               pkgs.git
+              pkgs.gh
+              pkgs.jq
               pkgs.ripgrep
             ];
             pathsToLink = [ "/bin" ];
+          };
+          factory-next-workflows = import ./factory-next/nix/workflows.nix {
+            inherit pkgs;
+            factoryNext = factory-next;
+            tools = fabro-runner;
           };
           software-factory = buildCli "software-factory" {
             TZDIR = "${pkgs.tzdata}/share/zoneinfo";
@@ -83,6 +90,8 @@
               fileset = pkgs.lib.fileset.unions [
                 ./factory-next/Cargo.toml
                 ./factory-next/Cargo.lock
+                ./factory-next/checks.json
+                ./factory-next/prompts
                 ./factory-next/src
               ];
             };

@@ -2,7 +2,7 @@
 
 let
   listen = import ./nix/listen.nix { inherit lib; inherit (config.factoryNext) netbird; };
-  fabro = import ./nix/fabro.nix { inherit config pkgs listen; };
+  fabro = import ./nix/fabro.nix { inherit pkgs listen; };
   root = config.devenv.root;
 in
 {
@@ -40,12 +40,13 @@ in
         ${listen.selectHost}
         ${listen.resolveBind}
         exec "${root}/target/debug/factory-next" --bind "$review_addr:8411" \
-          --workflow-artifacts "$FABRO_HOME/plan-handoffs" \
+          --workflow-artifacts "${root}/.devenv/fabro/plan-handoffs" \
+          --artifact-reader ${fabro.artifactReader} \
           --legacy-plans "${config.devenv.state}/factory-next/plans"
       '';
     };
 
-    processes = fabro.processes // {
+    processes = {
       factory-next = {
         cwd = root;
         after = [ "factory-next:build" ];

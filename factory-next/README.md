@@ -4,30 +4,24 @@ Factory Next is a thin local review layer for [Fabro](https://fabro.sh/). Fabro 
 
 ## Start
 
-Run `devenv up` from this directory or the monorepo root. Either starts only Factory Next and Fabro. The default viewer listens on loopback. A host-specific private listener can be enabled by the enclosing devenv configuration.
+Run `devenv up` from this directory or the monorepo root. It starts only the Factory Next viewer; workflow execution uses [Fabro on Thalassa](https://fabro.brainhive.nl/). The viewer uses its existing loopback or private NetBird listener and reads remote artifacts over SSH on demand. The old local Fabro data was removed; the separate legacy Factory Next plan store is unaffected.
+
+The `fabro-plan` and `fabro-codex` commands require SSH access to the VM from the configured dev host and an authenticated Codex session for the VM's `fabro` user. They send the current Git commit and its history, including unpushed commits, to a dedicated VM worktree. Commit any worktree changes first. The current workflow requires a GitHub origin. The local worktree is not modified.
 
 Build or test without devenv with `cargo build --locked` or `cargo test --locked` from this directory.
 
-## Run Fabro locally with Codex
-
-`devenv up` starts Fabro alongside Factory Next. To start only Fabro in the background, run `devenv processes start fabro`. Run history, server settings, and automatically generated local credentials live under `.devenv/fabro`; nothing needs to be configured manually.
-
-Open `http://127.0.0.1:8410` on the same host, or use the private hostname configured by the enclosing devenv module. The Fabro CLI is signed in automatically. To sign in to the browser on first use, run `fabro-token` from `devenv shell` and paste the token into the login page.
-
-In `devenv shell`, sign in to Codex once if `codex login status` says you are not logged in. Fabro uses the same user's saved Codex login; it doesn't need its own OpenAI provider configuration. Then run a task from a dedicated Git worktree:
+### Run a Codex task
 
 ```sh
 cd /path/to/your/task-worktree
 fabro-codex "Fix the duplicate notification and run the relevant tests"
 ```
 
-This runs the [local Codex workflow](nix/fabro/codex.fabro.in) directly in that worktree. Review the uncommitted changes when it finishes. The workflow does not create checkpoint branches or publish a PR. Fabro's local execution mode is not a host security boundary; run only trusted workflows and repositories.
-
-If a process manager started before Fabro was added is still running, use `devenv shell -- fabro-local` to start Fabro in the foreground without interrupting Factory. Stop it with Ctrl+C before starting a new process manager that includes Fabro.
+This submits the [Codex workflow](nix/fabro/codex.fabro.in) and prints the remote run URL and VM worktree path. This standalone workflow leaves changes uncommitted in that worktree; it does not push or open a PR. Use `fabro-plan` for the reviewed publishing flow.
 
 ### Plan a ticket with human review
 
-In a devenv shell, save the ticket title, description, constraints, and acceptance criteria as a Markdown brief. It can be copied from Kaneo; Fabro does not fetch or update the ticket. From a clean, dedicated colocated Jujutsu worktree for the ticket, run (save the brief outside the worktree):
+In a devenv shell, save the ticket title, description, constraints, and acceptance criteria as a Markdown brief. It can be copied from Kaneo; Fabro does not fetch or update the ticket. From a clean worktree for the ticket, run (save the brief outside the worktree):
 
 ```sh
 fabro-plan /path/to/ticket.md
@@ -39,7 +33,7 @@ Actionable findings or a check error send the draft back to Codex for up to five
 
 ### Implement and review
 
-Plan approval starts Codex implementation in that worktree. The runner records a local Git commit with Jujutsu and reviews the pinned base-to-head changes with the applicable checks from [checks.json](checks.json), then groups the findings. Reviewers run separately under Codex; legacy Pi profiles and custom checks are not imported.
+Plan approval starts Codex implementation in the VM worktree. The runner records a local Git commit with Jujutsu and reviews the pinned base-to-head changes with the applicable checks from [checks.json](checks.json), then groups the findings. Reviewers run separately under Codex; legacy Pi profiles and custom checks are not imported.
 
 Each reviewed commit gets an immutable Factory Next revision URL with the plan, diff, file source, and findings. An actionable root cause gets three automatic fix attempts per occurrence, with a churn guard and a 12-round run cap. A clean result, exhausted budget, missing evidence, or check failure pauses for **human code review** in Fabro. Type feedback there to request a new revision. **Approve revision** starts a sandboxed Codex stage that uses `gh` to publish the exact approved commit and open a PR against the repository's default branch. The run reports the PR URL only after checking that the open PR points to the approved commit. **Reject revision** publishes nothing and leaves local commits intact. The workflow never auto-merges.
 
@@ -56,8 +50,8 @@ The Fabro workflow pins the manifest and prompt directory from the trusted Facto
 ## Boundaries
 
 - Fabro runs `factory-next workflow` stages using the existing Rust binary. The runner invokes Codex CLI and returns the stage result to Fabro over ACP. No MCP registration, Python workflow adapter, or extra binary is required. Fabro still owns workflow routing and human approval.
-- The workflow writes plans and Git-backed review snapshots under `$FABRO_HOME/plan-handoffs/{plans,revisions}` (by default under `.devenv/fabro`). These are workflow-managed files, not Fabro's native artifact API. Factory Next reads those files to render `/plans/{id}` and `/revisions/{id}`; it does not persist workflow state, approve changes, or write Git commits.
-- Fabro and Factory Next currently run on the same host. The viewer listens on port 8411. If NetBird is configured, anyone on that private network with an unlisted link can open the rendered page. Keep links private.
+- The workflow writes plans and revision snapshots under the VM's `/var/lib/fabro/plan-handoffs/{plans,revisions}`. Factory Next reads those files through the SSH artifact reader; it does not approve changes or write Git commits.
+- The VM uses Fabro's local execution provider. This is not a host security boundary; run only trusted workflows and repositories. The viewer stays private on port 8411. If NetBird is configured, keep review links private.
 
 ## Bundled assets
 

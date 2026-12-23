@@ -202,7 +202,11 @@ impl Run {
             .parent()
             .context("missing Fabro home")?
             .join("factory-next-origin");
-        let origin = fs::read_to_string(config)?;
+        let origin = match fs::read_to_string(self.root.join(format!("{}.origin", self.opts.key))) {
+            Ok(origin) => origin,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => fs::read_to_string(config)?,
+            Err(error) => return Err(error.into()),
+        };
         let origin = origin.trim().trim_end_matches('/');
         ensure!(
             origin.starts_with("http://") || origin.starts_with("https://"),

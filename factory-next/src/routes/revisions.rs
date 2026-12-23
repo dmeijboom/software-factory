@@ -90,16 +90,14 @@ async fn view(
     if !valid_id(&id) {
         return Err(StatusCode::NOT_FOUND);
     }
-    let path = state.root.join("revisions").join(format!("{id}.json"));
-    let bytes = match tokio::fs::read(path).await {
-        Ok(data) => data,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    let bytes = match state.read_artifact("revisions", &id, MAX_REVISION).await? {
+        Some(bytes) => bytes,
+        None => {
             let legacy = state.legacy.ok_or(StatusCode::NOT_FOUND)?;
             tokio::fs::read(legacy.join("revisions").join(format!("{id}.json")))
                 .await
                 .map_err(|_| StatusCode::NOT_FOUND)?
         }
-        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
     };
     if bytes.len() > MAX_REVISION {
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
@@ -221,6 +219,7 @@ mod tests {
         let state = Plans {
             root: store.path().to_owned(),
             legacy: None,
+            artifact_reader: None,
         };
         let public = crate::viewer().with_state(state);
         let mut links = Vec::new();

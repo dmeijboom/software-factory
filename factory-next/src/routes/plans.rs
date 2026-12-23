@@ -17,32 +17,30 @@ async fn read_plan(state: Plans, id: String) -> Result<Draft, StatusCode> {
     if !valid_id(&id) {
         return Err(StatusCode::NOT_FOUND);
     }
-    let path = state.root.join("plans").join(format!("{id}.json"));
-    match tokio::fs::read(path).await {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            let legacy = state.legacy.ok_or(StatusCode::NOT_FOUND)?;
-            match tokio::fs::read(legacy.join(format!("{id}.json"))).await {
-                Ok(bytes) => {
-                    return serde_json::from_slice(&bytes)
-                        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
-            }
-            let markdown = tokio::fs::read_to_string(legacy.join(id))
-                .await
-                .map_err(|error| match error.kind() {
-                    std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
-                    _ => StatusCode::INTERNAL_SERVER_ERROR,
-                })?;
-            Ok(Draft {
-                title: None,
-                markdown,
-            })
-        }
-        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    if let Some(bytes) = state
+        .read_artifact("plans", &id, crate::MAX_PLAN * 6 + 4096)
+        .await?
+    {
+        return serde_json::from_slice(&bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
     }
+    let legacy = state.legacy.ok_or(StatusCode::NOT_FOUND)?;
+    match tokio::fs::read(legacy.join(format!("{id}.json"))).await {
+        Ok(bytes) => {
+            return serde_json::from_slice(&bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(_) => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+    let markdown = tokio::fs::read_to_string(legacy.join(id))
+        .await
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        })?;
+    Ok(Draft {
+        title: None,
+        markdown,
+    })
 }
 
 async fn view(

@@ -18,4 +18,8 @@ Fabro uses the enterprise-owned `brainhive-fabro` App, not a personal `gh` login
 
 For workflows, request only the GitHub permissions the workflow needs in `[run.integrations.github.permissions]`. On this version, `local` shell command stages strip `GITHUB_TOKEN` even when explicitly supplied. ACP stages receive the scoped installation token at process launch. Use an ACP stage for authenticated Git operations and invoke Nix tools by absolute path (for example `/opt/fabro-runner/bin/jj`), since the login shell may reset `PATH`. A VM ACP smoke test verified a private read in `brainpodnl` and a temporary branch push, exact SHA, and deletion in `brainhivenl`. No default branch was modified.
 
-Leave the local devenv Fabro intact until Factory Next can submit remote workflows and retrieve their review artifacts. Existing workflows use local worktrees and local artifact files; simply changing `FABRO_SERVER` is not a migration.
+## Factory Next cutover
+
+Copy the Factory Next sources, prompts, manifest and Nix files along with this deployment directory. From that checkout on the VM run `sudo bash deploy/thalassa/fabro/install-factory-next.sh`. It installs the pinned workflow bundle and SSH helper. The helper submits runs to Fabro's loopback API and serves only named plan and revision artifacts to the dev host over SSH. It keeps an isolated worktree per run, including unpushed commits from the submitted Git bundle.
+
+Run `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth` on the VM to authorize Codex. The local devenv starts only the viewer. The retired `.devenv/fabro` state has been removed; the separate legacy Factory Next plan store is unaffected.

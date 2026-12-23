@@ -26,6 +26,8 @@ struct Args {
     workflow_artifacts: Option<PathBuf>,
     #[arg(long)]
     legacy_plans: Option<PathBuf>,
+    #[arg(long)]
+    artifact_reader: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -40,6 +42,63 @@ enum Command {
 struct Plans {
     root: PathBuf,
     legacy: Option<PathBuf>,
+    artifact_reader: Option<PathBuf>,
+}
+
+impl Plans {
+    async fn read_artifact(
+        &self,
+        kind: &'static str,
+        id: &str,
+        limit: usize,
+    ) -> Result<Option<Vec<u8>>, StatusCode> {
+        use std::{
+            io::Read,
+            process::{Command, Stdio},
+        };
+        if !valid_id(id) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let path = self.root.join(kind).join(format!("{id}.json"));
+        match tokio::fs::read(path).await {
+            Ok(bytes) if bytes.len() <= limit => return Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+        }
+        let Some(reader) = self.artifact_reader.clone() else {
+            return Ok(None);
+        };
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let unavailable = |_| StatusCode::BAD_GATEWAY;
+            let mut child = Command::new(reader)
+                .args([kind, &id])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(unavailable)?;
+            let mut bytes = Vec::new();
+            let read = child
+                .stdout
+                .take()
+                .ok_or(StatusCode::BAD_GATEWAY)?
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes);
+            if read.is_err() || bytes.len() > limit {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            match child.wait().map_err(unavailable)?.code() {
+                Some(0) => Ok(Some(bytes)),
+                Some(4) => Ok(None),
+                _ => Err(StatusCode::BAD_GATEWAY),
+            }
+        })
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?
+    }
 }
 
 #[tokio::main]
@@ -53,6 +112,7 @@ async fn main() -> anyhow::Result<()> {
             .workflow_artifacts
             .ok_or_else(|| anyhow::anyhow!("--workflow-artifacts is required for the viewer"))?,
         legacy: args.legacy_plans,
+        artifact_reader: args.artifact_reader,
     };
     let local = SocketAddr::from(([127, 0, 0, 1], args.bind.port()));
     let listener = tokio::net::TcpListener::bind(args.bind).await?;
@@ -188,6 +248,7 @@ mod tests {
         let state = Plans {
             root: dir.path().to_owned(),
             legacy: None,
+            artifact_reader: None,
         };
         let network = viewer().with_state(state);
         let id = "a".repeat(ID_LENGTH);
