@@ -43,8 +43,6 @@ struct Cli {
 #[derive(Subcommand)]
 enum Operation {
     Checkout,
-    ValidatePlan,
-    CaptureRevision,
     Stage(Options),
 }
 
@@ -220,13 +218,6 @@ fn read_plan(path: &Path) -> Result<Draft> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn validate_plan() -> Result<()> {
-    let commit =
-        env::var("FACTORY_GIT_SHA").context("Expected exact commit from the run environment")?;
-    check_plan_worktree(&commit, b"?? review-evidence/plan.json\0")?;
-    read_plan(Path::new("review-evidence/plan.json"))?.validate_fields()
-}
-
 fn capture_patch(base: &str, head: &str) -> Result<Vec<u8>> {
     bounded(
         uncredentialed_command("git").args([
@@ -249,23 +240,6 @@ fn capture_patch(base: &str, head: &str) -> Result<Vec<u8>> {
         MAX_DIFF,
     )?
     .context("Diff exceeds the 8 MiB review limit")
-}
-
-fn capture_revision() -> Result<()> {
-    let head = git(&["rev-parse", "--verify", "HEAD^{commit}"])?;
-    let base = (|| {
-        let target = git(&["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"])?;
-        git(&["merge-base", &target, &head])
-    })()
-    .context("Code review needs origin/HEAD and enough history to find its merge base with HEAD")?;
-    let patch = capture_patch(&base, &head)?;
-    let evidence = Path::new("review-evidence");
-    fs::create_dir(evidence)?;
-    fs::write(evidence.join("revision.diff"), &patch)?;
-    atomic(
-        &evidence.join("revision.json"),
-        &json!({"schema_version": 1, "base": base, "head": head, "diff_bytes": patch.len()}),
-    )
 }
 
 fn adrs(base: &str) -> Result<(Vec<Value>, bool)> {
@@ -752,8 +726,6 @@ fn main() -> Result<()> {
             checkout::prepare()?;
             Ok(json!({}))
         }),
-        Operation::ValidatePlan => validate_plan(),
-        Operation::CaptureRevision => capture_revision(),
         Operation::Stage(opts) => run_stage(opts),
     }
 }

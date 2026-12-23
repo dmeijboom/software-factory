@@ -5,7 +5,7 @@ digraph PlanAndReview {
   draft [label="Draft a plan with Codex", backend="acp", goal_gate=true, max_retries=0, timeout="25m",
     acp.command="@planAgent@", prompt="@draft-plan.md"]
   plan [label="Independently review the plan and ADRs", backend="acp", goal_gate=true, max_retries=0, timeout="15m",
-    acp.command="@runStage@ review-plan @args@", prompt="@plan-preview.md"]
+    acp.command="@runStage@ review-plan @args@", prompt="@draft-plan.md"]
   plan_gate [shape=hexagon, label="Review the plan in Factory Next. Approve, reject, or enter feedback.", goal_gate=true]
   implement [label="Implement the approved plan", backend="acp", goal_gate=true, max_retries=0, timeout="35m", acp.command="@runStage@ implement @args@", prompt="@implement.md"]
   revision [label="Run independent code checks and group findings", backend="acp", goal_gate=true, max_retries=0, timeout="55m", acp.command="@runStage@ code-review @args@", prompt="Review the exact candidate commit."]

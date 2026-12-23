@@ -1,7 +1,6 @@
 use std::{
     fs,
     io::Write,
-    os::unix::fs::symlink,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -45,7 +44,6 @@ impl Checkout {
         git(&path, &["add", "base"])?;
         git(&path, &["commit", "-qm", "Initial commit"])?;
         let base = git(&path, &["rev-parse", "HEAD"])?;
-        git(&path, &["update-ref", "refs/remotes/origin/HEAD", &base])?;
         Ok(Self { home, path, base })
     }
 
@@ -141,83 +139,5 @@ fn plan_review_rejects_worktree_edits_and_an_invalid_draft_before_calling_codex(
             .contains("unchanged")
     );
     assert!(!evidence.join("plan.json").exists());
-    Ok(())
-}
-
-#[test]
-fn preview_validates_the_artifact_and_pinned_worktree() -> Result<()> {
-    let checkout = Checkout::new()?;
-    let evidence = checkout.path.join("review-evidence");
-    fs::create_dir(&evidence)?;
-    let plan = evidence.join("plan.json");
-    let valid =
-        json!({"schema_version": 1, "title": "Plan", "markdown": "## TL;DR\n\n- One\n- Two"});
-    fs::write(&plan, valid.to_string())?;
-    success(checkout.worker().arg("validate-plan").output()?)?;
-
-    let unexpected = evidence.join("other");
-    fs::write(&unexpected, "unexpected change")?;
-    assert!(
-        !checkout
-            .worker()
-            .arg("validate-plan")
-            .output()?
-            .status
-            .success()
-    );
-    fs::remove_file(unexpected)?;
-
-    fs::write(
-        &plan,
-        json!({"schema_version": 1, "title": "Plan", "markdown": " ", "extra": true}).to_string(),
-    )?;
-    assert!(
-        !checkout
-            .worker()
-            .arg("validate-plan")
-            .output()?
-            .status
-            .success()
-    );
-    fs::remove_file(&plan)?;
-    let target = checkout.home.path().join("external-plan.json");
-    fs::write(&target, valid.to_string())?;
-    symlink(target, plan)?;
-    assert!(
-        !checkout
-            .worker()
-            .arg("validate-plan")
-            .output()?
-            .status
-            .success()
-    );
-    Ok(())
-}
-
-#[test]
-fn standalone_capture_uses_the_merge_base_and_rejects_an_oversized_patch() -> Result<()> {
-    let checkout = Checkout::new()?;
-    fs::write(checkout.path.join("binary"), b"\x00\x01\x02")?;
-    git(&checkout.path, &["add", "binary"])?;
-    git(&checkout.path, &["commit", "-qm", "Add binary"])?;
-    let head = git(&checkout.path, &["rev-parse", "HEAD"])?;
-    success(checkout.worker().arg("capture-revision").output()?)?;
-    let evidence = checkout.path.join("review-evidence");
-    let patch = fs::read_to_string(evidence.join("revision.diff"))?;
-    assert!(patch.contains("GIT binary patch"));
-    let metadata: Value = serde_json::from_slice(&fs::read(evidence.join("revision.json"))?)?;
-    assert_eq!(
-        metadata,
-        json!({"schema_version": 1, "base": checkout.base, "head": head, "diff_bytes": patch.len()})
-    );
-
-    fs::remove_dir_all(&evidence)?;
-    fs::write(checkout.path.join("large"), "new line\n".repeat(1_000_000))?;
-    git(&checkout.path, &["add", "large"])?;
-    git(&checkout.path, &["commit", "-qm", "Add large file"])?;
-    let output = checkout.worker().arg("capture-revision").output()?;
-    assert!(!output.status.success());
-    assert!(String::from_utf8(output.stderr)?.contains("8 MiB"));
-    assert!(!evidence.exists());
     Ok(())
 }
