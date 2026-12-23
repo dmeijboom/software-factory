@@ -13,7 +13,7 @@ let
         [[ $# == 3 && $2 =~ ^(plans|revisions)$ && $3 =~ ^[[:alnum:]]{32}$ ]] || exit 2
         ;;
       submit)
-        [[ $# == 2 && $2 =~ ^(plan|codex)$ ]] || exit 2
+        [[ $# == 2 && $2 =~ ^(plan|plan-preview|codex)$ ]] || exit 2
         ;;
       *) exit 2 ;;
     esac
@@ -25,7 +25,7 @@ let
   submit = kind: ''
     set -eu
     if [ "$#" -ne 1 ]; then
-      echo 'Usage: fabro-${kind} ${if kind == "plan" then "/path/to/ticket.md" else "\"Describe the change\""}' >&2
+      echo 'Usage: fabro-${kind} ${if kind == "codex" then "\"Describe the change\"" else "/path/to/ticket.md"}' >&2
       exit 2
     fi
     ${listen.selectHost}
@@ -41,8 +41,13 @@ in
   artifactReader = pkgs.writeShellScript "factory-next-remote-artifact" ''
     exec ${pkgs.coreutils}/bin/timeout 15s ${remote} artifact "$@"
   '';
+  fabroPlanReader = tokenFile: pkgs.writeShellScript "factory-next-fabro-plan" ''
+    exec ${pkgs.coreutils}/bin/timeout 12s ${pkgs.python3}/bin/python3 \
+      ${./fabro/read-plan.py} https://${host} ${lib.escapeShellArg tokenFile} "$@"
+  '';
   scripts = {
     fabro-plan.exec = submit "plan";
+    fabro-plan-preview.exec = submit "plan-preview";
     fabro-codex.exec = submit "codex";
   };
 }

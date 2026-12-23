@@ -12,7 +12,7 @@ def git(*args):
 
 
 kind, argument, viewer, *remote = sys.argv[1:]
-if kind not in ('plan', 'codex') or not argument:
+if kind not in ('plan', 'plan-preview', 'codex') or not argument:
     sys.exit('Expected a workflow and a ticket or goal')
 if not re.fullmatch(r'http://[a-zA-Z0-9.-]+:8411', viewer):
     sys.exit('Invalid Factory Next viewer URL')
@@ -23,7 +23,7 @@ origin = git('remote', 'get-url', 'origin')
 if not re.fullmatch(r'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+', origin):
     sys.exit('Remote Fabro currently requires a GitHub origin for this workflow.')
 base = git('rev-parse', 'HEAD')
-goal = pathlib.Path(argument).read_bytes() if kind == 'plan' else argument.encode()
+goal = argument.encode() if kind == 'codex' else pathlib.Path(argument).read_bytes()
 if not goal.strip():
     sys.exit('The ticket or goal is empty.')
 with tempfile.TemporaryDirectory() as work:

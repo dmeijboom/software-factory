@@ -6,11 +6,51 @@ use axum::{
     routing::get,
 };
 use maud::html;
+use serde::Deserialize;
 
-use crate::{Draft, Plans, markdown, page, valid_id};
+use crate::{Draft, MAX_PLAN, Plans, markdown, page, read_with_helper, valid_id};
 
 pub(crate) fn router() -> Router<Plans> {
-    Router::new().route("/plans/{id}", get(view))
+    Router::new()
+        .route("/plans/{id}", get(view))
+        .route("/runs/{id}/plan", get(view_fabro_plan))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanArtifact {
+    schema_version: u32,
+    title: String,
+    markdown: String,
+}
+
+fn parse_artifact(bytes: &[u8]) -> Result<Draft, StatusCode> {
+    let bad_artifact = StatusCode::BAD_GATEWAY;
+    let artifact: PlanArtifact = serde_json::from_slice(bytes).map_err(|_| bad_artifact)?;
+    if artifact.schema_version != 1 {
+        return Err(bad_artifact);
+    }
+    let mut draft = Draft {
+        title: Some(artifact.title),
+        markdown: artifact.markdown,
+    };
+    draft.validate().map_err(|_| bad_artifact)?;
+    Ok(draft)
+}
+
+async fn view_fabro_plan(
+    State(state): State<Plans>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, StatusCode> {
+    let reader = state.fabro_plan_reader.ok_or(StatusCode::NOT_FOUND)?;
+    let bytes = read_with_helper(reader, [id.clone()], MAX_PLAN * 6 + 4096)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let draft = parse_artifact(&bytes)?;
+    Ok(render_plan(
+        &draft,
+        Some(&format!("https://fabro.brainhive.nl/runs/{id}")),
+    ))
 }
 
 async fn read_plan(state: Plans, id: String) -> Result<Draft, StatusCode> {
@@ -48,6 +88,10 @@ async fn view(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, StatusCode> {
     let draft = read_plan(state, id).await?;
+    Ok(render_plan(&draft, None))
+}
+
+fn render_plan(draft: &Draft, fabro_run: Option<&str>) -> axum::response::Response {
     let (title, markdown) = if let Some(title) = &draft.title {
         (title.as_str(), draft.markdown.as_str())
     } else {
@@ -64,7 +108,11 @@ async fn view(
             header {
                 p.kicker { "Factory Next · Plan review" }
                 h1 { (title) }
-                p { "Approve, reject, or request changes in Fabro." }
+                @if let Some(url) = fabro_run {
+                    p { "Approve or reject this plan " a href=(url) { "in Fabro" } "." }
+                } @else {
+                    p { "Approve, reject, or request changes in Fabro." }
+                }
             }
             article.plan-markdown { (body) }
         }
@@ -74,5 +122,28 @@ async fn view(
     } else {
         &[]
     };
-    Ok(page(title, body, scripts))
+    page(title, body, scripts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fabro_plan_artifacts_are_versioned_and_bounded() {
+        let plan =
+            parse_artifact(br#"{"schema_version":1,"title":"Plan title","markdown":"Outline"}"#)
+                .unwrap();
+        assert_eq!(plan.title.as_deref(), Some("Plan title"));
+        for invalid in [
+            br#"{"schema_version":2,"title":"Plan title","markdown":"Outline"}"#.as_slice(),
+            br#"{"schema_version":1,"title":"","markdown":"Outline"}"#,
+            br#"{"schema_version":1,"title":"Plan title","markdown":"","other":true}"#,
+            b"not JSON",
+        ] {
+            assert!(parse_artifact(invalid).is_err());
+        }
+        let oversized = serde_json::to_vec(&serde_json::json!({"schema_version":1,"title":"Example","markdown":"x".repeat(MAX_PLAN + 1)})).unwrap();
+        assert!(parse_artifact(&oversized).is_err());
+    }
 }

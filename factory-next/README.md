@@ -19,6 +19,12 @@ fabro-codex "Fix the duplicate notification and run the relevant tests"
 
 This submits the [Codex workflow](nix/fabro/codex.fabro.in) and prints the remote run URL and VM worktree path. This standalone workflow leaves changes uncommitted in that worktree; it does not push or open a PR. Use `fabro-plan` for the reviewed publishing flow.
 
+### Preview a plan directly from Fabro
+
+Run `fabro-plan-preview /path/to/ticket.md` from a clean GitHub worktree. This separate, plan-only workflow runs one direct Codex ACP stage, validates its `review-evidence/plan.json` file, then pauses for approval in Fabro. It does not implement, push, or open a PR. Open the printed Factory Next preview URL once the artifact is captured. The viewer fetches the exact Fabro stage artifact and parses its versioned `schema_version`, `title`, and `markdown` fields. Missing artifacts are not displayed, and ambiguous or invalid artifacts are rejected.
+
+The viewer uses the server-side Fabro token file `.devenv/state/factory-next/fabro-api-token` (mode `0600`). It never sends that token to the browser. The existing plan-to-PR workflow and its legacy artifact transport are unchanged.
+
 ### Plan a ticket with human review
 
 In a devenv shell, save the ticket title, description, constraints, and acceptance criteria as a Markdown brief. It can be copied from Kaneo; Fabro does not fetch or update the ticket. From a clean worktree for the ticket, run (save the brief outside the worktree):

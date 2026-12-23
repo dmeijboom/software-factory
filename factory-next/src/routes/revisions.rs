@@ -220,6 +220,7 @@ mod tests {
             root: store.path().to_owned(),
             legacy: None,
             artifact_reader: None,
+            fabro_plan_reader: None,
         };
         let public = crate::viewer().with_state(state);
         let mut links = Vec::new();

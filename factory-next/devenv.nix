@@ -42,6 +42,7 @@ in
         exec "${root}/target/debug/factory-next" --bind "$review_addr:8411" \
           --workflow-artifacts "${root}/.devenv/fabro/plan-handoffs" \
           --artifact-reader ${fabro.artifactReader} \
+          --fabro-plan-reader ${fabro.fabroPlanReader "${config.devenv.state}/factory-next/fabro-api-token"} \
           --legacy-plans "${config.devenv.state}/factory-next/plans"
       '';
     };

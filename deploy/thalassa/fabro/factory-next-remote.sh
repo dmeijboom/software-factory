@@ -15,7 +15,7 @@ case "${1:-}" in
         exec cat -- "$file"
         ;;
     submit)
-        [[ $# == 2 && $2 =~ ^(plan|codex)$ ]] || exit 2
+        [[ $# == 2 && $2 =~ ^(plan|plan-preview|codex)$ ]] || exit 2
         ;;
     *) exit 2 ;;
 esac
@@ -61,6 +61,8 @@ if [[ $2 == plan ]]; then
     mkdir -p "$FABRO_HOME/plan-handoffs"
     printf '%s\n' "$viewer" > "$FABRO_HOME/plan-handoffs/$handoff.origin"
     set -- "$2" --input "repo_base=$base" --input "plan_handoff=$handoff"
+elif [[ $2 == plan-preview ]]; then
+    set -- "$2" --input "repo_base=$base"
 else
     set -- "$2"
 fi
@@ -69,3 +71,6 @@ shift
 run_id=$(FABRO_HOME="$FABRO_HOME/factory-next-client" fabro run --server http://127.0.0.1:8410 --detach "/opt/factory-next-workflows/$kind.toml" --goal-file "$work/goal" "$@")
 trap - EXIT
 printf 'Fabro run: https://fabro.brainhive.nl/runs/%s\nVM worktree: %s\n' "$run_id" "$work/checkout"
+if [[ $kind == plan-preview ]]; then
+    printf 'Plan preview: %s/runs/%s/plan\n' "$viewer" "$run_id"
+fi
