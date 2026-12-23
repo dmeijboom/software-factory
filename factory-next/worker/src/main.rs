@@ -1,8 +1,10 @@
-//! Internal Fabro stage adapter. The web viewer only reads Fabro artifacts.
+//! Internal Fabro worker. The web viewer only reads Fabro artifacts.
+mod checkout;
 mod review;
 
 use std::{
     env,
+    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -12,7 +14,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use clap::{Parser, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -34,6 +36,24 @@ enum Stage {
 }
 
 #[derive(Parser)]
+struct Cli {
+    #[command(subcommand)]
+    command: Operation,
+}
+
+#[derive(Subcommand)]
+enum Operation {
+    Bootstrap {
+        program: OsString,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
+    },
+    ValidatePlan,
+    CaptureRevision,
+    Stage(Options),
+}
+
+#[derive(Args)]
 struct Options {
     stage: Stage,
     codex: PathBuf,
@@ -44,6 +64,7 @@ struct Options {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Draft {
     schema_version: u32,
     title: String,
@@ -51,7 +72,7 @@ struct Draft {
 }
 
 impl Draft {
-    fn validate(&self) -> Result<()> {
+    fn validate_fields(&self) -> Result<()> {
         ensure!(
             self.schema_version == 1
                 && !self.title.trim().is_empty()
@@ -60,9 +81,15 @@ impl Draft {
                     .title
                     .chars()
                     .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                && !self.markdown.trim().is_empty()
                 && self.markdown.len() <= MAX_PLAN,
             "Invalid plan artifact"
         );
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<()> {
+        self.validate_fields()?;
         let mut lines = self.markdown.lines();
         ensure!(
             lines.next() == Some("## TL;DR"),
@@ -173,6 +200,73 @@ fn bounded(command: &mut Command, limit: usize) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+fn validate_plan() -> Result<()> {
+    let commit =
+        env::var("FACTORY_GIT_SHA").context("Expected exact commit from the run environment")?;
+    let status = uncredentialed_command("git")
+        .args(["status", "--porcelain", "--untracked-files=all", "-z"])
+        .output()?;
+    ensure!(
+        status.status.success()
+            && status.stdout == b"?? review-evidence/plan.json\0"
+            && head()? == commit,
+        "Planning must leave the starting commit and all files except the plan unchanged"
+    );
+    let path = Path::new("review-evidence/plan.json");
+    ensure!(
+        fs::symlink_metadata(path)?.is_file(),
+        "Expected a regular plan artifact"
+    );
+    let max = MAX_PLAN * 6 + 4096;
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= max, "Plan artifact exceeds the size limit");
+    serde_json::from_slice::<Draft>(&bytes)?.validate_fields()
+}
+
+fn capture_patch(base: &str, head: &str) -> Result<Vec<u8>> {
+    bounded(
+        uncredentialed_command("git").args([
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--no-color",
+            "--no-relative",
+            "--ignore-submodules=none",
+            "--submodule=short",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base,
+            head,
+            "--",
+        ]),
+        MAX_DIFF,
+    )?
+    .context("Diff exceeds the 8 MiB review limit")
+}
+
+fn capture_revision() -> Result<()> {
+    let head = git(&["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let base = (|| {
+        let target = git(&["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"])?;
+        git(&["merge-base", &target, &head])
+    })()
+    .context("Code review needs origin/HEAD and enough history to find its merge base with HEAD")?;
+    let patch = capture_patch(&base, &head)?;
+    let evidence = Path::new("review-evidence");
+    fs::create_dir(evidence)?;
+    fs::write(evidence.join("revision.diff"), &patch)?;
+    atomic(
+        &evidence.join("revision.json"),
+        &json!({"schema_version": 1, "base": base, "head": head, "diff_bytes": patch.len()}),
+    )
+}
+
 fn adrs(base: &str) -> Result<(Vec<Value>, bool)> {
     let mut args = vec!["ls-tree", "-r", "-z", "--name-only", base, "--"];
     args.extend([
@@ -274,27 +368,7 @@ impl Run {
         Ok(())
     }
     fn capture_patch(&self, head: &str) -> Result<Vec<u8>> {
-        bounded(
-            uncredentialed_command("git").args([
-                "diff",
-                "--binary",
-                "--full-index",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-renames",
-                "--no-color",
-                "--no-relative",
-                "--ignore-submodules=none",
-                "--submodule=short",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                &self.opts.base,
-                head,
-                "--",
-            ]),
-            MAX_DIFF,
-        )?
-        .context("Diff exceeds the 8 MiB review limit")
+        capture_patch(&self.opts.base, head)
     }
     fn call(
         &self,
@@ -673,9 +747,15 @@ impl Run {
 }
 
 fn main() -> Result<()> {
-    let mut opts = Options::parse();
-    opts.base = env::var("FACTORY_GIT_SHA").context("FACTORY_GIT_SHA is required")?;
-    ensure!(sha(&opts.base), "Invalid pinned base commit");
+    match Cli::parse().command {
+        Operation::Bootstrap { program, args } => checkout::launch(program, args),
+        Operation::ValidatePlan => validate_plan(),
+        Operation::CaptureRevision => capture_revision(),
+        Operation::Stage(opts) => run_stage(opts),
+    }
+}
+
+fn workspace() -> Result<(PathBuf, PathBuf)> {
     let cwd = env::current_dir()?.canonicalize()?;
     let workspaces = PathBuf::from(env::var_os("FABRO_HOME").context("FABRO_HOME is required")?)
         .join("workspaces")
@@ -693,6 +773,13 @@ fn main() -> Result<()> {
                 .all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b)),
         "Expected an isolated Fabro run workspace"
     );
+    Ok((cwd, workspaces))
+}
+
+fn run_stage(mut opts: Options) -> Result<()> {
+    opts.base = env::var("FACTORY_GIT_SHA").context("FACTORY_GIT_SHA is required")?;
+    ensure!(sha(&opts.base), "Invalid pinned base commit");
+    let (cwd, _) = workspace()?;
     ensure!(
         git(&["rev-parse", "--show-toplevel"])?
             == cwd.to_str().context("Invalid workspace path")?,

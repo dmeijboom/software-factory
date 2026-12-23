@@ -46,6 +46,7 @@
               ./factory-next/worker/checks.json
               ./factory-next/worker/prompts
               ./factory-next/worker/src
+              ./factory-next/worker/tests
             ];
           };
           buildCli = name: attrs: rustPlatform.buildRustPackage ({
@@ -86,6 +87,7 @@
             cargoLock.lockFile = ./factory-next/Cargo.lock;
             cargoBuildFlags = [ "--package" "worker" ];
             cargoTestFlags = [ "--package" "worker" ];
+            nativeCheckInputs = [ pkgs.git ];
             meta.mainProgram = "fabro-review-stage";
           };
           factory-next-workflows = import ./factory-next/nix/workflows.nix {
