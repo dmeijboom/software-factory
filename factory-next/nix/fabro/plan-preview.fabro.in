@@ -1,5 +1,7 @@
 digraph PlanPreview {
   start [shape=Mdiamond]
+  checkout [label="Check out the pinned commit", backend="acp", goal_gate=true, max_retries=0,
+    acp.command="@checkoutStage@", prompt="Prepare the pinned Fabro worktree."]
   plan [label="Draft a plan with Codex", backend="acp", goal_gate=true, max_retries=0,
     acp.command="@planAgent@", prompt="@plan-preview.md"]
   validate [shape=parallelogram, label="Validate the plan artifact", goal_gate=true,
@@ -7,7 +9,9 @@ digraph PlanPreview {
   review [shape=hexagon, label="Read the plan artifact, then approve or reject it", goal_gate=true]
   reject [shape=parallelogram, label="Plan rejected", goal_gate=true, script="exit 1"]
   done [shape=Msquare]
-  start -> plan
+  start -> checkout
+  checkout -> plan [condition="outcome=succeeded"]
+  checkout -> done
   plan -> validate [condition="outcome=succeeded"]
   plan -> done
   validate -> review [condition="outcome=succeeded"]

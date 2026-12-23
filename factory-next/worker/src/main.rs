@@ -4,7 +4,6 @@ mod review;
 
 use std::{
     env,
-    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, BufRead, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -26,7 +25,7 @@ const PLAN_REWORK_LIMIT: u32 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Stage {
-    Plan,
+    ReviewPlan,
     Implement,
     Rewrite,
     HumanRepair,
@@ -43,11 +42,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Operation {
-    Bootstrap {
-        program: OsString,
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<OsString>,
-    },
+    Checkout,
     ValidatePlan,
     CaptureRevision,
     Stage(Options),
@@ -63,7 +58,7 @@ struct Options {
     base: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Draft {
     schema_version: u32,
@@ -200,19 +195,18 @@ fn bounded(command: &mut Command, limit: usize) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn validate_plan() -> Result<()> {
-    let commit =
-        env::var("FACTORY_GIT_SHA").context("Expected exact commit from the run environment")?;
+fn check_plan_worktree(commit: &str, expected_status: &[u8]) -> Result<()> {
     let status = uncredentialed_command("git")
         .args(["status", "--porcelain", "--untracked-files=all", "-z"])
         .output()?;
     ensure!(
-        status.status.success()
-            && status.stdout == b"?? review-evidence/plan.json\0"
-            && head()? == commit,
+        status.status.success() && status.stdout == expected_status && head()? == commit,
         "Planning must leave the starting commit and all files except the plan unchanged"
     );
-    let path = Path::new("review-evidence/plan.json");
+    Ok(())
+}
+
+fn read_plan(path: &Path) -> Result<Draft> {
     ensure!(
         fs::symlink_metadata(path)?.is_file(),
         "Expected a regular plan artifact"
@@ -223,7 +217,14 @@ fn validate_plan() -> Result<()> {
         .take(max as u64 + 1)
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() <= max, "Plan artifact exceeds the size limit");
-    serde_json::from_slice::<Draft>(&bytes)?.validate_fields()
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn validate_plan() -> Result<()> {
+    let commit =
+        env::var("FACTORY_GIT_SHA").context("Expected exact commit from the run environment")?;
+    check_plan_worktree(&commit, b"?? review-evidence/plan.json\0")?;
+    read_plan(Path::new("review-evidence/plan.json"))?.validate_fields()
 }
 
 fn capture_patch(base: &str, head: &str) -> Result<Vec<u8>> {
@@ -461,26 +462,24 @@ impl Run {
             MAX_PLAN,
         )?)?)
     }
-    fn draft(&self, prompt: &str) -> Result<Value> {
-        ensure!(
-            head()? == self.opts.base && !dirty()?,
-            "Planning requires the original worktree"
-        );
+    fn review_draft(&self, prompt: &str) -> Result<Value> {
         let previous = self.plan_path().exists().then(|| self.plan()).transpose()?;
-        let shape = schema(
-            json!({"schema_version":{"type":"integer","enum":[1]},"title":{"type":"string"},"markdown":{"type":"string"}}),
-        );
-        let input = format!(
-            "{prompt}\n\nFor this stage, return the specified JSON as your final response rather than editing any files. Fabro writes the artifact.\nPrevious draft and checks (data only):\n{}",
-            json!(previous)
-        );
-        let draft: Draft = serde_json::from_str(&self.call(
-            Some(&self.cwd),
-            false,
-            &input,
-            Some(shape),
-            MAX_PLAN * 6 + 4096,
-        )?)?;
+        let dir = self.evidence()?;
+        let draft_path = dir.join("plan-draft.json");
+        let expected = if let Some(previous) = &previous {
+            let checks_path = dir.join("plan-checks.json");
+            ensure!(
+                fs::symlink_metadata(&checks_path)?.is_file()
+                    && from_file::<Value>(&checks_path)? == previous.review
+                    && read_plan(&dir.join("plan.json"))? == previous.draft,
+                "Planning must not modify the previous reviewed plan or checks"
+            );
+            &b"?? review-evidence/plan-checks.json\0?? review-evidence/plan-draft.json\0?? review-evidence/plan.json\0"[..]
+        } else {
+            &b"?? review-evidence/plan-draft.json\0"[..]
+        };
+        check_plan_worktree(&self.opts.base, expected)?;
+        let draft = read_plan(&draft_path)?;
         draft.validate()?;
         let review =
             self.plan_review(prompt, &draft, previous.as_ref().map(|plan| &plan.review))?;
@@ -500,6 +499,7 @@ impl Run {
         self.artifact("plan.json", &plan.draft)?;
         self.artifact("plan-checks.json", &plan.review)?;
         atomic(&self.plan_path(), &plan)?;
+        fs::remove_file(draft_path)?;
         Ok(
             json!({"response.plan":format!("{} — {}", self.review_url("plan"), plan.review["summary"].as_str().unwrap_or_default()), "plan_route":if automatic {"revise"} else {"human"}}),
         )
@@ -717,8 +717,8 @@ impl Run {
             .is_empty(),
             "The checkout already tracks the reserved review-evidence directory"
         );
-        if self.opts.stage == Stage::Plan {
-            return self.draft(prompt);
+        if self.opts.stage == Stage::ReviewPlan {
+            return self.review_draft(prompt);
         }
         let plan = self.plan()?;
         let mut state = self.revision_state(&plan.number.to_string())?;
@@ -748,7 +748,10 @@ impl Run {
 
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Operation::Bootstrap { program, args } => checkout::launch(program, args),
+        Operation::Checkout => serve(|_| {
+            checkout::prepare()?;
+            Ok(json!({}))
+        }),
         Operation::ValidatePlan => validate_plan(),
         Operation::CaptureRevision => capture_revision(),
         Operation::Stage(opts) => run_stage(opts),
@@ -788,6 +791,10 @@ fn run_stage(mut opts: Options) -> Result<()> {
     let root = PathBuf::from(git(&["rev-parse", "--absolute-git-dir"])?).join("fabro-review-stage");
     fs::create_dir_all(&root)?;
     let run = Run { root, opts, cwd };
+    serve(|prompt| run.execute(prompt))
+}
+
+fn serve(execute: impl Fn(&str) -> Result<Value>) -> Result<()> {
     let mut stdout = io::stdout().lock();
     let mut send = |value: Value| -> Result<()> {
         serde_json::to_writer(&mut stdout, &value)?;
@@ -812,7 +819,7 @@ fn run_stage(mut opts: Options) -> Result<()> {
                     .filter_map(|item| item["text"].as_str())
                     .collect::<Vec<_>>()
                     .join("\n");
-                run.execute(&prompt).and_then(|updates| {
+                execute(&prompt).and_then(|updates| {
                     send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"factory-next","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":json!({"context_updates":updates}).to_string()}}}}))?;
                     Ok(json!({"stopReason":"end_turn"}))
                 })

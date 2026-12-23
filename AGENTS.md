@@ -9,7 +9,7 @@
 ## Factory architecture
 
 1. Factory and Factory Next are thin layers on top of Fabro. Use Fabro's native features wherever it can do the job; do not reimplement them.
-2. Keep workflows as native as possible. Every executable workflow stage is a Codex agent launched by Fabro. Codex calls the worker when it needs a deterministic operation that Fabro does not supply; the worker does not launch agents. Keep human decisions in Fabro's native approval gates. When Fabro cannot provision a pinned checkout, a trusted Rust bootstrap may run before Codex and keep checkout credentials out of the agent.
+2. Keep workflows as native as possible. Every executable workflow stage is a Codex agent launched by Fabro. Codex calls the worker when it needs a deterministic operation that Fabro does not supply; the worker does not launch agents. Keep human decisions in Fabro's native approval gates. When Fabro cannot provision a pinned checkout, a trusted Rust checkout stage may prepare the shared worktree before Fabro launches Codex with the checkout credentials removed.
 3. Keep the Rust worker minimal. Put any necessary workflow glue there, not in Python, Bash, JavaScript, or other scripts, including scripts embedded in Nix or workflow definitions.
 4. Factory and Factory Next access Fabro only through its API. Do not use SSH, remote shell commands, or direct filesystem access to the Fabro host as a fallback. The viewer may connect to Pocket ID for user authentication.
 

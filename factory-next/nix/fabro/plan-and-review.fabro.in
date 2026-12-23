@@ -1,6 +1,11 @@
 digraph PlanAndReview {
   start [shape=Mdiamond]
-  plan [label="Draft and independently review the plan", backend="acp", goal_gate=true, max_retries=0, timeout="25m", acp.command="@planStage@", prompt="@plan-preview.md"]
+  checkout [label="Check out the pinned commit", backend="acp", goal_gate=true, max_retries=0,
+    acp.command="@checkoutStage@", prompt="Prepare the pinned Fabro worktree."]
+  draft [label="Draft a plan with Codex", backend="acp", goal_gate=true, max_retries=0, timeout="25m",
+    acp.command="@planAgent@", prompt="@draft-plan.md"]
+  plan [label="Independently review the plan and ADRs", backend="acp", goal_gate=true, max_retries=0, timeout="15m",
+    acp.command="@runStage@ review-plan @args@", prompt="@plan-preview.md"]
   plan_gate [shape=hexagon, label="Review the plan in Factory Next. Approve, reject, or enter feedback.", goal_gate=true]
   implement [label="Implement the approved plan", backend="acp", goal_gate=true, max_retries=0, timeout="35m", acp.command="@runStage@ implement @args@", prompt="@implement.md"]
   revision [label="Run independent code checks and group findings", backend="acp", goal_gate=true, max_retries=0, timeout="55m", acp.command="@runStage@ code-review @args@", prompt="Review the exact candidate commit."]
@@ -12,13 +17,17 @@ digraph PlanAndReview {
   rejected [shape=parallelogram, label="Rejected by reviewer", script="exit 1", goal_gate=true, max_retries=0]
   done [shape=Msquare]
 
-  start -> plan
-  plan -> plan [condition="outcome=succeeded && context.plan_route=revise"]
+  start -> checkout
+  checkout -> draft [condition="outcome=succeeded"]
+  checkout -> done
+  draft -> plan [condition="outcome=succeeded"]
+  draft -> done
+  plan -> draft [condition="outcome=succeeded && context.plan_route=revise"]
   plan -> plan_gate [condition="outcome=succeeded"]
   plan -> done
   plan_gate -> implement [label="[A] Approve plan"]
   plan_gate -> rejected [label="[R] Reject plan"]
-  plan_gate -> plan [freeform=true]
+  plan_gate -> draft [freeform=true]
   implement -> revision [condition="outcome=succeeded"]
   implement -> done
   revision -> fix [condition="outcome=succeeded && context.code_review_verdict=revise"]

@@ -1,8 +1,9 @@
 use std::{
     fs,
+    io::Write,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 use anyhow::{Result, ensure};
@@ -68,36 +69,78 @@ fn success(output: Output) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 
+fn prompt(command: &mut Command) -> Result<Value> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {"prompt": [{"type": "text", "text": "test"}]}})
+    )?;
+    let output = String::from_utf8(success(child.wait_with_output()?)?)?;
+    Ok(serde_json::from_str(output.lines().last().unwrap())?)
+}
+
 #[test]
-fn bootstrap_checks_the_pin_and_passes_no_credentials_to_the_agent() -> Result<()> {
+fn checkout_stage_checks_the_pin_without_launching_an_agent() -> Result<()> {
     let checkout = Checkout::new()?;
-    let output = success(
+    let response = prompt(
         checkout
             .worker()
             .env("GITHUB_TOKEN", "test-token")
-            .env("FACTORY_GITHUB_AUTHORIZATION", "test-authorization")
-            .args(["bootstrap", "env"])
-            .output()?,
+            .arg("checkout"),
     )?;
-    let env = String::from_utf8(output)?;
-    assert!(
-        env.lines()
-            .any(|line| line == "INITIAL_AGENT_MODE=workspace-write")
-    );
-    assert!(!env.lines().any(|line| line.starts_with("GITHUB_TOKEN=")
-        || line.starts_with("FACTORY_GITHUB_AUTHORIZATION=")));
+    assert_eq!(response["result"]["stopReason"], "end_turn");
 
-    let rejected = checkout
-        .worker()
-        .env(
-            "FACTORY_GIT_SHA",
-            "0000000000000000000000000000000000000000",
-        )
-        .args(["bootstrap", "env"])
-        .output()?;
-    assert!(!rejected.status.success());
-    assert!(rejected.stdout.is_empty());
+    let rejected = prompt(
+        checkout
+            .worker()
+            .env(
+                "FACTORY_GIT_SHA",
+                "0000000000000000000000000000000000000000",
+            )
+            .arg("checkout"),
+    )?;
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not match")
+    );
     assert_eq!(git(&checkout.path, &["rev-parse", "HEAD"])?, checkout.base);
+    Ok(())
+}
+
+#[test]
+fn plan_review_rejects_worktree_edits_and_an_invalid_draft_before_calling_codex() -> Result<()> {
+    let checkout = Checkout::new()?;
+    let evidence = checkout.path.join("review-evidence");
+    fs::create_dir(&evidence)?;
+    fs::write(
+        evidence.join("plan-draft.json"),
+        json!({"schema_version": 1, "title": "Plan", "markdown": "No TL;DR"}).to_string(),
+    )?;
+    let mut worker = checkout.worker();
+    worker.args(["stage", "review-plan", "not-codex", "unused", "unused"]);
+    let rejected = prompt(&mut worker)?;
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("TL;DR")
+    );
+
+    fs::write(checkout.path.join("base"), "Unexpected edit")?;
+    let rejected = prompt(&mut worker)?;
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unchanged")
+    );
+    assert!(!evidence.join("plan.json").exists());
     Ok(())
 }
 

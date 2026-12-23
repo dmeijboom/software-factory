@@ -1,8 +1,6 @@
 use std::{
-    env,
-    ffi::OsString,
-    fs, io,
-    os::unix::{fs::MetadataExt, process::CommandExt},
+    env, fs, io,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -76,7 +74,7 @@ fn claim_checkout(workspace: &Path, workspaces: &Path) -> Result<()> {
     }
 }
 
-pub(super) fn launch(program: OsString, args: Vec<OsString>) -> Result<()> {
+pub(super) fn prepare() -> Result<()> {
     let origin = env::var("FACTORY_GIT_URL").context("FACTORY_GIT_URL is required")?;
     let commit = env::var("FACTORY_GIT_SHA").context("FACTORY_GIT_SHA is required")?;
     ensure!(
@@ -146,12 +144,7 @@ pub(super) fn launch(program: OsString, args: Vec<OsString>) -> Result<()> {
         "Existing Fabro workspace does not match the requested repository and pinned commit; it was not changed"
     );
 
-    Err(uncredentialed_command(program)
-        .env_remove("FACTORY_GITHUB_AUTHORIZATION")
-        .env("INITIAL_AGENT_MODE", "workspace-write")
-        .args(args)
-        .exec())
-    .context("Could not start the Fabro agent")
+    Ok(())
 }
 
 #[cfg(test)]
