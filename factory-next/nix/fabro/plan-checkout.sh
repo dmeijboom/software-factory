@@ -41,4 +41,4 @@ checkout() {
 checkout
 unset GITHUB_TOKEN
 export INITIAL_AGENT_MODE=workspace-write
-exec "$1"
+exec "$@"

@@ -1,3 +1,5 @@
+use super::findings::{Finding, render_findings};
+
 use axum::{
     Router,
     extract::{Path, State},
@@ -43,6 +45,15 @@ fn parse_artifact(bytes: &[u8]) -> Result<PlanArtifact, StatusCode> {
     Ok(artifact)
 }
 
+#[derive(Deserialize)]
+struct PlanChecks {
+    schema_version: u32,
+    verdict: String,
+    summary: String,
+    findings: Vec<Finding>,
+    relevant_adrs: Vec<String>,
+}
+
 async fn view_fabro_plan(
     State(fabro): State<Fabro>,
     Path(id): Path<String>,
@@ -51,10 +62,32 @@ async fn view_fabro_plan(
     let plan = artifacts.plan()?.ok_or(StatusCode::NOT_FOUND)?;
     let bytes = fabro.download(&id, plan, MAX_PLAN * 6 + 4096).await?;
     let artifact = parse_artifact(&bytes)?;
-    Ok(render_plan(&artifact, &id, &fabro.link(&id)))
+    let checks = match artifacts.sibling(plan, "review-evidence/plan-checks.json")? {
+        Some(report) => {
+            let bytes = fabro.download(&id, report, MAX_PLAN).await?;
+            let checks: PlanChecks =
+                serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_GATEWAY)?;
+            if checks.schema_version != 1 {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            Some(checks)
+        }
+        None => None,
+    };
+    Ok(render_plan(
+        &artifact,
+        &id,
+        &fabro.link(&id),
+        checks.as_ref(),
+    ))
 }
 
-fn render_plan(artifact: &PlanArtifact, id: &str, fabro_run: &str) -> axum::response::Response {
+fn render_plan(
+    artifact: &PlanArtifact,
+    id: &str,
+    fabro_run: &str,
+    checks: Option<&PlanChecks>,
+) -> axum::response::Response {
     let title = &artifact.title;
     let (body, diagrams) = markdown::render(&artifact.markdown);
     let body = html! {
@@ -64,6 +97,16 @@ fn render_plan(artifact: &PlanArtifact, id: &str, fabro_run: &str) -> axum::resp
                 p.kicker { "Factory Next · Plan review" }
                 h1 { (title) }
                 p { "Approve or reject this plan " a href=(fabro_run) { "in Fabro" } "." }
+            }
+            @if let Some(checks) = checks {
+                section.review-findings {
+                    h2 { "Independent plan review" }
+                    p { (match checks.verdict.as_str() { "ready" => "Ready for human review", "revise" => "Changes requested by checks", "human" => "Human decision needed", _ => "Check error" }) ": " (&checks.summary) }
+                    (render_findings(&checks.findings))
+                    @if !checks.relevant_adrs.is_empty() {
+                        p { strong { "Relevant ADRs: " } (checks.relevant_adrs.join(", ")) }
+                    }
+                }
             }
             article.plan-markdown { (body) }
         }

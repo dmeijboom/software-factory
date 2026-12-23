@@ -1,0 +1,90 @@
+[
+  {
+    "id": "plan-alignment",
+    "prompt": "plan-alignment.md",
+    "always": true
+  },
+  {
+    "id": "language-go",
+    "prompt": "language-go.md",
+    "paths": [
+      "**/*.go"
+    ]
+  },
+  {
+    "id": "language-rust",
+    "prompt": "language-rust.md",
+    "paths": [
+      "**/*.rs"
+    ]
+  },
+  {
+    "id": "language-javascript",
+    "prompt": "language-javascript.md",
+    "paths": [
+      "**/*.js",
+      "**/*.jsx",
+      "**/*.ts",
+      "**/*.tsx",
+      "**/*.mjs",
+      "**/*.cjs",
+      "**/*.mts",
+      "**/*.cts"
+    ]
+  },
+  {
+    "id": "language-python",
+    "prompt": "language-python.md",
+    "paths": [
+      "**/*.py",
+      "**/*.pyi"
+    ]
+  },
+  {
+    "id": "framework-react",
+    "prompt": "framework-react.md",
+    "paths": [
+      "**/*.js",
+      "**/*.jsx",
+      "**/*.ts",
+      "**/*.tsx",
+      "**/*.mjs",
+      "**/*.cjs"
+    ]
+  },
+  {
+    "id": "github-workflows",
+    "prompt": "github-workflows.md",
+    "paths": [
+      ".github/workflows/**"
+    ]
+  },
+  {
+    "id": "helm",
+    "prompt": "helm.md",
+    "paths": [
+      "**/Chart.yaml",
+      "**/Chart.lock",
+      "**/values.yaml",
+      "**/values.yml",
+      "*/**/templates/**",
+      "**/values-*.yaml",
+      "**/values-*.yml"
+    ]
+  },
+  {
+    "id": "owasp",
+    "prompt": "owasp.md",
+    "always": true
+  },
+  {
+    "id": "security-by-design",
+    "prompt": "security-by-design.md",
+    "always": true
+  },
+  {
+    "id": "privacy-by-design",
+    "prompt": "privacy-by-design.md",
+    "always": true
+  }
+]

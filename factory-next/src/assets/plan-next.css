@@ -149,3 +149,7 @@ main.command-room {
 @media (min-width: 72rem) {
   .room-lanes { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+.review-findings { margin-block: 0 2rem; }
+.review-findings h2 { margin-top: 0; }
+.review-evidence { white-space: pre-wrap; overflow-wrap: anywhere; }

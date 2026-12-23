@@ -17,6 +17,7 @@ mod fabro;
 mod markdown;
 mod oidc;
 mod routes {
+    pub(crate) mod findings;
     pub(crate) mod plans;
     pub(crate) mod revisions;
     pub(crate) mod room;

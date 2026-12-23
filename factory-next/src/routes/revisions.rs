@@ -1,3 +1,5 @@
+use super::findings::{Finding, render_findings};
+
 use axum::{
     Router,
     extract::{Path, State},
@@ -28,6 +30,44 @@ struct Revision {
     diff_bytes: usize,
 }
 
+#[derive(Deserialize)]
+struct Review {
+    schema_version: u32,
+    base: String,
+    head: String,
+    status: String,
+    reason: String,
+    verification: String,
+    incomplete: bool,
+    checks: Vec<Check>,
+    groups: Vec<Group>,
+}
+
+#[derive(Deserialize)]
+struct Check {
+    name: String,
+    status: String,
+    summary: String,
+    findings: Vec<Finding>,
+}
+
+#[derive(Deserialize)]
+struct Group {
+    key: String,
+    title: String,
+    summary: String,
+    actionable: bool,
+    attempts: u32,
+    attempt_limit: u32,
+}
+
+#[derive(Deserialize)]
+struct Approval {
+    schema_version: u32,
+    base: String,
+    head: String,
+}
+
 fn parse(metadata: &[u8], diff: &[u8]) -> Result<Revision, StatusCode> {
     let bad_artifact = StatusCode::BAD_GATEWAY;
     let revision: Revision = serde_json::from_slice(metadata).map_err(|_| bad_artifact)?;
@@ -46,8 +86,11 @@ fn parse(metadata: &[u8], diff: &[u8]) -> Result<Revision, StatusCode> {
     Ok(revision)
 }
 
-async fn read(fabro: &Fabro, id: &str) -> Result<(Revision, Vec<u8>), StatusCode> {
-    let artifacts = fabro.artifacts(id).await?;
+async fn read(
+    fabro: &Fabro,
+    id: &str,
+    artifacts: &crate::fabro::Artifacts,
+) -> Result<(Revision, Vec<u8>), StatusCode> {
     let (meta, diff) = artifacts.revision()?.ok_or(StatusCode::NOT_FOUND)?;
     let (metadata, diff) = tokio::try_join!(
         fabro.download(id, meta, MAX_METADATA),
@@ -57,11 +100,53 @@ async fn read(fabro: &Fabro, id: &str) -> Result<(Revision, Vec<u8>), StatusCode
 }
 
 async fn view(State(fabro): State<Fabro>, Path(id): Path<String>) -> Result<Response, StatusCode> {
-    let (revision, diff) = read(&fabro, &id).await?;
-    Ok(render(&id, &fabro.link(&id), &revision, &diff))
+    let artifacts = fabro.artifacts(&id).await?;
+    let (meta, _) = artifacts.revision()?.ok_or(StatusCode::NOT_FOUND)?;
+    let (revision, diff) = read(&fabro, &id, &artifacts).await?;
+    let review = match artifacts.sibling(meta, "review-evidence/findings.json")? {
+        Some(artifact) => {
+            let bytes = fabro.download(&id, artifact, 2 * 1024 * 1024).await?;
+            let review: Review =
+                serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_GATEWAY)?;
+            if review.schema_version != 1
+                || review.base != revision.base
+                || review.head != revision.head
+            {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            Some(review)
+        }
+        None => None,
+    };
+    let approved = match artifacts.approval()? {
+        Some(artifact) => {
+            let bytes = fabro.download(&id, artifact, MAX_METADATA).await?;
+            let approval: Approval =
+                serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_GATEWAY)?;
+            approval.schema_version == 1
+                && approval.base == revision.base
+                && approval.head == revision.head
+        }
+        None => false,
+    };
+    Ok(render(
+        &id,
+        &fabro.link(&id),
+        &revision,
+        &diff,
+        review.as_ref(),
+        approved,
+    ))
 }
 
-fn render(id: &str, fabro_run: &str, revision: &Revision, diff: &[u8]) -> Response {
+fn render(
+    id: &str,
+    fabro_run: &str,
+    revision: &Revision,
+    diff: &[u8],
+    review: Option<&Review>,
+    approved: bool,
+) -> Response {
     let body = html! {
         main.revision {
             header {
@@ -72,7 +157,37 @@ fn render(id: &str, fabro_run: &str, revision: &Revision, diff: &[u8]) -> Respon
                     span { "Base " code title=(&revision.base) { (&revision.base[..12]) } }
                     span { "Commit " code title=(&revision.head) { (&revision.head[..12]) } }
                 }
-                p { "Approve or reject this revision " a href=(fabro_run) { "in Fabro" } "." }
+                @if approved {
+                    p { "This exact commit was approved " a href=(fabro_run) { "in Fabro" } "." }
+                } @else {
+                    p { "Approve or reject this revision " a href=(fabro_run) { "in Fabro" } "." }
+                }
+            }
+            @if let Some(review) = review {
+                section.review-findings {
+                    h2 { "Automated code review" }
+                    p { strong { (&review.status) } @if !review.reason.is_empty() { ": " (&review.reason) } }
+                    @if !review.verification.is_empty() {
+                        details.markdown-disclosure { summary { "Implementation verification" } div.markdown-disclosure-body { p.review-evidence { (&review.verification) } } }
+                    }
+                    @if review.incomplete { p { "The reviewers received incomplete evidence." } }
+                    @for group in &review.groups {
+                        details.markdown-disclosure {
+                            summary { (&group.title) }
+                            div.markdown-disclosure-body {
+                                p { (&group.summary) }
+                                @if group.actionable { p { "Automatic attempts: " (group.attempts) " of " (group.attempt_limit) " · " code { (&group.key) } } }
+                                @else { p { "Follow-up" } }
+                            }
+                        }
+                    }
+                    @for check in &review.checks {
+                        details.markdown-disclosure {
+                            summary { (&check.name) " · " (&check.status) }
+                            div.markdown-disclosure-body { p { (&check.summary) } (render_findings(&check.findings)) }
+                        }
+                    }
+                }
             }
             @if diff.is_empty() {
                 p { "No changes between these commits." }
@@ -92,7 +207,8 @@ async fn download(
     State(fabro): State<Fabro>,
     Path(id): Path<String>,
 ) -> Result<Response, StatusCode> {
-    let (_, diff) = read(&fabro, &id).await?;
+    let artifacts = fabro.artifacts(&id).await?;
+    let (_, diff) = read(&fabro, &id, &artifacts).await?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream"),
@@ -133,6 +249,8 @@ mod tests {
             "https://fabro.example/runs/test",
             &revision,
             diff,
+            None,
+            false,
         );
         let body = to_bytes(response.into_body(), 8192).await.unwrap();
         let html = std::str::from_utf8(&body).unwrap();

@@ -20,6 +20,6 @@ For workflows, request only the GitHub permissions the workflow needs in `[run.i
 
 ## Factory Next
 
-Run `sudo bash deploy/thalassa/fabro/install-factory-next.sh` on the VM from this checkout to build the plan and code-review workflow bundle and runner. Authorize Codex with `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth`.
+Run `sudo bash deploy/thalassa/fabro/install-factory-next.sh` on the VM from this checkout to build the plan-preview, plan-and-review, and standalone code-review workflow bundle and runner. Authorize Codex with `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth`.
 
-The plan workflow prepares a pinned checkout on Fabro before starting Codex. See [the Local runner manifest requirements](../../../factory-next/README.md#plan-checkout-on-the-local-fabro-runner). The Factory Next viewer reads plan and code-review artifacts through the Fabro HTTPS API.
+The planning workflows prepare a pinned checkout on Fabro before starting Codex. See [the Local runner manifest requirements](../../../factory-next/README.md#plan-checkout-on-the-local-fabro-runner). The Factory Next viewer reads plan and code-review artifacts through the Fabro HTTPS API.

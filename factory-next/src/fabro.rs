@@ -61,27 +61,58 @@ impl Artifacts {
     }
 
     pub(crate) fn revision(&self) -> Result<Option<(&Artifact, &Artifact)>, StatusCode> {
-        let pair = self
-            .find("revision", REVISION)?
-            .zip(self.find("revision", DIFF)?);
-        if pair
-            .is_some_and(|(meta, diff)| meta.stage_id != diff.stage_id || meta.retry != diff.retry)
-        {
-            return Err(BAD_GATEWAY);
-        }
-        Ok(pair)
+        let Some(meta) = self.find("revision", REVISION)? else {
+            return Ok(None);
+        };
+        Ok(self.sibling(meta, DIFF)?.map(|diff| (meta, diff)))
     }
 
-    fn find(&self, node: &str, path: &str) -> Result<Option<&Artifact>, StatusCode> {
-        let mut matches = self
-            .0
-            .iter()
-            .filter(|a| a.node_slug == node && a.relative_path == path);
-        let artifact = matches.next();
+    pub(crate) fn sibling(
+        &self,
+        artifact: &Artifact,
+        path: &str,
+    ) -> Result<Option<&Artifact>, StatusCode> {
+        let mut matches = self.0.iter().filter(|a| {
+            a.node_slug == artifact.node_slug
+                && a.stage_id == artifact.stage_id
+                && a.retry == artifact.retry
+                && a.relative_path == path
+        });
+        let result = matches.next();
         if matches.next().is_some() {
             return Err(BAD_GATEWAY);
         }
-        Ok(artifact)
+        Ok(result)
+    }
+
+    pub(crate) fn approval(&self) -> Result<Option<&Artifact>, StatusCode> {
+        self.find("approved", "review-evidence/approval.json")
+    }
+
+    fn find(&self, node: &str, path: &str) -> Result<Option<&Artifact>, StatusCode> {
+        let mut latest = None;
+        let mut attempts = std::collections::BTreeSet::new();
+        for artifact in self
+            .0
+            .iter()
+            .filter(|a| a.node_slug == node && a.relative_path == path)
+        {
+            let visit = artifact
+                .stage_id
+                .split_once('@')
+                .and_then(|(slug, visit)| {
+                    (slug == node).then(|| visit.parse::<u64>().ok()).flatten()
+                })
+                .ok_or(BAD_GATEWAY)?;
+            let attempt = (visit, artifact.retry);
+            if !attempts.insert(attempt) {
+                return Err(BAD_GATEWAY);
+            }
+            if latest.is_none_or(|(current, _)| attempt > current) {
+                latest = Some((attempt, artifact));
+            }
+        }
+        Ok(latest.map(|(_, artifact)| artifact))
     }
 }
 
@@ -294,20 +325,35 @@ mod tests {
                 assert_eq!(id, RUN);
                 Json(fixture_run(&waiting))
             }))
-            .route("/api/v1/runs/{id}/artifacts", get(|| async {
-                Json(json!({"data": [
-                    {"stage_id":"plan@1", "node_slug":"plan", "relative_path":PLAN, "retry":0},
-                    {"stage_id":"revision@1", "node_slug":"revision", "relative_path":REVISION, "retry":0},
-                    {"stage_id":"revision@1", "node_slug":"revision", "relative_path":DIFF, "retry":0}
-                ]}))
+            .route("/api/v1/runs/{id}/artifacts", get(|State(waiting): State<Arc<AtomicBool>>| async move {
+                let mut data = vec![
+                    json!({"stage_id":"plan@1", "node_slug":"plan", "relative_path":PLAN, "retry":0}),
+                    json!({"stage_id":"plan@1", "node_slug":"plan", "relative_path":"review-evidence/plan-checks.json", "retry":0}),
+                    json!({"stage_id":"revision@1", "node_slug":"revision", "relative_path":REVISION, "retry":0}),
+                    json!({"stage_id":"revision@1", "node_slug":"revision", "relative_path":DIFF, "retry":0}),
+                    json!({"stage_id":"revision@1", "node_slug":"revision", "relative_path":"review-evidence/findings.json", "retry":0}),
+                ];
+                if waiting.load(Ordering::Relaxed) {
+                    data.extend([
+                        json!({"stage_id":"plan@2", "node_slug":"plan", "relative_path":PLAN, "retry":1}),
+                        json!({"stage_id":"revision@2", "node_slug":"revision", "relative_path":DIFF, "retry":1}),
+                        json!({"stage_id":"revision@2", "node_slug":"revision", "relative_path":REVISION, "retry":1}),
+                        json!({"stage_id":"approved@1", "node_slug":"approved", "relative_path":"review-evidence/approval.json", "retry":1}),
+                    ]);
+                }
+                Json(json!({"data": data}))
             }))
             .route("/api/v1/runs/{id}/stages/{stage}/artifacts/download", get(|Path((id, stage)): Path<(String, String)>, Query(params): Query<HashMap<String, String>>| async move {
                 assert_eq!(id, RUN);
-                assert_eq!(params["retry"], "0");
+                assert_eq!(params["retry"], if stage.ends_with("@2") || stage == "approved@1" { "1" } else { "0" });
                 match (stage.as_str(), params["filename"].as_str()) {
                     ("plan@1", PLAN) => json!({"schema_version":1,"title":"Plan title","markdown":"Test plan"}).to_string(),
-                    ("revision@1", REVISION) => json!({"schema_version":1,"base":"a".repeat(40),"head":"b".repeat(40),"diff_bytes":PATCH.len()}).to_string(),
-                    ("revision@1", DIFF) => PATCH.into(),
+                    ("plan@2", PLAN) => json!({"schema_version":1,"title":"Revised plan title","markdown":"Superseding plan"}).to_string(),
+                    ("plan@1", "review-evidence/plan-checks.json") => json!({"schema_version":1,"verdict":"revise","summary":"Review fixture finding", "findings":[], "relevant_adrs":["ADR.md"]}).to_string(),
+                    ("revision@1" | "revision@2", REVISION) => json!({"schema_version":1,"base":"a".repeat(40),"head":if stage == "revision@1" {"b".repeat(40)} else {"c".repeat(40)},"diff_bytes":PATCH.len()}).to_string(),
+                    ("revision@1" | "revision@2", DIFF) => PATCH.into(),
+                    ("revision@1", "review-evidence/findings.json") => json!({"schema_version":1,"base":"a".repeat(40),"head":"b".repeat(40),"status":"Changes requested", "reason":"Fixture finding", "verification":"Tests were run", "incomplete":false,"groups":[{"key":"fixture|change|defect","title":"Repair the fixture","summary":"Grouped fixture finding","actionable":true,"attempts":2,"attempt_limit":3}],"checks":[{"name":"alignment","status":"findings","summary":"Found a fixture defect","findings":[{"title":"Repair the fixture","severity":"medium","evidence":"The fixture needs to be repaired.","path":"main.rs","line":1}]}]}).to_string(),
+                    ("approved@1", "review-evidence/approval.json") => json!({"schema_version":1,"base":"a".repeat(40),"head":"c".repeat(40)}).to_string(),
                     _ => panic!("unexpected artifact requested"),
                 }
             }))
@@ -348,8 +394,11 @@ mod tests {
             ("/?view=board".into(), "Needs you"),
             ("/?view=list".into(), "Recent runs"),
             (format!("/runs/{RUN}"), "View code"),
-            (format!("/runs/{RUN}/plan"), "Plan title"),
-            (format!("/runs/{RUN}/revision"), "+new"),
+            (format!("/runs/{RUN}/plan"), "Review fixture finding"),
+            (
+                format!("/runs/{RUN}/revision"),
+                "Automatic attempts: 2 of 3",
+            ),
             (format!("/runs/{RUN}/revision.diff"), PATCH),
         ] {
             let response = http
@@ -375,6 +424,26 @@ mod tests {
             .unwrap();
         assert!(events.contains("event: refresh"));
         assert!(!events.contains("private upstream event"));
+        let revised = http
+            .get(format!("{url}/runs/{RUN}/revision"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(revised.contains("This exact commit was approved"));
+        assert!(!revised.contains("Grouped fixture finding"));
+        let plan = http
+            .get(format!("{url}/runs/{RUN}/plan"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(plan.contains("Revised plan title"));
+        assert!(!plan.contains("Review fixture finding"));
         let stage = http
             .get(format!("{url}/room/runs?run={OTHER}"))
             .send()
