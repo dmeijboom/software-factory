@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use axum::{
     Router,
     extract::{Path, State},
@@ -10,12 +8,12 @@ use axum::{
 use maud::html;
 use serde::Deserialize;
 
-use crate::{page, read_with_helper};
+use crate::{Fabro, page};
 
 const MAX_DIFF: usize = 8 * 1024 * 1024;
 const MAX_METADATA: usize = 4096;
 
-pub(crate) fn router() -> Router<PathBuf> {
+pub(crate) fn router() -> Router<Fabro> {
     Router::new()
         .route("/runs/{id}/revision", get(view))
         .route("/runs/{id}/revision.diff", get(download))
@@ -30,14 +28,9 @@ struct Revision {
     diff_bytes: usize,
 }
 
-fn parse(bytes: &[u8]) -> Result<(Revision, &[u8]), StatusCode> {
+fn parse(metadata: &[u8], diff: &[u8]) -> Result<Revision, StatusCode> {
     let bad_artifact = StatusCode::BAD_GATEWAY;
-    let end = bytes.iter().position(|&b| b == b'\n').ok_or(bad_artifact)?;
-    if end > MAX_METADATA {
-        return Err(bad_artifact);
-    }
-    let revision: Revision = serde_json::from_slice(&bytes[..end]).map_err(|_| bad_artifact)?;
-    let diff = &bytes[end + 1..];
+    let revision: Revision = serde_json::from_slice(metadata).map_err(|_| bad_artifact)?;
     let sha = |value: &str| {
         matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
     };
@@ -50,35 +43,36 @@ fn parse(bytes: &[u8]) -> Result<(Revision, &[u8]), StatusCode> {
     {
         return Err(bad_artifact);
     }
-    Ok((revision, diff))
+    Ok(revision)
 }
 
-async fn read(reader: PathBuf, id: String) -> Result<Vec<u8>, StatusCode> {
-    read_with_helper(reader, id, "revision", MAX_METADATA + 1 + MAX_DIFF)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)
+async fn read(fabro: &Fabro, id: &str) -> Result<(Revision, Vec<u8>), StatusCode> {
+    let artifacts = fabro.artifacts(id).await?;
+    let (meta, diff) = artifacts.revision()?.ok_or(StatusCode::NOT_FOUND)?;
+    let (metadata, diff) = tokio::try_join!(
+        fabro.download(id, meta, MAX_METADATA),
+        fabro.download(id, diff, MAX_DIFF),
+    )?;
+    Ok((parse(&metadata, &diff)?, diff))
 }
 
-async fn view(
-    State(reader): State<PathBuf>,
-    Path(id): Path<String>,
-) -> Result<Response, StatusCode> {
-    let bytes = read(reader, id.clone()).await?;
-    let (revision, diff) = parse(&bytes)?;
-    Ok(render(&id, &revision, diff))
+async fn view(State(fabro): State<Fabro>, Path(id): Path<String>) -> Result<Response, StatusCode> {
+    let (revision, diff) = read(&fabro, &id).await?;
+    Ok(render(&id, &fabro.link(&id), &revision, &diff))
 }
 
-fn render(id: &str, revision: &Revision, diff: &[u8]) -> Response {
+fn render(id: &str, fabro_run: &str, revision: &Revision, diff: &[u8]) -> Response {
     let body = html! {
         main.revision {
             header {
+                (crate::routes::room::review_navigation(id))
                 p.kicker { "Factory Next · Code review" }
                 h1 { "Review changes" }
                 p.revision-commits {
                     span { "Base " code title=(&revision.base) { (&revision.base[..12]) } }
                     span { "Commit " code title=(&revision.head) { (&revision.head[..12]) } }
                 }
-                p { "Approve or reject this revision " a href=(format!("https://fabro.brainhive.nl/runs/{id}")) { "in Fabro" } "." }
+                p { "Approve or reject this revision " a href=(fabro_run) { "in Fabro" } "." }
             }
             @if diff.is_empty() {
                 p { "No changes between these commits." }
@@ -95,11 +89,10 @@ fn render(id: &str, revision: &Revision, diff: &[u8]) -> Response {
 }
 
 async fn download(
-    State(reader): State<PathBuf>,
+    State(fabro): State<Fabro>,
     Path(id): Path<String>,
 ) -> Result<Response, StatusCode> {
-    let bytes = read(reader, id).await?;
-    let (_, diff) = parse(&bytes)?;
+    let (_, diff) = read(&fabro, &id).await?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream"),
@@ -110,7 +103,7 @@ async fn download(
             (header::CACHE_CONTROL, "no-store"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        diff.to_vec(),
+        diff,
     )
         .into_response())
 }
@@ -121,10 +114,11 @@ mod tests {
 
     use super::*;
 
-    fn artifact(base: &str, head: &str, size: usize, diff: &[u8]) -> Vec<u8> {
-        let mut bytes = format!("{{\"schema_version\":1,\"base\":\"{base}\",\"head\":\"{head}\",\"diff_bytes\":{size}}}\n").into_bytes();
-        bytes.extend_from_slice(diff);
-        bytes
+    fn artifact(base: &str, head: &str, size: usize) -> Vec<u8> {
+        serde_json::to_vec(
+            &serde_json::json!({"schema_version":1,"base":base,"head":head,"diff_bytes":size}),
+        )
+        .unwrap()
     }
 
     #[tokio::test]
@@ -132,10 +126,14 @@ mod tests {
         let base = "a".repeat(40);
         let head = "b".repeat(40);
         let diff = b"-previous\n+<script>alert(1)</script>\n";
-        let bytes = artifact(&base, &head, diff.len(), diff);
-        let (revision, patch) = parse(&bytes).unwrap();
-        assert_eq!(patch, diff);
-        let response = render("01ARZ3NDEKTSV4RRFFQ69G5FAV", &revision, patch);
+        let bytes = artifact(&base, &head, diff.len());
+        let revision = parse(&bytes, diff).unwrap();
+        let response = render(
+            "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "https://fabro.example/runs/test",
+            &revision,
+            diff,
+        );
         let body = to_bytes(response.into_body(), 8192).await.unwrap();
         let html = std::str::from_utf8(&body).unwrap();
         assert!(html.contains(&format!("title=\"{base}\"")));
@@ -148,9 +146,9 @@ mod tests {
     fn rejects_invalid_metadata_and_partial_diff() {
         let base = "a".repeat(40);
         let head = "b".repeat(40);
-        assert!(parse(&artifact(&base, &head, 0, b"")).is_ok());
-        assert!(parse(&artifact(&base, &head, 12, b"partial")).is_err());
-        assert!(parse(&artifact("main", &head, 0, b"")).is_err());
-        assert!(parse(&artifact(&base, &"b".repeat(64), 0, b"")).is_err());
+        assert!(parse(&artifact(&base, &head, 0), b"").is_ok());
+        assert!(parse(&artifact(&base, &head, 12), b"partial").is_err());
+        assert!(parse(&artifact("main", &head, 0), b"").is_err());
+        assert!(parse(&artifact(&base, &"b".repeat(64), 0), b"").is_err());
     }
 }

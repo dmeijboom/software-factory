@@ -1,54 +1,30 @@
-{ config, lib, pkgs, ... }:
+{ config, ... }:
 
 let
-  listen = import ./nix/listen.nix { inherit lib; inherit (config.factoryNext) netbird; };
-  fabro = import ./nix/fabro.nix { inherit pkgs; };
   root = config.devenv.root;
 in
 {
-  options.factoryNext.netbird = lib.mkOption {
-    default = null;
-    description = "Optional private NetBird listener on one named development host.";
-    type = lib.types.nullOr (lib.types.submodule {
-      options = {
-        machine = lib.mkOption { type = lib.types.str; };
-        host = lib.mkOption { type = lib.types.str; };
-        interface = lib.mkOption { type = lib.types.str; };
-      };
-    });
+  languages.rust = {
+    enable = true;
+    toolchainFile = ./rust-toolchain.toml;
   };
 
-  config = {
-    languages.rust = {
-      enable = true;
-      toolchainFile = ./rust-toolchain.toml;
-    };
+  tasks."factory-next:build" = {
+    cwd = root;
+    exec = ''
+      cargo build --locked --manifest-path "${toString ./.}/Cargo.toml" --target-dir target
+    '';
+  };
 
-    tasks."factory-next:build" = {
-      cwd = root;
-      exec = ''
-        cargo build --locked --manifest-path "${toString ./.}/Cargo.toml" --target-dir target
-      '';
-    };
-
-    scripts = {
-      factory-next-local.exec = ''
-        set -eu
-        umask 077
-        ${listen.selectHost}
-        ${listen.resolveBind}
-        exec "${root}/target/debug/factory-next" --bind "$review_addr:8411" \
-          --fabro-review-reader ${fabro.fabroReviewReader "${config.devenv.state}/factory-next/fabro-api-token"}
-      '';
-    };
-
-    processes = {
-      factory-next = {
-        cwd = root;
-        after = [ "factory-next:build" ];
-        ready.http.get = { port = 8411; path = "/health"; };
-        exec = "exec factory-next-local";
-      };
-    };
+  processes.factory-next = {
+    cwd = root;
+    after = [ "factory-next:build" ];
+    ready.http.get = { port = 8401; path = "/health"; };
+    exec = ''
+      umask 077
+      export FACTORY_NEXT_CONFIG="''${FACTORY_NEXT_CONFIG:-''${XDG_CONFIG_HOME:-$HOME/.config}/software-factory/factory.toml}"
+      export FABRO_TOKEN_FILE="''${FABRO_TOKEN_FILE:-${config.devenv.state}/factory-next/fabro-api-token}"
+      exec "${root}/target/debug/factory-next"
+    '';
   };
 }

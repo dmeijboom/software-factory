@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use axum::{
     Router,
     extract::{Path, State},
@@ -10,11 +8,11 @@ use axum::{
 use maud::html;
 use serde::Deserialize;
 
-use crate::{markdown, page, read_with_helper};
+use crate::{Fabro, markdown, page};
 
 const MAX_PLAN: usize = 64 * 1024;
 
-pub(crate) fn router() -> Router<PathBuf> {
+pub(crate) fn router() -> Router<Fabro> {
     Router::new().route("/runs/{id}/plan", get(view_fabro_plan))
 }
 
@@ -46,23 +44,23 @@ fn parse_artifact(bytes: &[u8]) -> Result<PlanArtifact, StatusCode> {
 }
 
 async fn view_fabro_plan(
-    State(reader): State<PathBuf>,
+    State(fabro): State<Fabro>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    let url = format!("https://fabro.brainhive.nl/runs/{id}");
-    let bytes = read_with_helper(reader, id, "plan", MAX_PLAN * 6 + 4096)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
+    let artifacts = fabro.artifacts(&id).await?;
+    let plan = artifacts.plan()?.ok_or(StatusCode::NOT_FOUND)?;
+    let bytes = fabro.download(&id, plan, MAX_PLAN * 6 + 4096).await?;
     let artifact = parse_artifact(&bytes)?;
-    Ok(render_plan(&artifact, &url))
+    Ok(render_plan(&artifact, &id, &fabro.link(&id)))
 }
 
-fn render_plan(artifact: &PlanArtifact, fabro_run: &str) -> axum::response::Response {
+fn render_plan(artifact: &PlanArtifact, id: &str, fabro_run: &str) -> axum::response::Response {
     let title = &artifact.title;
     let (body, diagrams) = markdown::render(&artifact.markdown);
     let body = html! {
         main {
             header {
+                (crate::routes::room::review_navigation(id))
                 p.kicker { "Factory Next · Plan review" }
                 h1 { (title) }
                 p { "Approve or reject this plan " a href=(fabro_run) { "in Fabro" } "." }

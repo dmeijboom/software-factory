@@ -6,7 +6,7 @@ let
     validatePlan = "env PATH=${tools}/bin:/usr/bin:/bin /bin/bash ${./fabro/validate-plan.sh}";
   };
   review = pkgs.replaceVars ./fabro/code-review.fabro.in {
-    captureRevision = "env PATH=${tools}/bin:/usr/bin:/bin ${pkgs.python3}/bin/python3 ${./fabro/capture-revision.py}";
+    captureRevision = "env PATH=${tools}/bin:${pkgs.coreutils}/bin:/usr/bin:/bin /bin/bash ${./fabro/capture-revision.sh}";
   };
 in
 pkgs.runCommand "factory-next-workflows" { } ''

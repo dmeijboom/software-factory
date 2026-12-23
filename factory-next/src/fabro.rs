@@ -1,0 +1,382 @@
+use std::{sync::Arc, time::Duration};
+
+use axum::http::StatusCode;
+use reqwest::{Client, Response, Url};
+use serde::{Deserialize, de::DeserializeOwned};
+
+pub(crate) const PLAN: &str = "review-evidence/plan.json";
+pub(crate) const REVISION: &str = "review-evidence/revision.json";
+pub(crate) const DIFF: &str = "review-evidence/revision.diff";
+const JSON_LIMIT: usize = 2 * 1024 * 1024;
+const BAD_GATEWAY: StatusCode = StatusCode::BAD_GATEWAY;
+
+#[derive(Clone)]
+pub(crate) struct Fabro {
+    http: Client,
+    origin: Url,
+    token: Arc<str>,
+}
+
+#[derive(Deserialize)]
+struct List<T> {
+    data: Vec<T>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Run {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) workflow: Workflow,
+    pub(crate) lifecycle: Lifecycle,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Workflow {
+    pub(crate) slug: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Lifecycle {
+    pub(crate) status: RunStatus,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RunStatus {
+    pub(crate) kind: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Artifact {
+    stage_id: String,
+    node_slug: String,
+    relative_path: String,
+    retry: u64,
+}
+
+pub(crate) struct Artifacts(Vec<Artifact>);
+
+impl Artifacts {
+    pub(crate) fn plan(&self) -> Result<Option<&Artifact>, StatusCode> {
+        self.find("plan", PLAN)
+    }
+
+    pub(crate) fn revision(&self) -> Result<Option<(&Artifact, &Artifact)>, StatusCode> {
+        let pair = self
+            .find("revision", REVISION)?
+            .zip(self.find("revision", DIFF)?);
+        if pair
+            .is_some_and(|(meta, diff)| meta.stage_id != diff.stage_id || meta.retry != diff.retry)
+        {
+            return Err(BAD_GATEWAY);
+        }
+        Ok(pair)
+    }
+
+    fn find(&self, node: &str, path: &str) -> Result<Option<&Artifact>, StatusCode> {
+        let mut matches = self
+            .0
+            .iter()
+            .filter(|a| a.node_slug == node && a.relative_path == path);
+        let artifact = matches.next();
+        if matches.next().is_some() {
+            return Err(BAD_GATEWAY);
+        }
+        Ok(artifact)
+    }
+}
+
+impl Fabro {
+    pub(crate) fn new(origin: Url, token: &str) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            origin.scheme() == "https"
+                && origin.host().is_some()
+                && origin.username().is_empty()
+                && origin.password().is_none()
+                && origin.path() == "/"
+                && origin.query().is_none()
+                && origin.fragment().is_none(),
+            "Fabro origin must be an HTTPS origin"
+        );
+        anyhow::ensure!(
+            token
+                .strip_prefix("fabro_dev_")
+                .is_some_and(|suffix| !suffix.is_empty()
+                    && suffix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))),
+            "Invalid Fabro dev token"
+        );
+        Ok(Self::client(origin, token)?)
+    }
+
+    fn client(origin: Url, token: &str) -> Result<Self, reqwest::Error> {
+        let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .read_timeout(Duration::from_secs(45))
+            .build()?;
+        Ok(Self {
+            http,
+            origin,
+            token: Arc::from(token),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_client() -> Self {
+        Self::client("http://127.0.0.1:0".parse().unwrap(), "test").unwrap()
+    }
+
+    pub(crate) fn link(&self, id: &str) -> String {
+        format!("{}runs/{id}", self.origin)
+    }
+
+    fn endpoint(&self, parts: &[&str]) -> Url {
+        let mut url = self.origin.clone();
+        if let Ok(mut path) = url.path_segments_mut() {
+            path.pop_if_empty().extend(["api", "v1"]).extend(parts);
+        }
+        url
+    }
+
+    fn run_endpoint(&self, id: &str, parts: &[&str]) -> Result<Url, StatusCode> {
+        if !valid_id(id) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let mut url = self.endpoint(&["runs", id]);
+        if let Ok(mut path) = url.path_segments_mut() {
+            path.extend(parts);
+        }
+        Ok(url)
+    }
+
+    async fn checked(response: Result<Response, reqwest::Error>) -> Result<Response, StatusCode> {
+        let response = response.map_err(|_| BAD_GATEWAY)?;
+        match response.status() {
+            StatusCode::OK => Ok(response),
+            StatusCode::NOT_FOUND => Err(StatusCode::NOT_FOUND),
+            _ => Err(BAD_GATEWAY),
+        }
+    }
+
+    async fn bytes(&self, url: Url, limit: usize) -> Result<Vec<u8>, StatusCode> {
+        let mut response = Self::checked(
+            self.http
+                .get(url)
+                .bearer_auth(&*self.token)
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await,
+        )
+        .await?;
+        let mut bytes = vec![];
+        while let Some(chunk) = response.chunk().await.map_err(|_| BAD_GATEWAY)? {
+            if chunk.len() > limit - bytes.len() {
+                return Err(BAD_GATEWAY);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+
+    async fn json<T: DeserializeOwned>(&self, url: Url) -> Result<T, StatusCode> {
+        serde_json::from_slice(&self.bytes(url, JSON_LIMIT).await?).map_err(|_| BAD_GATEWAY)
+    }
+
+    pub(crate) async fn runs(&self) -> Result<Vec<Run>, StatusCode> {
+        let mut url = self.endpoint(&["runs"]);
+        url.query_pairs_mut()
+            .extend_pairs([("page[limit]", "20"), ("sort", "updated_at")]);
+        let list: List<Run> = self.json(url).await?;
+        Ok(list
+            .data
+            .into_iter()
+            .filter(|run| valid_id(&run.id))
+            .collect())
+    }
+
+    pub(crate) async fn run(&self, id: &str) -> Result<Run, StatusCode> {
+        self.json(self.run_endpoint(id, &[])?).await
+    }
+
+    pub(crate) async fn artifacts(&self, id: &str) -> Result<Artifacts, StatusCode> {
+        let list: List<Artifact> = self.json(self.run_endpoint(id, &["artifacts"])?).await?;
+        Ok(Artifacts(list.data))
+    }
+
+    pub(crate) async fn download(
+        &self,
+        id: &str,
+        artifact: &Artifact,
+        limit: usize,
+    ) -> Result<Vec<u8>, StatusCode> {
+        let mut url =
+            self.run_endpoint(id, &["stages", &artifact.stage_id, "artifacts", "download"])?;
+        url.query_pairs_mut()
+            .append_pair("filename", &artifact.relative_path)
+            .append_pair("retry", &artifact.retry.to_string());
+        self.bytes(url, limit).await
+    }
+
+    pub(crate) async fn events(&self) -> Result<Response, StatusCode> {
+        let response = Self::checked(
+            self.http
+                .get(self.endpoint(&["attach"]))
+                .bearer_auth(&*self.token)
+                .header("accept", "text/event-stream")
+                .send()
+                .await,
+        )
+        .await?;
+        if !response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|value| value.split(';').next() == Some("text/event-stream"))
+        {
+            return Err(BAD_GATEWAY);
+        }
+        Ok(response)
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 26
+        && matches!(id.as_bytes()[0], b'0'..=b'7')
+        && id
+            .bytes()
+            .all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        Json, Router,
+        extract::{Path, Query, State},
+        http::HeaderMap,
+        routing::get,
+    };
+    use serde_json::{Value, json};
+    use std::{
+        collections::HashMap,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const PATCH: &str = "diff --git a/main.rs b/main.rs\n-old\n+new\n";
+
+    fn fixture_run(waiting: &AtomicBool) -> Value {
+        let kind = if waiting.load(Ordering::Relaxed) {
+            "blocked"
+        } else {
+            "running"
+        };
+        json!({"id": RUN, "title": "Review the checkout", "workflow": {"slug": "code-review"}, "lifecycle": {"status": {"kind": kind}}})
+    }
+
+    async fn fixture() -> (Fabro, tokio::task::JoinHandle<()>) {
+        let waiting = Arc::new(AtomicBool::new(false));
+        let app = Router::new()
+            .route("/api/v1/runs", get(|State(waiting): State<Arc<AtomicBool>>, headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer fixture");
+                Json(json!({"data": [fixture_run(&waiting)]}))
+            }))
+            .route("/api/v1/runs/{id}", get(|State(waiting): State<Arc<AtomicBool>>, Path(id): Path<String>| async move {
+                assert_eq!(id, RUN);
+                Json(fixture_run(&waiting))
+            }))
+            .route("/api/v1/runs/{id}/artifacts", get(|| async {
+                Json(json!({"data": [
+                    {"stage_id":"plan@1", "node_slug":"plan", "relative_path":PLAN, "retry":0},
+                    {"stage_id":"revision@1", "node_slug":"revision", "relative_path":REVISION, "retry":0},
+                    {"stage_id":"revision@1", "node_slug":"revision", "relative_path":DIFF, "retry":0}
+                ]}))
+            }))
+            .route("/api/v1/runs/{id}/stages/{stage}/artifacts/download", get(|Path((id, stage)): Path<(String, String)>, Query(params): Query<HashMap<String, String>>| async move {
+                assert_eq!(id, RUN);
+                assert_eq!(params["retry"], "0");
+                match (stage.as_str(), params["filename"].as_str()) {
+                    ("plan@1", PLAN) => json!({"schema_version":1,"title":"Plan title","markdown":"Test plan"}).to_string(),
+                    ("revision@1", REVISION) => json!({"schema_version":1,"base":"a".repeat(40),"head":"b".repeat(40),"diff_bytes":PATCH.len()}).to_string(),
+                    ("revision@1", DIFF) => PATCH.into(),
+                    _ => panic!("unexpected artifact requested"),
+                }
+            }))
+            .route("/api/v1/attach", get(|State(waiting): State<Arc<AtomicBool>>| async move {
+                let stream = async_stream::stream! {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    waiting.store(true, Ordering::Relaxed);
+                    yield Ok::<_, std::convert::Infallible>(axum::response::sse::Event::default().data("private upstream event"));
+                };
+                axum::response::Sse::new(stream)
+            }))
+            .with_state(waiting);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Fabro::client(
+            format!("http://{}", listener.local_addr().unwrap())
+                .parse()
+                .unwrap(),
+            "fixture",
+        )
+        .unwrap();
+        let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+        (client, server)
+    }
+
+    #[tokio::test]
+    async fn command_room_uses_rest_for_run_artifacts_and_sse_for_refresh() {
+        let (client, server) = fixture().await;
+        let viewer = crate::viewer().with_state(client);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let web = tokio::spawn(async { axum::serve(listener, viewer).await.unwrap() });
+        let http = Client::builder()
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap();
+        for (path, expected) in [
+            ("/".into(), "Running"),
+            (format!("/runs/{RUN}"), "View code"),
+            (format!("/runs/{RUN}/plan"), "Plan title"),
+            (format!("/runs/{RUN}/revision"), "+new"),
+            (format!("/runs/{RUN}/revision.diff"), PATCH),
+        ] {
+            let response = http
+                .get(format!("{url}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            let body = response.text().await.unwrap();
+            assert!(body.contains(expected), "{path}");
+            if path == format!("/runs/{RUN}") {
+                assert!(body.contains("View plan"));
+            }
+        }
+        let events = http
+            .get(format!("{url}/room/events"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(events.contains("event: refresh"));
+        assert!(!events.contains("private upstream event"));
+        let runs = http
+            .get(format!("{url}/room/runs"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(runs.contains("Waiting"));
+        web.abort();
+        server.abort();
+    }
+}

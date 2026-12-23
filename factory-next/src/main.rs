@@ -1,93 +1,120 @@
-use std::{net::SocketAddr, path::PathBuf};
+use std::{env, fs};
 
+use anyhow::{Context, ensure};
 use axum::{
     Router,
+    extract::{Request, State},
     http::{StatusCode, header},
-    response::{Html, IntoResponse},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
     routing::get,
 };
-use clap::Parser;
 use maud::{DOCTYPE, html};
+use reqwest::Url;
+use serde::Deserialize;
+
+mod fabro;
 mod markdown;
+mod oidc;
 mod routes {
     pub(crate) mod plans;
     pub(crate) mod revisions;
+    pub(crate) mod room;
+}
+use fabro::Fabro;
+
+#[derive(Deserialize)]
+struct Config {
+    web: Web,
 }
 
-#[derive(Parser)]
-struct Args {
-    #[arg(long, default_value = "127.0.0.1:8411")]
-    bind: SocketAddr,
-    #[arg(long)]
-    fabro_review_reader: PathBuf,
-}
-
-async fn read_with_helper(
-    reader: PathBuf,
-    run: String,
-    kind: &'static str,
-    limit: usize,
-) -> Result<Option<Vec<u8>>, StatusCode> {
-    use std::{
-        io::Read,
-        process::{Command, Stdio},
-    };
-    tokio::task::spawn_blocking(move || {
-        let unavailable = |_| StatusCode::BAD_GATEWAY;
-        let mut child = Command::new(reader)
-            .arg(run)
-            .arg(kind)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(unavailable)?;
-        let mut bytes = Vec::new();
-        let read = child
-            .stdout
-            .take()
-            .ok_or(StatusCode::BAD_GATEWAY)?
-            .take(limit as u64 + 1)
-            .read_to_end(&mut bytes);
-        if read.is_err() || bytes.len() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(StatusCode::BAD_GATEWAY);
-        }
-        match child.wait().map_err(unavailable)?.code() {
-            Some(0) => Ok(Some(bytes)),
-            Some(4) => Ok(None),
-            _ => Err(StatusCode::BAD_GATEWAY),
-        }
-    })
-    .await
-    .map_err(|_| StatusCode::BAD_GATEWAY)?
+#[derive(Deserialize)]
+struct Web {
+    oidc: oidc::OidcConfig,
 }
 
 #[tokio::main]
-async fn main() -> std::io::Result<()> {
-    let args = Args::parse();
-    let local = SocketAddr::from(([127, 0, 0, 1], args.bind.port()));
-    let listener = tokio::net::TcpListener::bind(args.bind).await?;
-    let app = viewer().with_state(args.fabro_review_reader);
-    eprintln!("Factory Next listening at {}", args.bind);
-    if args.bind == local {
-        axum::serve(listener, app).await?;
-    } else {
-        let local = tokio::net::TcpListener::bind(local).await?;
-        tokio::try_join!(
-            axum::serve(listener, app.clone()).into_future(),
-            axum::serve(local, app).into_future(),
-        )?;
-    }
+async fn main() -> anyhow::Result<()> {
+    let config_file = env::var_os("FACTORY_NEXT_CONFIG")
+        .context("set FACTORY_NEXT_CONFIG to your Pocket ID configuration file")?;
+    let config: Config = toml::from_str(&fs::read_to_string(config_file).context("reading Factory configuration")?)
+        .map_err(|_| anyhow::anyhow!("invalid Factory configuration; expected [web.oidc] with issuer, client_id and public_url"))?;
+    let origin = public_origin(&config.web.oidc.public_url)?;
+    let fabro_origin =
+        env::var("FABRO_ORIGIN").unwrap_or_else(|_| "https://fabro.brainhive.nl".into());
+    let token_file = env::var_os("FABRO_TOKEN_FILE")
+        .context("set FABRO_TOKEN_FILE to your Fabro dev token file")?;
+    let fabro = Fabro::new(
+        fabro_origin.parse()?,
+        fs::read_to_string(token_file)
+            .context("reading Fabro dev token")?
+            .trim(),
+    )?;
+    let auth = oidc::Auth::discover(&config.web.oidc, &origin).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8401").await?;
+    let app = authenticated(viewer().with_state(fabro), auth)?;
+    eprintln!("Factory Next listening on 127.0.0.1:8401 behind {origin}");
+    axum::serve(listener, app).await?;
     Ok(())
 }
 
-fn viewer() -> Router<PathBuf> {
+fn public_origin(input: &str) -> anyhow::Result<String> {
+    let url = Url::parse(input).context("invalid OIDC public_url")?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "OIDC public_url must be an HTTPS origin"
+    );
+    Ok(url.origin().ascii_serialization())
+}
+
+fn authenticated(viewer: Router, auth: oidc::Auth) -> anyhow::Result<Router> {
+    let host = auth
+        .origin()
+        .strip_prefix("https://")
+        .context("invalid public origin")?
+        .to_owned();
+    Ok(viewer
+        .route_layer(middleware::from_fn_with_state(
+            auth.clone(),
+            oidc::require_session,
+        ))
+        .merge(
+            Router::new()
+                .route(oidc::CALLBACK, get(oidc::callback))
+                .with_state(auth),
+        )
+        .layer(middleware::from_fn_with_state(host, check_host))
+        .route("/health", get(|| async { StatusCode::NO_CONTENT })))
+}
+
+async fn check_host(State(host): State<String>, request: Request, next: Next) -> Response {
+    if !request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case(&host))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+fn viewer() -> Router<Fabro> {
     Router::new()
-        .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .merge(routes::plans::router())
         .merge(routes::revisions::router())
+        .merge(routes::room::router())
         .route(
             "/plan.css",
             get(|| async {
@@ -113,6 +140,10 @@ fn viewer() -> Router<PathBuf> {
         .route(
             "/diagrams.js",
             get(|| async { javascript(include_str!("assets/diagrams.js")) }),
+        )
+        .route(
+            "/room.js",
+            get(|| async { javascript(include_str!("assets/room.js")) }),
         )
 }
 
@@ -140,38 +171,10 @@ fn page(title: &str, body: maud::Markup, scripts: &[&str]) -> axum::response::Re
             (header::REFERRER_POLICY, "no-referrer"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'",
+                "default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'",
             ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         Html(page.into_string()),
     ).into_response()
-}
-
-#[cfg(test)]
-mod tests {
-    use axum::{body::Body, http::Request};
-    use tower::ServiceExt;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn review_pages_have_no_filesystem_fallback() {
-        let app = viewer().with_state(PathBuf::from("/dev/null/fabro-api-reader"));
-        for (path, expected) in [
-            ("/plans/example", StatusCode::NOT_FOUND),
-            ("/revisions/example", StatusCode::NOT_FOUND),
-            (
-                "/runs/01ARZ3NDEKTSV4RRFFQ69G5FAV/plan",
-                StatusCode::BAD_GATEWAY,
-            ),
-        ] {
-            let response = app
-                .clone()
-                .oneshot(Request::get(path).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), expected, "{path}");
-        }
-    }
 }
