@@ -39,11 +39,17 @@ Actionable findings or a check error send the draft back to Codex for up to five
 
 ### Implement and review
 
-Plan approval starts Codex implementation in that worktree. The runner records a local Git commit with Jujutsu and reviews the pinned base-to-head changes with the original built-in checks, including plan alignment, applicable language/framework checks, and the grouping prompt. Reviewers run separately under Codex; legacy Pi profiles and custom checks are not imported.
+Plan approval starts Codex implementation in that worktree. The runner records a local Git commit with Jujutsu and reviews the pinned base-to-head changes with the applicable checks from [checks.json](checks.json), then groups the findings. Reviewers run separately under Codex; legacy Pi profiles and custom checks are not imported.
 
 Each reviewed commit gets an immutable Factory Next revision URL with the plan, diff, file source, and findings. An actionable root cause gets three automatic fix attempts per occurrence, with a churn guard and a 12-round run cap. A clean result, exhausted budget, missing evidence, or check failure pauses for **human code review** in Fabro. Type feedback there to request a new revision; **Approve revision** verifies the exact Git head and ends the run. **Reject revision** ends the run without approval and leaves local commits intact. Nothing is pushed, published as a PR, or edited through the viewer.
 
-Fabro saves the workflow with each run. Start a new `fabro-plan` run from a fresh `devenv shell` after upgrading; runs using the old adapter cannot switch to the Rust runner in place. Previously published links are still readable if the optional legacy artifact directory is available; it is never written to.
+Fabro saves the workflow with each run. After upgrading, start a new `fabro-plan` run from a fresh `devenv shell`; older runs do not pass the check manifest to the runner. Previously published links are still readable if the optional legacy artifact directory is available; it is never written to.
+
+### Configure revision checks
+
+Add a prompt under `prompts/` and an entry in `checks.json`; no Rust changes are needed. Give the check a stable `id` and a `prompt` path relative to `prompts/`. Set either `always: true` to review the whole diff or `paths` to a nonempty list of case-sensitive, repository-relative globs. A path-based check runs only when a changed path matches and receives only matching changed files. For example, `**/*.go` matches Go files at any depth, while `docs/*.md` only matches Markdown files directly under `docs/`.
+
+The Fabro workflow pins the manifest and prompt directory from the trusted Factory Next checkout, not from the revision being reviewed. Invalid manifests and missing check prompts fail the code-review stage. Plan readiness and finding grouping are separate workflow steps and are not configured here.
 
 ## Boundaries
 

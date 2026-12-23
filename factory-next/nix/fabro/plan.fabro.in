@@ -35,7 +35,7 @@ digraph PlanTicket {
   ]
   code_review [
     label="Review committed code and group findings", backend="acp", timeout="45m", goal_gate=true,
-    acp.command="@factoryNext@ workflow code-review {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexCli@ @checkPrompts@ @jj@",
+    acp.command="@factoryNext@ workflow code-review {{ inputs.repo_base }} {{ inputs.plan_handoff }} @codexCli@ @checkPrompts@ @jj@ --checks @checkManifest@",
     prompt="Review the committed candidate, group findings, and return the revision link."
   ]
   revision_gate [shape=hexagon, label="Open the revision URL. Approve, reject, or type the changes you want.", goal_gate=true]

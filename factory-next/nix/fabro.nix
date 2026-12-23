@@ -54,15 +54,12 @@ let
     cp ${codexGraph} "$out/codex.fabro"
     cp ${./fabro/codex.toml} "$out/codex.toml"
   '';
-  checkPrompts = pkgs.runCommand "factory-next-check-prompts" { } ''
-    mkdir -p "$out"
-    cp ${../prompts}/{checks,frameworks,integrations,languages,review}/*.md "$out/"
-  '';
   planGraph = pkgs.replaceVars ./fabro/plan.fabro.in {
     factoryNext = lib.escapeShellArg "${config.devenv.root}/target/debug/factory-next";
     jj = "${pkgs.jujutsu}/bin/jj";
     codexCli = "${codexAcp}/bin/codex";
-    inherit checkPrompts;
+    checkPrompts = ../prompts;
+    checkManifest = ../checks.json;
   };
   planWorkflow = pkgs.runCommand "fabro-plan-workflow" { } ''
     mkdir -p "$out"
@@ -71,8 +68,8 @@ let
     cp ${../prompts/workflows/plan.md} "$out/plan.md"
     cp ${../prompts/workflows/plan-checks.md} "$out/plan-checks.md"
     cp ${../prompts/workflows/implement.md} "$out/implement.md"
-    cp ${checkPrompts}/adr-review.md "$out/adr-review.md"
-    cp ${checkPrompts}/check-output.md "$out/check-output.md"
+    cp ${../prompts/checks/adr-review.md} "$out/adr-review.md"
+    cp ${../prompts/review/check-output.md} "$out/check-output.md"
   '';
 in
 {

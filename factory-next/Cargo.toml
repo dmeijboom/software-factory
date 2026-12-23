@@ -8,6 +8,7 @@ description = "A stateless review viewer and local stage runner for Fabro workfl
 anyhow = "1"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
+glob = "0.3"
 maud = "0.27"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 serde = { version = "1", features = ["derive"] }

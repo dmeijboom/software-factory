@@ -1,55 +1,112 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    path::{Component, Path, PathBuf},
     process::Command,
     thread,
 };
 
 use anyhow::{Context, Result, ensure};
+use glob::{MatchOptions, Pattern};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Run, adrs, atomic, bounded, schema};
+use super::{Run, adrs, atomic, bounded, from_file, schema};
 
-const CHECKS: &[&str] = &[
-    "plan-alignment",
-    "language-go",
-    "language-rust",
-    "language-javascript",
-    "language-python",
-    "framework-react",
-    "github-workflows",
-    "helm",
-    "owasp",
-    "security-by-design",
-    "privacy-by-design",
-];
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckConfig {
+    id: String,
+    prompt: PathBuf,
+    #[serde(default)]
+    always: bool,
+    #[serde(default)]
+    paths: Vec<String>,
+}
 
-fn matches(name: &str, path: &str) -> bool {
-    let extension = path
-        .rsplit_once('.')
-        .map(|(_, ext)| ext)
-        .unwrap_or_default();
-    match name {
-        "language-go" => extension == "go",
-        "language-rust" => extension == "rs",
-        "language-javascript" => matches!(
-            extension,
-            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts"
-        ),
-        "language-python" => matches!(extension, "py" | "pyi"),
-        "framework-react" => matches!(extension, "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs"),
-        "github-workflows" => path.starts_with(".github/workflows/"),
-        "helm" => {
-            let file = path.rsplit('/').next().unwrap_or(path);
-            matches!(
-                file,
-                "Chart.yaml" | "Chart.lock" | "values.yaml" | "values.yml"
-            ) || path.contains("/templates/")
-                || file.starts_with("values-") && matches!(extension, "yaml" | "yml")
-        }
-        _ => true,
+struct ReviewCheck {
+    id: String,
+    prompt: String,
+    always: bool,
+    paths: Vec<Pattern>,
+}
+
+impl ReviewCheck {
+    fn load(manifest: &Path, prompts: &Path) -> Result<Vec<Self>> {
+        let configs: Vec<CheckConfig> = from_file(manifest)
+            .with_context(|| format!("loading check manifest {}", manifest.display()))?;
+        ensure!(!configs.is_empty(), "check manifest must not be empty");
+        let output = read_prompt(&prompts.join("review/check-output.md"))?;
+        let revision = read_prompt(&prompts.join("review/code-review-output.md"))?;
+        let mut ids = BTreeSet::new();
+        configs
+            .into_iter()
+            .map(|config| {
+                let id = config.id;
+                ensure!(
+                    !id.is_empty()
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                    "invalid check ID {id:?}"
+                );
+                ensure!(
+                    id != "group-findings" && ids.insert(id.clone()),
+                    "duplicate or reserved check ID {id:?}"
+                );
+                ensure!(
+                    config.always == config.paths.is_empty(),
+                    "check {id:?} must set either always: true or nonempty paths"
+                );
+                ensure!(
+                    !config.prompt.as_os_str().is_empty()
+                        && config
+                            .prompt
+                            .components()
+                            .all(|part| matches!(part, Component::Normal(_))),
+                    "check {id:?} prompt must be relative to the prompt directory"
+                );
+                let paths = config
+                    .paths
+                    .iter()
+                    .map(|path| {
+                        ensure!(
+                            !path.is_empty() && !path.starts_with('/'),
+                            "check {id:?} has an empty or absolute path glob"
+                        );
+                        Pattern::new(path)
+                            .with_context(|| format!("invalid path glob {path:?} for check {id:?}"))
+                    })
+                    .collect::<Result<_>>()?;
+                let prompt = read_prompt(&prompts.join(config.prompt))?;
+                Ok(Self {
+                    id,
+                    always: config.always,
+                    paths,
+                    prompt: format!("{prompt}\n\n{output}\n\n{revision}"),
+                })
+            })
+            .collect()
     }
+
+    fn matches(&self, path: &str) -> bool {
+        let options = MatchOptions {
+            require_literal_separator: true,
+            ..MatchOptions::new()
+        };
+        self.always
+            || self
+                .paths
+                .iter()
+                .any(|glob| glob.matches_with(path, options))
+    }
+}
+
+fn read_prompt(path: &Path) -> Result<String> {
+    let prompt =
+        fs::read_to_string(path).with_context(|| format!("reading prompt {}", path.display()))?;
+    ensure!(!prompt.trim().is_empty(), "empty prompt {}", path.display());
+    Ok(prompt)
 }
 
 #[derive(Serialize)]
@@ -260,25 +317,21 @@ impl State {
     }
 }
 
-fn check(run: &Run, name: &str, evidence: Value) -> Check {
+fn check(run: &Run, check: &ReviewCheck, evidence: Value) -> Check {
+    let name = &check.id;
     #[derive(Deserialize)]
     struct Report {
         summary: String,
         findings: Vec<Finding>,
     }
     let review = || -> Result<Report> {
-        let prompt = [name, "check-output", "code-review-output"]
-            .iter()
-            .map(|name| fs::read_to_string(run.opts.prompts.join(format!("{name}.md"))))
-            .collect::<std::io::Result<Vec<_>>>()?
-            .join("\n\n");
         let shape = schema(
             json!({"summary":{"type":"string"}, "findings":{"type":"array","items":schema(json!({
             "severity":{"type":"string","enum":["medium","high","critical"]},"disposition":{"type":"string","enum":["needs_action","follow_up"]},
             "title":{"type":"string"},"evidence":{"type":"string"},"change_evidence":{"type":["string","null"]},"path":{"type":["string","null"]},
             "line":{"type":["integer","null"]},"adr":{"type":["string","null"]}}))}}),
         );
-        let report: Report = run.report(&prompt, &evidence, shape)?;
+        let report: Report = run.report(&check.prompt, &evidence, shape)?;
         ensure!(
             !report.summary.trim().is_empty() && report.findings.len() <= 24,
             "Invalid report"
@@ -299,7 +352,7 @@ fn check(run: &Run, name: &str, evidence: Value) -> Check {
     };
     match review() {
         Ok(report) => Check {
-            name: name.into(),
+            name: name.clone(),
             status: if report.findings.iter().any(Finding::actionable) {
                 "findings"
             } else {
@@ -312,7 +365,7 @@ fn check(run: &Run, name: &str, evidence: Value) -> Check {
         Err(e) => {
             eprintln!("{name} review failed: {e:#}");
             Check {
-                name: name.into(),
+                name: name.clone(),
                 status: "error".into(),
                 summary: "The reviewer did not produce a valid report.".into(),
                 findings: vec![],
@@ -365,7 +418,7 @@ fn grouping(run: &Run, checks: &[Check], known: &BTreeMap<String, Issue>) -> Res
         .collect();
     let pair = json!({"type":"array","items":{"type":"array","items":{"type":"string"}}});
     let shape = schema(json!({"duplicates":pair,"root_causes":pair,"summaries":pair,"keys":pair}));
-    let prompt = fs::read_to_string(run.opts.prompts.join("flag-duplicates.md"))?;
+    let prompt = read_prompt(&run.opts.prompts.join("review/flag-duplicates.md"))?;
     let report: Report = run.report(
         &prompt,
         &json!({"findings":data,"known_issues":known}),
@@ -421,31 +474,27 @@ fn grouping(run: &Run, checks: &[Check], known: &BTreeMap<String, Issue>) -> Res
 }
 
 pub(super) fn run(run: &Run, plan: &str, mut state: State) -> Result<Value> {
+    let manifest = run
+        .opts
+        .checks
+        .as_deref()
+        .context("--checks is required for code review")?;
+    let configured = ReviewCheck::load(manifest, &run.opts.prompts)?;
     let (paths, files, incomplete) = snapshot(&run.opts.base, &state.head)?;
     let (adrs, truncated) = adrs(&run.opts.base)?;
-    let roster: Vec<_> = CHECKS
+    let roster: Vec<_> = configured
         .iter()
-        .copied()
-        .filter(|n| {
-            paths.iter().any(|p| matches(n, p))
-                || [
-                    "plan-alignment",
-                    "owasp",
-                    "security-by-design",
-                    "privacy-by-design",
-                ]
-                .contains(n)
-        })
+        .filter(|check| check.always || paths.iter().any(|path| check.matches(path)))
         .collect();
     let mut checks = vec![];
     for batch in roster.chunks(5) {
         checks.extend(thread::scope(|scope| {
-            let workers: Vec<_> = batch.iter().map(|name| {
-                let selected: Vec<_> = files.iter().filter(|f| matches(name, &f.path)).collect();
-                let changed_paths: Vec<_> = paths.iter().filter(|p| matches(name, p)).collect();
-                let peers: Vec<_> = roster.iter().filter(|peer| *peer != name).collect();
-                let evidence = json!({"base":run.opts.base,"head":state.head,"plan":plan,"plan_approval_required":true,"base_adrs":adrs,"adr_refs_truncated":truncated,"verification":state.verification,"changed_paths":changed_paths,"diff":selected,"diff_incomplete":incomplete,"previous_review":state.checks.get(*name),"peer_reviews":peers});
-                scope.spawn(move || check(run, name, evidence))
+            let workers: Vec<_> = batch.iter().map(|&review| {
+                let selected: Vec<_> = files.iter().filter(|file| review.matches(&file.path)).collect();
+                let changed_paths: Vec<_> = paths.iter().filter(|path| review.matches(path)).collect();
+                let peers: Vec<_> = roster.iter().filter(|peer| peer.id != review.id).map(|peer| &peer.id).collect();
+                let evidence = json!({"base":run.opts.base,"head":state.head,"plan":plan,"plan_approval_required":true,"base_adrs":adrs,"adr_refs_truncated":truncated,"verification":state.verification,"changed_paths":changed_paths,"diff":selected,"diff_incomplete":incomplete,"previous_review":state.checks.get(&review.id),"peer_reviews":peers});
+                scope.spawn(move || check(run, review, evidence))
             }).collect();
             workers.into_iter().map(|worker| worker.join().ok().context("review worker panicked")).collect::<Result<Vec<_>>>()
         })?);
@@ -518,6 +567,80 @@ pub(super) fn run(run: &Run, plan: &str, mut state: State) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn prompt_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("prompts")
+    }
+
+    #[test]
+    fn bundled_checks_match_repository_paths() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("checks.json");
+        let checks = ReviewCheck::load(&manifest, &prompt_root()).unwrap();
+        for (id, path, expected) in [
+            ("language-go", "main.go", true),
+            ("language-go", "cmd/main.go", true),
+            ("language-go", "main.go.bak", false),
+            ("language-javascript", "module.mts", true),
+            ("framework-react", "module.mts", false),
+            ("github-workflows", ".github/workflows/test.yml", true),
+            ("github-workflows", "docs/.github/workflows/test.yml", false),
+            ("helm", "charts/app/templates/nested/deploy.yaml", true),
+            ("helm", "charts/app/values-prod.yml", true),
+            ("helm", "charts/app/values-prod.json", false),
+            ("plan-alignment", "README.md", true),
+        ] {
+            let check = checks.iter().find(|check| check.id == id).unwrap();
+            assert_eq!(check.matches(path), expected, "{id}: {path}");
+        }
+    }
+
+    #[test]
+    fn checks_can_be_added_without_rust_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("checks.json");
+        atomic(
+            &manifest,
+            &json!([
+                {"id":"custom-check","prompt":"checks/adr-review.md","paths":["docs/*.md"]}
+            ]),
+        )
+        .unwrap();
+        let checks = ReviewCheck::load(&manifest, &prompt_root()).unwrap();
+        assert_eq!(checks[0].id, "custom-check");
+        assert!(checks[0].matches("docs/index.md"));
+        assert!(!checks[0].matches("docs/subdir/index.md"));
+        assert!(checks[0].prompt.contains("base_adrs"));
+    }
+
+    #[test]
+    fn invalid_manifests_fail_before_checks_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("checks.json");
+        let always = json!({"id":"custom-check","prompt":"checks/adr-review.md","always":true});
+        for (config, expected) in [
+            (json!([always, always]), "duplicate"),
+            (
+                json!([{"id":"custom-check","prompt":"checks/adr-review.md","paths":["[bad"]}]),
+                "invalid path glob",
+            ),
+            (
+                json!([{"id":"custom-check","prompt":"checks/missing.md","always":true}]),
+                "missing.md",
+            ),
+            (
+                json!([{"id":"custom-check","prompt":"../README.md","always":true}]),
+                "relative to the prompt directory",
+            ),
+            (
+                json!([{"id":"custom-check","prompt":"checks/adr-review.md"}]),
+                "nonempty paths",
+            ),
+        ] {
+            atomic(&manifest, &config).unwrap();
+            let error = ReviewCheck::load(&manifest, &prompt_root()).err().unwrap();
+            assert!(error.to_string().contains(expected), "{error:#}");
+        }
+    }
 
     fn group(key: &str) -> Group {
         Group {

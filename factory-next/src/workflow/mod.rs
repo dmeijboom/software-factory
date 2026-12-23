@@ -38,6 +38,8 @@ pub struct Options {
     codex: PathBuf,
     prompts: PathBuf,
     jj: PathBuf,
+    #[arg(long)]
+    checks: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
