@@ -1,4 +1,5 @@
 //! Local Fabro stages. Fabro owns stage transitions and human gates; the viewer only reads artifacts.
+mod publish;
 mod review;
 
 use std::{
@@ -28,6 +29,7 @@ pub enum Stage {
     HumanRepair,
     CodeReview,
     Verify,
+    Publish,
 }
 
 #[derive(Args)]
@@ -40,6 +42,8 @@ pub struct Options {
     jj: PathBuf,
     #[arg(long)]
     checks: Option<PathBuf>,
+    #[arg(long)]
+    gh: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -75,8 +79,14 @@ fn output(command: &mut Command) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
+fn uncredentialed_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.env_remove("GITHUB_TOKEN");
+    command
+}
+
 fn git(args: &[&str]) -> Result<String> {
-    output(Command::new("git").args(args))
+    output(uncredentialed_command("git").args(args))
 }
 fn head() -> Result<String> {
     git(&["rev-parse", "--verify", "HEAD"])
@@ -117,7 +127,7 @@ fn adrs(base: &str) -> Result<(Vec<Value>, bool)> {
         "docs/architecture/decisions",
         "docs/decisions",
     ]);
-    let Some(list) = bounded(Command::new("git").args(args), 512 * 1024)? else {
+    let Some(list) = bounded(uncredentialed_command("git").args(args), 512 * 1024)? else {
         return Ok((vec![], true));
     };
     let paths = list
@@ -132,7 +142,7 @@ fn adrs(base: &str) -> Result<(Vec<Value>, bool)> {
             continue;
         };
         let Some(content) = bounded(
-            Command::new("git").args(["show", &format!("{base}:{path}")]),
+            uncredentialed_command("git").args(["show", &format!("{base}:{path}")]),
             32 * 1024,
         )?
         else {
@@ -227,7 +237,16 @@ impl Run {
         let result = scratch.path().join("output");
         let mut input = tempfile::NamedTempFile::new_in(scratch.path())?;
         input.write_all(prompt.as_bytes())?;
-        let mut cmd = Command::new(&self.opts.codex);
+        let mut cmd = uncredentialed_command(&self.opts.codex);
+        if self.opts.stage == Stage::Publish {
+            let gh = self
+                .opts
+                .gh
+                .as_deref()
+                .context("missing --gh for PR publication")?;
+            publish::configure_agent(&mut cmd, gh)?;
+            cmd.args(["-c", "sandbox_workspace_write.network_access=true"]);
+        }
         cmd.current_dir(cwd.unwrap_or(scratch.path()))
             .args([
                 "-a",
@@ -262,6 +281,9 @@ impl Run {
         loop {
             if let Some(status) = child.try_wait()? {
                 if !status.success() {
+                    if self.opts.stage == Stage::Publish {
+                        bail!("Codex PR publication exited with {status}");
+                    }
                     let end = log.metadata()?.len();
                     log.seek(SeekFrom::Start(end.saturating_sub(2048)))?;
                     let mut data = Vec::new();
@@ -440,7 +462,7 @@ impl Run {
         Ok(state)
     }
     fn implementation(&self, prompt: &str, plan: &str, mut state: State) -> Result<Value> {
-        let jj = || Command::new(&self.opts.jj);
+        let jj = || uncredentialed_command(&self.opts.jj);
         let git_dir = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
         ensure!(
             output(jj().args(["git", "root"]))? == git_dir,
@@ -528,11 +550,14 @@ impl Run {
             .context("another Fabro stage is using this worktree")?;
         let (draft, plan) = self.plan()?;
         let state = self.revision_state(&draft.id)?;
-        if self.opts.stage == Stage::Verify {
+        if matches!(self.opts.stage, Stage::Verify | Stage::Publish) {
             ensure!(
-                state.reviewed_head.as_deref() == Some(state.head.as_str()),
+                sha(&state.head) && state.reviewed_head.as_deref() == Some(state.head.as_str()),
                 "The current commit does not match the reviewed revision"
             );
+            if self.opts.stage == Stage::Publish {
+                return publish::run(self, &state, &plan, prompt);
+            }
             return Ok(
                 json!({"response.verify":format!("Approved revision: {}",state.url.context("missing revision URL")?)}),
             );

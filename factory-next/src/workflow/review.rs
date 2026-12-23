@@ -11,7 +11,7 @@ use glob::{MatchOptions, Pattern};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Run, adrs, atomic, bounded, from_file, schema};
+use super::{Run, adrs, atomic, bounded, from_file, schema, uncredentialed_command};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,7 +119,7 @@ struct FileChange {
 
 fn snapshot(base: &str, head: &str) -> Result<(Vec<String>, Vec<FileChange>, bool)> {
     let diff = || {
-        let mut cmd = Command::new("git");
+        let mut cmd = uncredentialed_command("git");
         cmd.args([
             "--literal-pathspecs",
             "diff",
@@ -173,11 +173,14 @@ fn snapshot(base: &str, head: &str) -> Result<(Vec<String>, Vec<FileChange>, boo
             Ok(content)
         };
         let patch = read(diff().args(["--no-color", base, head, "--", path]))?;
-        let kind = bounded(Command::new("git").args(["cat-file", "-t", &reference]), 32)
-            .ok()
-            .flatten();
+        let kind = bounded(
+            uncredentialed_command("git").args(["cat-file", "-t", &reference]),
+            32,
+        )
+        .ok()
+        .flatten();
         let source = if kind.as_deref() == Some(b"blob\n") {
-            read(Command::new("git").args(["cat-file", "blob", &reference]))?
+            read(uncredentialed_command("git").args(["cat-file", "blob", &reference]))?
         } else {
             incomplete = true;
             None

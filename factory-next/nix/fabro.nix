@@ -23,6 +23,7 @@ let
     factoryNext = lib.escapeShellArg "${config.devenv.root}/target/debug/factory-next";
     jj = "${pkgs.jujutsu}/bin/jj";
     codexCli = "${codexAcp}/bin/codex";
+    gh = "${pkgs.gh}/bin/gh";
     checkPrompts = ../prompts;
     checkManifest = ../checks.json;
   };
@@ -33,6 +34,7 @@ let
     cp ${../prompts/workflows/plan.md} "$out/plan.md"
     cp ${../prompts/workflows/plan-checks.md} "$out/plan-checks.md"
     cp ${../prompts/workflows/implement.md} "$out/implement.md"
+    cp ${../prompts/workflows/publish.md} "$out/publish.md"
     cp ${../prompts/checks/adr-review.md} "$out/adr-review.md"
     cp ${../prompts/review/check-output.md} "$out/check-output.md"
   '';

@@ -14,6 +14,10 @@ push = false
 [run.pull_request]
 enabled = false
 
+[run.integrations.github.permissions]
+contents = "write"
+pull_requests = "write"
+
 [run.inputs]
 repo_base = ""
 plan_handoff = ""

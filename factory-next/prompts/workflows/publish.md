@@ -1,0 +1,5 @@
+The human has approved the final revision. Publish it to GitHub with the installation credential already provided to `gh`. Do not log, inspect, or change credentials.
+
+Use the approved commit and branch in the publication data. Verify the worktree is clean and its HEAD matches that commit. Use Git over the supplied HTTPS push URL and `gh` against the supplied repository. Push only the approved commit to the named branch; never force-push, update the default branch, or push uncommitted changes. If the branch already points at the approved commit, reuse it. If it points at something else, stop and report the conflict.
+
+Open a non-draft PR against the repository's default branch, or reuse the open PR for this branch. Write a useful title and body from the approved plan, actual diff, and recorded verification. Follow repository-specific PR instructions, including attaching relevant images when supported and available, without changing the approved commit. Do not merge or enable auto-merge. Confirm the open PR points at the approved commit and return its URL.
