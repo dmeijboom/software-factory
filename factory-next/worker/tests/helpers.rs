@@ -53,7 +53,8 @@ impl Checkout {
             .current_dir(&self.path)
             .env("FABRO_HOME", self.home.path())
             .env("FACTORY_GIT_SHA", &self.base)
-            .env("FACTORY_GIT_URL", ORIGIN);
+            .env("FACTORY_GIT_URL", ORIGIN)
+            .env("FACTORY_TICKET_ID", "TEST-12");
         command
     }
 }
@@ -111,11 +112,52 @@ fn checkout_stage_checks_the_pin_without_launching_an_agent() -> Result<()> {
     Ok(())
 }
 
+fn snapshot(ticket_id: &str, description: &str) -> String {
+    json!({"schema_version": 1, "ticket_id": ticket_id, "title": "Fixture", "description": description}).to_string()
+}
+
+#[test]
+fn ticket_pin_rejects_missing_or_mismatched_results_and_cannot_be_replaced() -> Result<()> {
+    let checkout = Checkout::new()?;
+    let mut worker = checkout.worker();
+    worker.arg("pin-ticket");
+    assert!(prompt(&mut worker)?["error"].is_object());
+
+    let evidence = checkout.path.join("review-evidence");
+    fs::create_dir(&evidence)?;
+    let ticket = evidence.join("ticket.json");
+    fs::write(&ticket, snapshot("TEST-13", "Wrong ticket"))?;
+    assert!(
+        prompt(&mut worker)?["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("must match")
+    );
+    fs::write(&ticket, snapshot("TEST-12", "Original brief"))?;
+    assert_eq!(prompt(&mut worker)?["result"]["stopReason"], "end_turn");
+    assert_eq!(prompt(&mut worker)?["result"]["stopReason"], "end_turn");
+    fs::write(&ticket, snapshot("TEST-12", "Changed brief"))?;
+    assert!(
+        prompt(&mut worker)?["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("already pinned")
+    );
+    Ok(())
+}
+
 #[test]
 fn plan_review_rejects_worktree_edits_and_an_invalid_draft_before_calling_codex() -> Result<()> {
     let checkout = Checkout::new()?;
     let evidence = checkout.path.join("review-evidence");
     fs::create_dir(&evidence)?;
+    let ticket = evidence.join("ticket.json");
+    let original = snapshot("TEST-12", "Original brief");
+    fs::write(&ticket, &original)?;
+    assert_eq!(
+        prompt(checkout.worker().arg("pin-ticket"))?["result"]["stopReason"],
+        "end_turn"
+    );
     fs::write(
         evidence.join("plan-draft.json"),
         json!({"schema_version": 1, "title": "Plan", "markdown": "No TL;DR"}).to_string(),
@@ -130,6 +172,14 @@ fn plan_review_rejects_worktree_edits_and_an_invalid_draft_before_calling_codex(
             .contains("TL;DR")
     );
 
+    fs::write(&ticket, snapshot("TEST-12", "Changed brief"))?;
+    assert!(
+        prompt(&mut worker)?["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("pinned ticket brief")
+    );
+    fs::write(&ticket, original)?;
     fs::write(checkout.path.join("base"), "Unexpected edit")?;
     let rejected = prompt(&mut worker)?;
     assert!(

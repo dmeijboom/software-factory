@@ -10,7 +10,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use crate::{git, head, uncredentialed_command, workspace};
 
-fn valid_origin(origin: &str) -> bool {
+pub(super) fn valid_origin(origin: &str) -> bool {
     origin
         .strip_prefix("https://github.com/")
         .and_then(|path| path.split_once('/'))
@@ -25,7 +25,7 @@ fn valid_origin(origin: &str) -> bool {
         })
 }
 
-fn config_isolated_git() -> Command {
+pub(super) fn config_isolated_git() -> Command {
     let mut command = uncredentialed_command("git");
     command
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -33,7 +33,7 @@ fn config_isolated_git() -> Command {
     command
 }
 
-fn github_git(token: Option<&str>) -> Command {
+pub(super) fn github_git(token: Option<&str>) -> Command {
     let mut command = config_isolated_git();
     command
         .env("GIT_TERMINAL_PROMPT", "0")

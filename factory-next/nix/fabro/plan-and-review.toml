@@ -20,6 +20,12 @@ include = ["review-evidence/**"]
 [run.environment.env]
 FACTORY_GIT_URL = ""
 FACTORY_GIT_SHA = ""
+FACTORY_GIT_REF = ""
+FACTORY_TICKET_ID = ""
 
 [run.integrations.github.permissions]
-contents = "read"
+contents = "write"
+pull_requests = "write"
+actions = "read"
+checks = "read"
+statuses = "read"

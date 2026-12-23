@@ -1,5 +1,6 @@
 //! Internal Fabro worker. The web viewer only reads Fabro artifacts.
 mod checkout;
+mod publication;
 mod review;
 
 use std::{
@@ -32,6 +33,8 @@ enum Stage {
     Feedback,
     CodeReview,
     Approve,
+    RouteCi,
+    CiRework,
 }
 
 #[derive(Parser)]
@@ -43,6 +46,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Operation {
     Checkout,
+    PinTicket,
     Stage(Options),
 }
 
@@ -100,6 +104,41 @@ impl Draft {
         ensure!(
             (2..=3).contains(&count),
             "Plan TL;DR needs two or three bullets"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Ticket {
+    schema_version: u32,
+    ticket_id: String,
+    title: String,
+    description: String,
+}
+
+impl Ticket {
+    fn validate(&self, expected: &str) -> Result<()> {
+        let valid_id = expected.len() <= 64
+            && expected.rsplit_once('-').is_some_and(|(key, number)| {
+                !key.is_empty()
+                    && key.bytes().all(|b| {
+                        b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+                    })
+                    && !number.is_empty()
+                    && number.bytes().all(|b| b.is_ascii_digit())
+            });
+        ensure!(
+            valid_id && self.ticket_id == expected,
+            "Ticket snapshot must match FACTORY_TICKET_ID exactly"
+        );
+        ensure!(
+            self.schema_version == 1
+                && !self.title.trim().is_empty()
+                && !self.description.trim().is_empty()
+                && self.title.len() + self.description.len() <= MAX_PLAN,
+            "Ticket snapshot must contain a title and description (up to 64 KiB combined)"
         );
         Ok(())
     }
@@ -204,18 +243,49 @@ fn check_plan_worktree(commit: &str, expected_status: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn read_plan(path: &Path) -> Result<Draft> {
+fn read_review_input<T: DeserializeOwned>(path: &Path) -> Result<T> {
     ensure!(
         fs::symlink_metadata(path)?.is_file(),
-        "Expected a regular plan artifact"
+        "Expected a regular file at {}",
+        path.display()
     );
     let max = MAX_PLAN * 6 + 4096;
     let mut bytes = Vec::new();
     File::open(path)?
         .take(max as u64 + 1)
         .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= max, "Plan artifact exceeds the size limit");
+    ensure!(
+        bytes.len() <= max,
+        "Review input exceeds the size limit: {}",
+        path.display()
+    );
     Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn pin_ticket() -> Result<()> {
+    let (cwd, root) = stage_workspace()?;
+    let base = env::var("FACTORY_GIT_SHA").context("FACTORY_GIT_SHA is required")?;
+    let expected = env::var("FACTORY_TICKET_ID").context("FACTORY_TICKET_ID is required")?;
+    check_plan_worktree(&base, b"?? review-evidence/ticket.json\0").context(
+        "Ticket lookup must leave the pinned checkout unchanged except for its snapshot",
+    )?;
+    let evidence = cwd.join("review-evidence");
+    ensure!(
+        fs::symlink_metadata(&evidence)?.is_dir(),
+        "review-evidence is not a real directory"
+    );
+    let ticket: Ticket = read_review_input(&evidence.join("ticket.json"))?;
+    ticket.validate(&expected)?;
+    let pinned = root.join("ticket.json");
+    if pinned.try_exists()? {
+        ensure!(
+            read_review_input::<Ticket>(&pinned)? == ticket,
+            "The ticket snapshot is already pinned for this run"
+        );
+    } else {
+        atomic(&pinned, &ticket)?;
+    }
+    Ok(())
 }
 
 fn capture_patch(base: &str, head: &str) -> Result<Vec<u8>> {
@@ -436,27 +506,33 @@ impl Run {
             MAX_PLAN,
         )?)?)
     }
-    fn review_draft(&self, prompt: &str) -> Result<Value> {
+    fn review_draft(&self) -> Result<Value> {
         let previous = self.plan_path().exists().then(|| self.plan()).transpose()?;
         let dir = self.evidence()?;
         let draft_path = dir.join("plan-draft.json");
+        let ticket: Ticket = read_review_input(&self.root.join("ticket.json"))
+            .context("No pinned ticket brief for this run")?;
+        ensure!(
+            read_review_input::<Ticket>(&dir.join("ticket.json"))? == ticket,
+            "Planning must not modify the pinned ticket brief"
+        );
         let expected = if let Some(previous) = &previous {
             let checks_path = dir.join("plan-checks.json");
             ensure!(
                 fs::symlink_metadata(&checks_path)?.is_file()
                     && from_file::<Value>(&checks_path)? == previous.review
-                    && read_plan(&dir.join("plan.json"))? == previous.draft,
+                    && read_review_input::<Draft>(&dir.join("plan.json"))? == previous.draft,
                 "Planning must not modify the previous reviewed plan or checks"
             );
-            &b"?? review-evidence/plan-checks.json\0?? review-evidence/plan-draft.json\0?? review-evidence/plan.json\0"[..]
+            &b"?? review-evidence/plan-checks.json\0?? review-evidence/plan-draft.json\0?? review-evidence/plan.json\0?? review-evidence/ticket.json\0"[..]
         } else {
-            &b"?? review-evidence/plan-draft.json\0"[..]
+            &b"?? review-evidence/plan-draft.json\0?? review-evidence/ticket.json\0"[..]
         };
         check_plan_worktree(&self.opts.base, expected)?;
-        let draft = read_plan(&draft_path)?;
+        let draft: Draft = read_review_input(&draft_path)?;
         draft.validate()?;
         let review =
-            self.plan_review(prompt, &draft, previous.as_ref().map(|plan| &plan.review))?;
+            self.plan_review(&ticket, &draft, previous.as_ref().map(|plan| &plan.review))?;
         let mut automatic_revisions = previous.as_ref().map_or(0, |p| p.automatic_revisions);
         let automatic = matches!(review["verdict"].as_str(), Some("revise" | "error"))
             && automatic_revisions < PLAN_REWORK_LIMIT;
@@ -478,7 +554,12 @@ impl Run {
             json!({"response.plan":format!("{} — {}", self.review_url("plan"), plan.review["summary"].as_str().unwrap_or_default()), "plan_route":if automatic {"revise"} else {"human"}}),
         )
     }
-    fn plan_review(&self, ticket: &str, draft: &Draft, previous: Option<&Value>) -> Result<Value> {
+    fn plan_review(
+        &self,
+        ticket: &Ticket,
+        draft: &Draft,
+        previous: Option<&Value>,
+    ) -> Result<Value> {
         #[derive(Deserialize, Serialize)]
         struct Finding {
             severity: String,
@@ -602,10 +683,11 @@ impl Run {
             .iter()
             .filter(|g| !scoped || state.eligible.contains(&g.key))
             .collect();
-        let input = format!(
-            "{prompt}\n\nPinned implementation input:\n{}",
-            json!({"approved_plan":plan,"review_feedback":groups})
-        );
+        let mut evidence = json!({"approved_plan":plan,"review_feedback":groups});
+        if self.opts.stage == Stage::CiRework {
+            evidence["ci_feedback"] = publication::feedback(self)?;
+        }
+        let input = format!("{prompt}\n\nPinned implementation input:\n{evidence}");
         let verification = self.call(Some(&self.cwd), true, &input, None, MAX_PLAN)?;
         ensure!(
             head()? == state.head,
@@ -692,7 +774,7 @@ impl Run {
             "The checkout already tracks the reserved review-evidence directory"
         );
         if self.opts.stage == Stage::ReviewPlan {
-            return self.review_draft(prompt);
+            return self.review_draft();
         }
         let plan = self.plan()?;
         let mut state = self.revision_state(&plan.number.to_string())?;
@@ -710,11 +792,14 @@ impl Run {
                 &json!({"schema_version":1,"base":self.opts.base,"head":state.head}),
             )?;
             return Ok(
-                json!({"response.approved":format!("Approved exact commit {}. Nothing was pushed.", state.head), "approved_head":state.head}),
+                json!({"response.approved":format!("Approved exact commit {} for publication.", state.head), "approved_head":state.head}),
             );
         }
         if self.opts.stage == Stage::CodeReview {
             return review::run(self, &text, state);
+        }
+        if self.opts.stage == Stage::RouteCi {
+            return publication::route(self, state);
         }
         self.implementation(prompt, &text, state)
     }
@@ -724,6 +809,10 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Operation::Checkout => serve(|_| {
             checkout::prepare()?;
+            Ok(json!({}))
+        }),
+        Operation::PinTicket => serve(|_| {
+            pin_ticket()?;
             Ok(json!({}))
         }),
         Operation::Stage(opts) => run_stage(opts),
@@ -751,9 +840,7 @@ fn workspace() -> Result<(PathBuf, PathBuf)> {
     Ok((cwd, workspaces))
 }
 
-fn run_stage(mut opts: Options) -> Result<()> {
-    opts.base = env::var("FACTORY_GIT_SHA").context("FACTORY_GIT_SHA is required")?;
-    ensure!(sha(&opts.base), "Invalid pinned base commit");
+fn stage_workspace() -> Result<(PathBuf, PathBuf)> {
     let (cwd, _) = workspace()?;
     ensure!(
         git(&["rev-parse", "--show-toplevel"])?
@@ -762,6 +849,13 @@ fn run_stage(mut opts: Options) -> Result<()> {
     );
     let root = PathBuf::from(git(&["rev-parse", "--absolute-git-dir"])?).join("fabro-review-stage");
     fs::create_dir_all(&root)?;
+    Ok((cwd, root))
+}
+
+fn run_stage(mut opts: Options) -> Result<()> {
+    opts.base = env::var("FACTORY_GIT_SHA").context("FACTORY_GIT_SHA is required")?;
+    ensure!(sha(&opts.base), "Invalid pinned base commit");
+    let (cwd, root) = stage_workspace()?;
     let run = Run { root, opts, cwd };
     serve(|prompt| run.execute(prompt))
 }
