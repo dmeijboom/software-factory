@@ -2,7 +2,7 @@
 
 let
   preview = pkgs.replaceVars ./fabro/plan-preview.fabro.in {
-    codexAcp = "env PATH=${tools}/bin:/usr/bin:/bin ${tools}/bin/codex-acp";
+    planAgent = "env PATH=${tools}/bin:/usr/bin:/bin /bin/bash ${./fabro/plan-checkout.sh} ${tools}/bin/codex-acp";
     validatePlan = "env PATH=${tools}/bin:/usr/bin:/bin /bin/bash ${./fabro/validate-plan.sh}";
   };
   review = pkgs.replaceVars ./fabro/code-review.fabro.in {

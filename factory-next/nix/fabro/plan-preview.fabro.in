@@ -1,9 +1,9 @@
 digraph PlanPreview {
   start [shape=Mdiamond]
   plan [label="Draft a plan with Codex", backend="acp", goal_gate=true, max_retries=0,
-    acp.command="INITIAL_AGENT_MODE=workspace-write @codexAcp@", prompt="@plan-preview.md"]
+    acp.command="@planAgent@", prompt="@plan-preview.md"]
   validate [shape=parallelogram, label="Validate the plan artifact", goal_gate=true,
-    script="@validatePlan@ {{ inputs.repo_base }}"]
+    script="@validatePlan@"]
   review [shape=hexagon, label="Read the plan artifact, then approve or reject it", goal_gate=true]
   reject [shape=parallelogram, label="Plan rejected", goal_gate=true, script="exit 1"]
   done [shape=Msquare]

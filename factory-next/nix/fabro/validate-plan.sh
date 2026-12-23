@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-[[ $(git rev-parse --verify HEAD) == "$1" && $(git status --porcelain --untracked-files=all) == '?? review-evidence/plan.json' ]] || {
+[[ $(git rev-parse --verify HEAD) == "${FACTORY_GIT_SHA:?Expected exact commit from the run environment}" && $(git status --porcelain --untracked-files=all) == '?? review-evidence/plan.json' ]] || {
     echo 'Planning must leave the starting commit and all files except the plan unchanged.' >&2
     exit 1
 }

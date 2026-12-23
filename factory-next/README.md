@@ -25,4 +25,10 @@ The room loads recent runs from Fabro's REST API, then listens to Fabro's global
 
 The [plan workflow](nix/fabro/plan-preview.fabro.in) uses Codex ACP and captures `review-evidence/plan.json`. The [code-review workflow](nix/fabro/code-review.toml) compares the checked-out commit with its merge base against `origin/HEAD`. It captures the exact base and head commit IDs in `revision.json` and the complete Git patch, including binary changes, in `revision.diff`. The capture stage uses Bash, Git, and `jq`; it fails rather than truncating a patch over 8 MiB. Both artifacts must come from the same Fabro stage attempt.
 
+### Plan checkout on the Local Fabro runner
+
+For the deployed Fabro 0.254.0 manifest API, submit a unique `run_id` and set `cwd` to `/var/lib/fabro/workspaces/<run_id>` (`$FABRO_HOME/workspaces/<run_id>`). In the bundled workflow TOML, set `run.environment.env.FACTORY_GIT_URL` to the clean GitHub HTTPS origin and `run.environment.env.FACTORY_GIT_SHA` to the exact 40-character commit. The manifest's `git.origin_url` and `git.sha` must describe the same repository and commit so Fabro can scope its GitHub App token. Pass these as TOML string values, not substitutions into shell commands.
+
+Fabro's plan stage clones into the new workspace, checks out that exact commit, and starts Codex ACP without the checkout token. For a surviving matching checkout it leaves the worktree untouched; Fabro owns resume and checkpoint state. If that checkout disappears, the run's adjacent checkout marker prevents a silent re-clone. Use a new run ID and workspace to start fresh. This plan workflow does not push a branch or open a PR.
+
 Run `cargo test --locked` from this directory. Mermaid and Inter are bundled locally; license notices are in `src/assets/`.

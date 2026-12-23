@@ -17,5 +17,9 @@ enabled = false
 [run.artifacts]
 include = ["review-evidence/**"]
 
-[run.inputs]
-repo_base = ""
+[run.environment.env]
+FACTORY_GIT_URL = ""
+FACTORY_GIT_SHA = ""
+
+[run.integrations.github.permissions]
+contents = "read"
