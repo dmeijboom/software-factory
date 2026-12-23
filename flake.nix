@@ -69,7 +69,6 @@
           };
           factory-next-workflows = import ./factory-next/nix/workflows.nix {
             inherit pkgs;
-            factoryNext = factory-next;
             tools = fabro-runner;
           };
           software-factory = buildCli "software-factory" {
@@ -90,8 +89,6 @@
               fileset = pkgs.lib.fileset.unions [
                 ./factory-next/Cargo.toml
                 ./factory-next/Cargo.lock
-                ./factory-next/checks.json
-                ./factory-next/prompts
                 ./factory-next/src
               ];
             };

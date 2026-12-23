@@ -6,74 +6,24 @@ use axum::{
     response::{Html, IntoResponse},
     routing::get,
 };
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use maud::{DOCTYPE, html};
 mod markdown;
 mod routes {
     pub(crate) mod plans;
-    pub(crate) mod revisions;
 }
-mod workflow;
-
-const MAX_PLAN: usize = 64 * 1024;
-const ID_LENGTH: usize = 32;
 
 #[derive(Parser)]
 struct Args {
     #[arg(long, default_value = "127.0.0.1:8411")]
     bind: SocketAddr,
     #[arg(long)]
-    workflow_artifacts: Option<PathBuf>,
-    #[arg(long)]
-    legacy_plans: Option<PathBuf>,
-    #[arg(long)]
-    artifact_reader: Option<PathBuf>,
-    #[arg(long)]
-    fabro_plan_reader: Option<PathBuf>,
-    #[command(subcommand)]
-    command: Option<Command>,
+    fabro_plan_reader: PathBuf,
 }
 
-#[derive(Subcommand)]
-enum Command {
-    /// Execute a stage of the local Fabro workflow.
-    Workflow(workflow::Options),
-}
-
-#[derive(Clone)]
-struct Plans {
-    root: PathBuf,
-    legacy: Option<PathBuf>,
-    artifact_reader: Option<PathBuf>,
-    fabro_plan_reader: Option<PathBuf>,
-}
-
-impl Plans {
-    async fn read_artifact(
-        &self,
-        kind: &'static str,
-        id: &str,
-        limit: usize,
-    ) -> Result<Option<Vec<u8>>, StatusCode> {
-        if !valid_id(id) {
-            return Err(StatusCode::NOT_FOUND);
-        }
-        let path = self.root.join(kind).join(format!("{id}.json"));
-        match tokio::fs::read(path).await {
-            Ok(bytes) if bytes.len() <= limit => return Ok(Some(bytes)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            _ => return Err(StatusCode::INTERNAL_SERVER_ERROR),
-        }
-        let Some(reader) = self.artifact_reader.clone() else {
-            return Ok(None);
-        };
-        read_with_helper(reader, [kind.to_owned(), id.to_owned()], limit).await
-    }
-}
-
-async fn read_with_helper<const N: usize>(
+async fn read_with_helper(
     reader: PathBuf,
-    args: [String; N],
+    run: String,
     limit: usize,
 ) -> Result<Option<Vec<u8>>, StatusCode> {
     use std::{
@@ -83,7 +33,7 @@ async fn read_with_helper<const N: usize>(
     tokio::task::spawn_blocking(move || {
         let unavailable = |_| StatusCode::BAD_GATEWAY;
         let mut child = Command::new(reader)
-            .args(args)
+            .arg(run)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -112,22 +62,11 @@ async fn read_with_helper<const N: usize>(
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> std::io::Result<()> {
     let args = Args::parse();
-    if let Some(Command::Workflow(options)) = args.command {
-        return workflow::serve(options);
-    }
-    let state = Plans {
-        root: args
-            .workflow_artifacts
-            .ok_or_else(|| anyhow::anyhow!("--workflow-artifacts is required for the viewer"))?,
-        legacy: args.legacy_plans,
-        artifact_reader: args.artifact_reader,
-        fabro_plan_reader: args.fabro_plan_reader,
-    };
     let local = SocketAddr::from(([127, 0, 0, 1], args.bind.port()));
     let listener = tokio::net::TcpListener::bind(args.bind).await?;
-    let app = viewer().with_state(state);
+    let app = viewer().with_state(args.fabro_plan_reader);
     eprintln!("Factory Next listening at {}", args.bind);
     if args.bind == local {
         axum::serve(listener, app).await?;
@@ -141,11 +80,10 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn viewer() -> Router<Plans> {
+fn viewer() -> Router<PathBuf> {
     Router::new()
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .merge(routes::plans::router())
-        .merge(routes::revisions::router())
         .route(
             "/plan.css",
             get(|| async {
@@ -174,45 +112,8 @@ fn viewer() -> Router<Plans> {
         )
 }
 
-fn asset(mime: &'static str, source: &'static str) -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, mime)], source)
-}
-
 fn javascript(source: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript")], source)
-}
-
-#[derive(PartialEq, serde::Deserialize, serde::Serialize)]
-struct Draft {
-    title: Option<String>,
-    markdown: String,
-}
-
-impl Draft {
-    fn validate(&mut self) -> Result<(), &'static str> {
-        if self.markdown.trim().is_empty() {
-            return Err("Markdown must not be empty");
-        }
-        if self.markdown.len() > MAX_PLAN {
-            return Err("Markdown must not exceed 64 KiB");
-        }
-        if let Some(title) = &mut self.title {
-            if title.trim().is_empty()
-                || title.chars().count() > 200
-                || title
-                    .chars()
-                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-            {
-                return Err("Title must be one nonempty line of at most 200 characters");
-            }
-            *title = title.trim().to_owned();
-        }
-        Ok(())
-    }
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() == ID_LENGTH && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 fn page(title: &str, body: maud::Markup, scripts: &[&str]) -> axum::response::Response {
@@ -245,41 +146,28 @@ fn page(title: &str, body: maud::Markup, scripts: &[&str]) -> axum::response::Re
 
 #[cfg(test)]
 mod tests {
-    use axum::{
-        body::{Body, to_bytes},
-        http::Request,
-    };
+    use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 
     use super::*;
 
     #[tokio::test]
-    async fn viewer_renders_a_workflow_artifact() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = Plans {
-            root: dir.path().to_owned(),
-            legacy: None,
-            artifact_reader: None,
-            fabro_plan_reader: None,
-        };
-        let network = viewer().with_state(state);
-        let id = "a".repeat(ID_LENGTH);
-        let path = format!("/plans/{id}");
-        let plans = dir.path().join("plans");
-        std::fs::create_dir(&plans).unwrap();
-        std::fs::write(plans.join(format!("{id}.json")), r###"{"title":"A typed title","markdown":"# Keep this heading in the body\n\n## TL;DR\n\n<script>alert(1)</script>"}"###).unwrap();
-        let page = network
-            .oneshot(Request::get(path).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(page.status(), StatusCode::OK);
-        assert_eq!(page.headers()[header::REFERRER_POLICY], "no-referrer");
-        let body = to_bytes(page.into_body(), 4096).await.unwrap();
-        let html = std::str::from_utf8(&body).unwrap();
-        assert!(html.contains("<title>A typed title · Factory Next</title>"));
-        assert!(html.contains("<h1>Keep this heading in the body</h1>"));
-        assert!(html.contains("<h2>TL;DR</h2>"));
-        assert!(html.contains("&lt;script&gt;"));
-        assert!(!html.contains("<script>alert"));
+    async fn review_pages_have_no_filesystem_fallback() {
+        let app = viewer().with_state(PathBuf::from("/dev/null/fabro-api-reader"));
+        for (path, expected) in [
+            ("/plans/example", StatusCode::NOT_FOUND),
+            ("/revisions/example", StatusCode::NOT_FOUND),
+            (
+                "/runs/01ARZ3NDEKTSV4RRFFQ69G5FAV/plan",
+                StatusCode::BAD_GATEWAY,
+            ),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{path}");
+        }
     }
 }

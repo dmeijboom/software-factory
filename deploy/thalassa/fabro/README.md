@@ -8,7 +8,7 @@
 
 The VM's [cloud-init](cloud-init.yaml) installs Debian host services (Nix, Nginx, Certbot) and allows key-only SSH. It takes an administrator public key in place of `@admin_key@`. Once VM provisioning completes, attach the VM to the load balancer's target groups. The SSH bootstrap listener is restricted to the administrator's source address; remove it when a private management path is available.
 
-Copy this directory plus `flake.nix`, `flake.lock`, `factory-next/nix/fabro-tools.nix` and `factory-next/nix/codex-acp/` to the VM in the same layout. Run `sudo bash deploy/thalassa/fabro/install.sh` to build the pinned `fabro-runner` flake package and start the service. Fabro, Codex ACP, bubblewrap, and Git come from Nix; the package shares its pins with the existing Factory Next devenv.
+Copy this directory plus `flake.nix`, `flake.lock`, `factory-next/nix/fabro-tools.nix` and `factory-next/nix/codex-acp/` to the VM in the same layout. Run `sudo bash deploy/thalassa/fabro/install.sh` to build the pinned `fabro-runner` flake package and start the service. Fabro, Codex ACP, bubblewrap, and Git come from Nix.
 
 When public DNS resolves to the load balancer, run `sudo bash deploy/thalassa/fabro/enable-tls.sh <acme-email>`. It issues a webroot certificate and enables automatic renewal and Nginx reloads. Confirm HTTPS, confirm an unauthenticated API request is rejected, and run a workflow with a dev token before cutover. The token is in the root-owned `/etc/fabro/server.env`; do not commit it or put it in logs. The Fabro service account needs a dedicated Codex login before inference can be verified.
 
@@ -18,8 +18,8 @@ Fabro uses the enterprise-owned `brainhive-fabro` App, not a personal `gh` login
 
 For workflows, request only the GitHub permissions the workflow needs in `[run.integrations.github.permissions]`. On this version, `local` shell command stages strip `GITHUB_TOKEN` even when explicitly supplied. ACP stages receive the scoped installation token at process launch. Use an ACP stage for authenticated Git operations and invoke Nix tools by absolute path (for example `/opt/fabro-runner/bin/git`), since the login shell may reset `PATH`. A VM ACP smoke test verified a private read in `brainpodnl` and a temporary branch push, exact SHA, and deletion in `brainhivenl`. No default branch was modified.
 
-## Factory Next cutover
+## Factory Next
 
-Copy the Factory Next sources, prompts, manifest and Nix files along with this deployment directory. From that checkout on the VM run `sudo bash deploy/thalassa/fabro/install-factory-next.sh`. It installs the pinned workflow bundle and SSH helper. The helper submits runs to Fabro's loopback API and serves only named plan and revision artifacts to the dev host over SSH. It keeps an isolated worktree per run, including unpushed commits from the submitted Git bundle.
+Run `sudo bash deploy/thalassa/fabro/install-factory-next.sh` on the VM from this checkout to build the plan workflow bundle and runner. Authorize Codex with `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth`.
 
-Run `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth` on the VM to authorize Codex. The local devenv starts only the viewer. The retired `.devenv/fabro` state has been removed; the separate legacy Factory Next plan store is unaffected.
+The Factory Next viewer reads plan artifacts through the Fabro HTTPS API.

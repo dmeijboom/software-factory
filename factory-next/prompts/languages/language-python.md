@@ -1,3 +1,0 @@
-Review the Python source and stub changes listed in `changed_paths`, including tests. Use the pinned checkout to inspect affected callers, tests, and project configuration. Respect the project's declared Python versions and type-checker settings. For deletions, look for concrete breakage in surviving code.
-
-Prioritize Python correctness: shared mutable defaults or state, late-bound closures, iterator exhaustion, exception and context-manager behavior, resource lifetime, async blocking or cancellation, and type annotations or stubs that misrepresent runtime behavior. Flag test gaps only when they leave a concrete material regression uncovered. Omit formatting and style preferences.
