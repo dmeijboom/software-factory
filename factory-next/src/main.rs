@@ -1,5 +1,6 @@
 use std::{net::SocketAddr, path::PathBuf};
 
+use anyhow::Context;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},
@@ -7,9 +8,10 @@ use axum::{
     response::{Html, IntoResponse},
     routing::{get, post},
 };
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use maud::{DOCTYPE, html};
-use software_factory::render_plan_markdown;
+mod markdown;
+mod submit_tool;
 
 const MAX_PLAN: usize = 64 * 1024;
 const ID_LENGTH: usize = 32;
@@ -21,7 +23,15 @@ struct Args {
     #[arg(long, default_value = "http://127.0.0.1:8411")]
     origin: String,
     #[arg(long)]
-    store: PathBuf,
+    store: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Serve the planner’s MCP submission tool over stdio.
+    SubmitTool { staging_path: PathBuf },
 }
 
 #[derive(Clone)]
@@ -33,9 +43,19 @@ struct Plans {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    tokio::fs::create_dir_all(&args.store).await?;
+    if let Some(Command::SubmitTool { staging_path }) = args.command {
+        return submit_tool::serve(
+            &staging_path,
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+        );
+    }
+    let store = args
+        .store
+        .context("--store is required when serving HTTP")?;
+    tokio::fs::create_dir_all(&store).await?;
     let state = Plans {
-        root: args.store,
+        root: store,
         origin: args.origin.trim_end_matches('/').to_owned(),
     };
     let local = SocketAddr::from(([127, 0, 0, 1], args.bind.port()));
@@ -68,7 +88,7 @@ fn viewer() -> Router<Plans> {
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "text/css")],
-                    include_str!("../assets/plan-next.css"),
+                    include_str!("assets/plan-next.css"),
                 )
             }),
         )
@@ -77,17 +97,17 @@ fn viewer() -> Router<Plans> {
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "font/woff2")],
-                    include_bytes!("../assets/inter-latin.woff2").as_slice(),
+                    include_bytes!("assets/inter-latin.woff2").as_slice(),
                 )
             }),
         )
         .route(
             "/mermaid.js",
-            get(|| async { javascript(include_str!("../assets/mermaid.min.js")) }),
+            get(|| async { javascript(include_str!("assets/mermaid.min.js")) }),
         )
         .route(
             "/diagrams.js",
-            get(|| async { javascript(include_str!("../assets/diagrams.js")) }),
+            get(|| async { javascript(include_str!("assets/diagrams.js")) }),
         )
 }
 
@@ -95,10 +115,33 @@ fn javascript(source: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript")], source)
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(PartialEq, serde::Deserialize, serde::Serialize)]
 struct Draft {
     title: Option<String>,
     markdown: String,
+}
+
+impl Draft {
+    fn validate(&mut self) -> Result<(), &'static str> {
+        if self.markdown.trim().is_empty() {
+            return Err("Markdown must not be empty");
+        }
+        if self.markdown.len() > MAX_PLAN {
+            return Err("Markdown must not exceed 64 KiB");
+        }
+        if let Some(title) = &mut self.title {
+            if title.trim().is_empty()
+                || title.chars().count() > 200
+                || title
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            {
+                return Err("Title must be one nonempty line of at most 200 characters");
+            }
+            *title = title.trim().to_owned();
+        }
+        Ok(())
+    }
 }
 
 async fn publish(
@@ -108,18 +151,7 @@ async fn publish(
     if draft.markdown.len() > MAX_PLAN {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
-    if draft.markdown.trim().is_empty() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    if let Some(title) = &mut draft.title {
-        if title.trim().is_empty()
-            || title.chars().count() > 200
-            || title.chars().any(char::is_control)
-        {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        *title = title.trim().to_owned();
-    }
+    draft.validate().map_err(|_| StatusCode::BAD_REQUEST)?;
     let id = tokio::task::spawn_blocking(move || {
         let mut file = tempfile::Builder::new()
             .prefix("")
@@ -197,7 +229,7 @@ async fn view_plan(
             .filter(|(title, _)| !title.is_empty())
             .unwrap_or(("Plan review", &draft.markdown))
     };
-    let (body, diagrams) = render_plan_markdown(markdown);
+    let (body, diagrams) = markdown::render(markdown);
     let page = html! {
         (DOCTYPE)
         html lang="en" {

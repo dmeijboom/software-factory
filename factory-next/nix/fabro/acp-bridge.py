@@ -13,71 +13,6 @@ from pathlib import Path
 LOCAL_API = "http://127.0.0.1:8411/api/plans"
 PLAN_URL = re.compile(r"https?://[^\s/)]+/plans/([A-Za-z0-9]{32})")
 MAX_PLAN = 64 * 1024
-TOOL = {
-    "name": "submit_plan_draft",
-    "description": "Stage one complete plan draft for human review. Does not edit the repository.",
-    "inputSchema": {
-        "type": "object",
-        "properties": {
-            "title": {"type": "string", "minLength": 1, "maxLength": 200},
-            "markdown": {"type": "string", "minLength": 1, "maxLength": MAX_PLAN},
-        },
-        "required": ["title", "markdown"],
-        "additionalProperties": False,
-    },
-}
-
-
-def validated_draft(draft):
-    if not isinstance(draft, dict) or set(draft) != {"title", "markdown"}:
-        raise ValueError("Submit exactly title and markdown")
-    title, body = draft["title"], draft["markdown"]
-    if not isinstance(title, str) or not title.strip() or len(title) > 200 or any(ord(char) < 32 or ord(char) == 127 for char in title) or len(title.splitlines()) != 1:
-        raise ValueError("Title must be one nonempty line of at most 200 characters")
-    if not isinstance(body, str) or not body.strip():
-        raise ValueError("Markdown must not be empty")
-    if len(body.encode()) > MAX_PLAN:
-        raise ValueError("Plan must not exceed 64 KiB")
-    return {"title": title.strip(), "markdown": body}
-
-
-def submit_draft(path, draft):
-    draft = validated_draft(draft)
-    try:
-        with path.open("x", encoding="utf-8") as file:
-            json.dump(draft, file, ensure_ascii=False)
-    except FileExistsError:
-        if json.loads(path.read_text(encoding="utf-8")) != draft:
-            raise ValueError("A different draft was already staged for this turn")
-
-
-def serve_submission(path):
-    for line in sys.stdin:
-        request = json.loads(line)
-        if "id" not in request:
-            continue
-        method = request.get("method")
-        params = request.get("params", {})
-        response = {"jsonrpc": "2.0", "id": request["id"]}
-        if method == "initialize":
-            response["result"] = {
-                "protocolVersion": params.get("protocolVersion", "2025-03-26"),
-                "serverInfo": {"name": "factory_plan", "version": "1"},
-                "capabilities": {"tools": {}},
-            }
-        elif method == "tools/list":
-            response["result"] = {"tools": [TOOL]}
-        elif method == "tools/call" and params.get("name") == TOOL["name"]:
-            try:
-                submit_draft(path, params.get("arguments"))
-                response["result"] = {"content": [{"type": "text", "text": "Draft staged. End the turn without resubmitting it in chat."}]}
-            except (OSError, ValueError) as error:
-                response["result"] = {"isError": True, "content": [{"type": "text", "text": str(error)}]}
-        else:
-            response["error"] = {"code": -32601, "message": "Method not found"}
-        send(response)
-
-
 def read_handoff(path, base):
     if not path.exists():
         return None
@@ -108,7 +43,7 @@ def publish_draft(staged, handoff, base):
 
 def call_viewer(request):
     with urllib.request.urlopen(request, timeout=5) as response:
-        return response.read(MAX_PLAN + 1).decode()
+        return response.read(MAX_PLAN + 1024).decode()
 
 
 ADR_PATHS = ("ADR.md", "adr", "adrs", "docs/adr", "docs/adrs", "docs/architecture/decisions", "docs/decisions")
@@ -188,7 +123,7 @@ def send(message, stream=sys.stdout):
     stream.flush()
 
 
-def relay(agent, mode, base, cwd, handoff):
+def relay(agent, mode, base, cwd, handoff, submit_tool):
     prompt_id = None
     session_id = None
     chunks = []
@@ -208,8 +143,8 @@ def relay(agent, mode, base, cwd, handoff):
                         message["params"]["mcpServers"] = []
                     else:
                         message["params"].setdefault("mcpServers", []).append({
-                            "name": "factory_plan", "command": sys.executable,
-                            "args": [__file__, "submit", str(staged)], "env": [],
+                            "name": "factory_plan", "command": submit_tool,
+                            "args": ["submit-tool", str(staged)], "env": [],
                         })
                 if message.get("method") == "session/prompt" and prompt_id is None:
                     prompt_id = message["id"]
@@ -270,23 +205,19 @@ def relay(agent, mode, base, cwd, handoff):
 
 
 if __name__ == "__main__":
-    mode, *args = sys.argv[1:]
-    if mode == "submit":
-        serve_submission(Path(args[0]))
-    else:
-        base, run_key, *command = args
-        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
-            sys.exit("Invalid pinned Git base for plan workflow")
-        if not re.fullmatch(r"[0-9a-f]{32}", run_key):
-            sys.exit("Invalid plan handoff ID")
-        if mode == "draft" and git("rev-parse", "--verify", "HEAD").decode().strip() != base:
-            sys.exit("The planning worktree HEAD moved; start a new run to use its new base")
-        handoffs = Path(os.environ["FABRO_HOME"]) / "plan-handoffs"
-        handoffs.mkdir(mode=0o700, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="fabro-plan-stage-") as stage_cwd:
-            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as agent:
-                try:
-                    relay(agent, mode, base, Path(stage_cwd), handoffs / f"{run_key}.json")
-                finally:
-                    if agent.poll() is None:
-                        agent.terminate()
+    mode, base, run_key, submit_tool, *command = sys.argv[1:]
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
+        sys.exit("Invalid pinned Git base for plan workflow")
+    if not re.fullmatch(r"[0-9a-f]{32}", run_key):
+        sys.exit("Invalid plan handoff ID")
+    if mode == "draft" and git("rev-parse", "--verify", "HEAD").decode().strip() != base:
+        sys.exit("The planning worktree HEAD moved; start a new run to use its new base")
+    handoffs = Path(os.environ["FABRO_HOME"]) / "plan-handoffs"
+    handoffs.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="fabro-plan-stage-") as stage_cwd:
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as agent:
+            try:
+                relay(agent, mode, base, Path(stage_cwd), handoffs / f"{run_key}.json", submit_tool)
+            finally:
+                if agent.poll() is None:
+                    agent.terminate()

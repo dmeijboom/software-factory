@@ -1,4 +1,4 @@
-{ config, pkgs }:
+{ config, pkgs, listen }:
 
 let
   inherit (pkgs) lib stdenv;
@@ -20,11 +20,8 @@ let
   supported = builtins.hasAttr platform releases;
   release = releases.${platform};
   fabroEndpoint = ''
-    fabro_host=127.0.0.1
-    if [ "$(hostname -s)" = dev-01 ]; then
-      fabro_host=dev-01.brain.hive
-    fi
-    fabro_origin="http://$fabro_host:8410"
+    ${listen.selectHost}
+    fabro_origin="http://$review_host:8410"
   '';
   codexAcp = pkgs.buildNpmPackage {
     pname = "codex-acp";
@@ -56,7 +53,8 @@ let
   '';
   planGraph = pkgs.replaceVars ./fabro/plan.fabro.in {
     python = "${pkgs.python314}/bin/python3";
-    viewer = ./fabro/plan-viewer.py;
+    viewer = ./fabro/acp-bridge.py;
+    submitTool = lib.escapeShellArg "${config.devenv.root}/target/debug/factory-next";
     codexAcp = "${codexAcp}/bin/codex-acp";
   };
   planWorkflow = pkgs.runCommand "fabro-plan-workflow" { } ''
@@ -65,8 +63,8 @@ let
     cp ${./fabro/plan.toml} "$out/plan.toml"
     cp ${./fabro/plan.md} "$out/plan.md"
     cp ${./fabro/plan-checks.md} "$out/plan-checks.md"
-    cp ${../src/prompts/adr-review.md} "$out/adr-review.md"
-    cp ${../src/prompts/check-output.md} "$out/check-output.md"
+    cp ${../prompts/adr-review.md} "$out/adr-review.md"
+    cp ${../prompts/check-output.md} "$out/check-output.md"
   '';
 in
 {
@@ -108,15 +106,8 @@ in
       umask 077
       mkdir -p "$FABRO_HOME"
       ${fabroEndpoint}
-      fabro_addr="$fabro_host"
-      if [ "$fabro_host" = dev-01.brain.hive ]; then
-        fabro_addr=$(getent ahostsv4 "$fabro_host" | awk 'NR == 1 { print $1 }')
-        if [ -z "$fabro_addr" ] || ! ip -o -4 addr show dev wt0 | awk -v addr="$fabro_addr" 'split($4, ip, "/") && ip[1] == addr { found=1 } END { exit !found }'; then
-          echo "Could not resolve $fabro_host to this host's NetBird interface." >&2
-          exit 1
-        fi
-      fi
-      sed -e "s|@listen@|$fabro_addr:8410|g" -e "s|@origin@|$fabro_origin|g" \
+      ${listen.resolveBind}
+      sed -e "s|@listen@|$review_addr:8410|g" -e "s|@origin@|$fabro_origin|g" \
         ${./fabro/server.toml} > "$FABRO_HOME/managed-server.toml"
       if [ ! -s "$FABRO_HOME/server.env" ]; then
         python3 -c 'import secrets; print("SESSION_SECRET=" + secrets.token_hex(32)); print("FABRO_DEV_TOKEN=fabro_dev_" + secrets.token_hex(32))' > "$FABRO_HOME/server.env.tmp"

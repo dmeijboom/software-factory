@@ -1,1 +1,2 @@
-src/assets/mermaid.min.js -diff
+factory/src/assets/mermaid.min.js -diff
+factory-next/src/assets/mermaid.min.js -diff

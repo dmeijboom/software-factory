@@ -21,7 +21,6 @@ mod web;
 mod workflow;
 
 pub use factory_cli::run_factory;
-pub use markdown::render as render_plan_markdown;
 pub use review_cli::run_standalone;
 
 #[cfg(test)]
