@@ -11,6 +11,18 @@ import urllib.request
 LOCAL_API = "http://127.0.0.1:8411/api/plans"
 LINK = re.compile(r"(?m)^  > (https?://[^\s/)]+/plans/([A-Za-z0-9]{32}))$")
 MAX_PLAN = 64 * 1024
+PLAN_START = re.compile(r"(?m)^(?:# [^\r\n]+\r?\n[ \t\r\n]*)?## TL;DR[ \t]*\r?$")
+
+
+def plan_markdown(response):
+    start = PLAN_START.search(response)
+    if not start:
+        raise ValueError("draft is missing its required ## TL;DR heading")
+    plan = response[start.start():].strip()
+    prefix = response[:start.start()].rstrip().splitlines()
+    if prefix and prefix[-1].strip() in ("```markdown", "```md", "```") and plan.endswith("\n```"):
+        plan = plan.removesuffix("\n```").rstrip()
+    return plan
 
 
 def call_viewer(request):
@@ -166,7 +178,7 @@ def relay(agent, mode, base, reviewer_cwd):
                     else:
                         if not complete:
                             raise ValueError("empty or oversized plan")
-                        payload = json.dumps({"markdown": response}, ensure_ascii=False).encode()
+                        payload = json.dumps({"markdown": plan_markdown(response)}, ensure_ascii=False).encode()
                         reply = call_viewer(urllib.request.Request(LOCAL_API, data=payload, headers={"Content-Type": "application/json"})).strip()
                         if not re.fullmatch(r"https?://[^\s/)]+/plans/[A-Za-z0-9]{32}", reply):
                             raise ValueError("unexpected plan URL")

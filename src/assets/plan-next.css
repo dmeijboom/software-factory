@@ -1,6 +1,13 @@
+/* Inter Latin variable font from Google Fonts (v21); see inter.LICENSE. */
+@font-face {
+  font-family: Inter;
+  src: url("/inter-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+}
 :root {
   color-scheme: light dark;
-  --canvas: light-dark(#f5f7fa, #14181e);
   --surface: light-dark(#fff, #1c222b);
   --text: light-dark(#202733, #e6eaf0);
   --muted: light-dark(#526174, #a5b1c2);
@@ -10,20 +17,25 @@
   --warning: light-dark(#805408, #f3cb7e);
   --warning-bg: light-dark(#fcf3dc, #3c3323);
 }
-body { margin: 0; background: var(--canvas); color: var(--text); font: 1rem/1.65 system-ui, sans-serif; }
-main { max-width: 48rem; margin: clamp(1.5rem, 5vw, 4rem) auto; padding: 0 1rem; }
-header { margin-bottom: 1.5rem; }
+body { margin: 0; background: var(--surface); color: var(--text); font: 1rem/1.65 Inter, system-ui, sans-serif; }
+main { max-width: 56rem; margin: clamp(1.75rem, 6vw, 5rem) auto; padding: 0 clamp(1.15rem, 5vw, 3rem); }
+header { border-bottom: 1px solid var(--border); padding-bottom: 1.45rem; margin-bottom: 2.25rem; }
 header p { color: var(--muted); margin: 0; }
-header h1 { margin: .2rem 0; line-height: 1.25; }
-article { border: 1px solid var(--border); border-radius: .75rem; background: var(--surface); padding: clamp(1.1rem, 4vw, 2rem); overflow-wrap: anywhere; }
+header .kicker { font: 650 .78rem/1.5 Inter, system-ui, sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+header h1 { margin: .6rem 0 .9rem; font-size: clamp(2.35rem, 4vw, 3.25rem); font-weight: 700; line-height: 1.07; letter-spacing: -.035em; text-wrap: balance; overflow-wrap: anywhere; }
+article { font-size: clamp(1.1rem, 1.5vw, 1.125rem); overflow-wrap: anywhere; }
 article > :first-child { margin-top: 0; }
 article > :last-child { margin-bottom: 0; }
-h2, h3, h4 { line-height: 1.3; }
-h2 { margin: 2rem 0 .7rem; }
+article > :is(p, ul, ol) { max-width: 76ch; }
+h2, h3, h4 { line-height: 1.25; }
+h2 { margin: clamp(3rem, 5vw, 4.5rem) 0 .9rem; font-size: 1.45em; letter-spacing: -.02em; }
+h3 { margin: 2.5rem 0 .65rem; }
+h4 { margin: 2rem 0 .5rem; }
+code { font-size: .85em; }
 a { color: var(--link); }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
 li + li { margin-top: .35rem; }
-blockquote { margin: 1rem 0; padding: .5rem 1rem; border-inline-start: 3px solid var(--border); background: var(--inset); }
+blockquote { margin: 1.15rem 0; padding: .4rem 1rem; border-inline-start: 3px solid var(--border); background: var(--inset); }
 blockquote.markdown-alert-warning { border-color: var(--warning); background: var(--warning-bg); }
 .markdown-callout-label { color: var(--warning); font-weight: 650; }
 .markdown-disclosure { border: 1px solid var(--border); border-radius: .55rem; overflow: clip; margin: 1rem 0; }
@@ -33,11 +45,15 @@ blockquote.markdown-alert-warning { border-color: var(--warning); background: va
 .markdown-disclosure[open] summary { border-bottom: 1px solid var(--border); }
 .markdown-disclosure-body { padding: .1rem .9rem; }
 .markdown-table, pre, .plan-diagram-viewport { max-width: 100%; overflow: auto; }
-table { border-collapse: collapse; width: 100%; }
-th, td { padding: .4rem .65rem; border: 1px solid var(--border); text-align: left; vertical-align: top; }
+table { border-collapse: collapse; width: 100%; font-size: 1rem; line-height: 1.55; }
+table:has(thead th:nth-child(2):last-child) { table-layout: fixed; }
+table:has(thead th:nth-child(3)) :is(th, td) { min-width: 9rem; }
+th, td { padding: .6rem .8rem; border: 1px solid var(--border); text-align: left; vertical-align: top; }
 th, pre, :not(pre) > code { background: var(--inset); }
 pre { padding: .8rem; border-radius: .4rem; }
 figure { margin: 1rem 0; }
-.plan-diagram figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: .5rem; }
+.plan-diagram figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: .5rem; font: .85rem/1.4 Inter, system-ui, sans-serif; }
+.plan-diagram button { font: inherit; color: var(--link); background: var(--surface); border: 1px solid var(--border); border-radius: .3rem; padding: .2rem .55rem; cursor: pointer; }
+.plan-diagram button:hover { background: var(--inset); }
 .plan-diagram-viewport { border: 1px solid var(--border); border-radius: .5rem; padding: .5rem; }
 .plan-diagram-viewport.is-fitted img { max-width: 100%; height: auto; }

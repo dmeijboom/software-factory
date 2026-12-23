@@ -35,7 +35,7 @@ fabro-plan /path/to/ticket.md
 
 Open the printed Fabro run URL. Codex inspects the worktree read-only and saves each draft under a separate **Factory Next** link. Fabro runs an independent Codex review of the saved draft against the ticket and ADRs from the starting Git commit. The reviewer uses Factory's ADR rules and judges whether the plan is ready, needs changes, or needs a human decision.
 
-Actionable findings or a check error send the draft back to Codex for up to five automatic revisions per run. A ready verdict, a human decision request, or an exhausted budget pauses for your review. The Fabro gate shows the plan URL and check feedback; an error is not a pass. Type feedback to revise, choose **Approve plan** to finish, or cancel to reject. Human feedback does not reset the automatic budget. Approval does not implement anything or create a review in the original Factory.
+Actionable findings or a check error send the draft back to Codex for up to five automatic revisions per run. A ready verdict, a human decision request, or an exhausted budget pauses for your review. The Fabro gate shows the plan URL and check feedback; an error is not a pass. Type feedback in the Fabro gate to request another draft, choose **Approve plan** to finish, or choose **Reject plan** to stop without approving. Fabro records the rejection as an interview answer and ends the run as failed. Human feedback does not reset the automatic budget. Approval does not implement anything or create a review in the original Factory.
 
 Fabro saves the workflow with each run. After updating the workflow, open a fresh `devenv shell` and start a new `fabro-plan` run; retrying an older run reuses its saved workflow.
 

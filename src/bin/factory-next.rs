@@ -73,6 +73,15 @@ fn viewer() -> Router<Plans> {
             }),
         )
         .route(
+            "/inter-latin.woff2",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "font/woff2")],
+                    include_bytes!("../assets/inter-latin.woff2").as_slice(),
+                )
+            }),
+        )
+        .route(
             "/mermaid.js",
             get(|| async { javascript(include_str!("../assets/mermaid.min.js")) }),
         )
@@ -158,14 +167,19 @@ async fn view_plan(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, StatusCode> {
     let source = read_plan(state, id).await?;
-    let (body, diagrams) = render_plan_markdown(&source);
+    let (title, markdown) = source
+        .split_once('\n')
+        .and_then(|(heading, markdown)| Some((heading.strip_prefix("# ")?.trim(), markdown)))
+        .filter(|(title, _)| !title.is_empty())
+        .unwrap_or(("Plan review", &source));
+    let (body, diagrams) = render_plan_markdown(markdown);
     let page = html! {
         (DOCTYPE)
         html lang="en" {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { "Plan review · Factory Next" }
+                title { (title) " · Factory Next" }
                 link rel="stylesheet" href="/plan.css";
                 @if diagrams {
                     script src="/mermaid.js" defer {} script src="/diagrams.js" defer {}
@@ -173,7 +187,11 @@ async fn view_plan(
             }
             body {
                 main {
-                    header { p { "Factory Next" } h1 { "Plan review" } p { "Approve or request changes in Fabro." } }
+                    header {
+                        p.kicker { "Factory Next · Plan review" }
+                        h1 { (title) }
+                        p { "Approve, reject, or request changes in Fabro." }
+                    }
                     article.plan-markdown { (body) }
                 }
             }
@@ -185,7 +203,7 @@ async fn view_plan(
             (header::REFERRER_POLICY, "no-referrer"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'",
+                "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'",
             ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],

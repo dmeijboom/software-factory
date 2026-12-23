@@ -16,8 +16,9 @@ digraph PlanTicket {
     prompt="@plan-checks.md"
   ]
   budget [shape=diamond, label="Automatic plan revision budget"]
-  review [shape=hexagon, label="Open the linked plan, then approve or type the changes you want", goal_gate=true]
+  review [shape=hexagon, label="Open the plan URL. Approve, reject, or type the changes you want.", goal_gate=true]
   exhausted [shape=hexagon, label="Automatic revision budget exhausted. Review the last draft and checks before deciding.", goal_gate=true]
+  reject [shape=parallelogram, label="Plan rejected by reviewer", script="echo 'Plan rejected by reviewer'; exit 1", goal_gate=true]
   done [shape=Msquare]
 
   start -> plan
@@ -28,7 +29,10 @@ digraph PlanTicket {
   budget -> plan [condition="context.internal.node_visit_count <= {{ inputs.max_automatic_revisions }}"]
   budget -> exhausted
   review -> done [label="[A] Approve plan"]
+  review -> reject [label="[R] Reject plan"]
   review -> plan [freeform=true]
   exhausted -> done [label="[A] Approve plan"]
+  exhausted -> reject [label="[R] Reject plan"]
   exhausted -> plan [freeform=true]
+  reject -> done
 }
