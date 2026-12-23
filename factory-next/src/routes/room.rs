@@ -2,7 +2,7 @@ use std::{convert::Infallible, time::Duration};
 
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{StatusCode, header},
     response::{
         Html, IntoResponse, Response, Sse,
@@ -11,6 +11,7 @@ use axum::{
     routing::get,
 };
 use maud::{Markup, html};
+use serde::Deserialize;
 
 use crate::{Fabro, fabro::Run, page};
 
@@ -22,46 +23,212 @@ pub(crate) fn router() -> Router<Fabro> {
         .route("/runs/{id}", get(detail))
 }
 
-async fn room(State(fabro): State<Fabro>) -> Response {
-    let runs = match fabro.runs().await {
-        Ok(runs) => run_list(&runs),
-        Err(_) => html! { p { "Fabro is unavailable. The room will retry." } },
-    };
+#[derive(Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum View {
+    #[default]
+    Stage,
+    Board,
+    List,
+    #[serde(other)]
+    Unknown,
+}
+
+impl View {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Stage | Self::Unknown => "Stage",
+            Self::Board => "Board",
+            Self::List => "List",
+        }
+    }
+
+    fn icon(self) -> Markup {
+        html! {
+            svg viewBox="0 0 24 24" aria-hidden="true" {
+                @match self {
+                    Self::Stage | Self::Unknown => {
+                        rect x="3" y="4" width="18" height="16" rx="2" {}
+                        rect x="7" y="8" width="10" height="8" rx="1" {}
+                    },
+                    Self::Board => {
+                        rect x="3" y="4" width="18" height="16" rx="2" {}
+                        path d="M9 4v16m6-16v16" {}
+                    },
+                    Self::List => { path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" {} },
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct RoomView {
+    #[serde(default)]
+    view: View,
+    run: Option<String>,
+}
+
+async fn room(State(fabro): State<Fabro>, Query(selection): Query<RoomView>) -> Response {
+    let runs = fabro.runs().await;
     page(
         "Command Room",
         html! {
-            main.room {
-                header {
-                    p.kicker { "Factory Next" }
-                    h1 { "Command Room" }
-                    p { "Recent Fabro runs and their review artifacts." }
-                }
-                section aria-labelledby="runs-heading" {
-                    div.room-heading {
-                        h2 id="runs-heading" { "Recent runs" }
-                        p id="room-live" role="status" { "Connecting…" }
-                    }
-                    div id="room-runs" { (runs) }
-                }
+            header.room-topbar {
+                a.room-brand href="/" { span aria-hidden="true" { "SF" } "Software Factory" }
+                h1 { "Command Room" }
+                p id="room-live" role="status" { "Connecting…" }
             }
+            main.command-room id="room-runs" { (workspace(&selection, runs.as_deref().ok())) }
         },
         &["/room.js"],
     )
 }
 
-async fn fragment(State(fabro): State<Fabro>) -> Result<Html<String>, StatusCode> {
-    Ok(Html(run_list(&fabro.runs().await?).into_string()))
+async fn fragment(
+    State(fabro): State<Fabro>,
+    Query(selection): Query<RoomView>,
+) -> Result<Html<String>, StatusCode> {
+    Ok(Html(
+        workspace(&selection, Some(&fabro.runs().await?)).into_string(),
+    ))
 }
 
-fn run_list(runs: &[Run]) -> Markup {
+fn workspace(selection: &RoomView, runs: Option<&[Run]>) -> Markup {
+    let view = if selection.view == View::Unknown {
+        View::Stage
+    } else {
+        selection.view
+    };
+    html! {
+        @if let Some(runs) = runs {
+            @match view {
+                View::Stage | View::Unknown => { (stage(runs, selection.run.as_deref())) },
+                View::Board => { (board(runs)) },
+                View::List => {
+                    section.room-panel.room-main aria-labelledby="room-list-heading" {
+                        header { h2 id="room-list-heading" { "Recent runs" } }
+                        (run_list(&runs.iter().collect::<Vec<_>>(), "No runs yet."))
+                    }
+                },
+            }
+        } @else {
+            section.room-panel.room-main aria-label=(view.name()) {
+                header { h2 { (view.name()) } }
+                p.room-empty { "Fabro is unavailable. The room will retry." }
+            }
+        }
+        nav.room-controls aria-label="Room view" {
+            div.room-switch {
+                @for (option, href) in [(View::Stage, "/"), (View::Board, "/?view=board"), (View::List, "/?view=list")] {
+                    a href=(href) aria-current=[(option == view).then_some("page")] { (option.icon()) (option.name()) }
+                }
+            }
+        }
+        aside.room-panel.room-activity aria-labelledby="room-activity-heading" {
+            header { h2 id="room-activity-heading" { "Run activity" } }
+            (run_list(&runs.unwrap_or_default().iter().take(6).collect::<Vec<_>>(), "No recent activity."))
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lane {
+    Attention,
+    Active,
+    Waiting,
+    Finished,
+}
+
+fn lane(run: &Run) -> Lane {
+    match run.lifecycle.status.kind.as_str() {
+        "blocked" | "paused" => Lane::Attention,
+        "running" | "starting" => Lane::Active,
+        "submitted" | "pending" | "runnable" => Lane::Waiting,
+        _ => Lane::Finished,
+    }
+}
+
+fn stage(runs: &[Run], requested: Option<&str>) -> Markup {
+    let queue: Vec<_> = runs
+        .iter()
+        .filter(|run| lane(run) == Lane::Attention)
+        .collect();
+    let current = queue
+        .iter()
+        .copied()
+        .find(|run| Some(run.id.as_str()) == requested)
+        .or_else(|| queue.first().copied());
+    html! {
+        section.room-panel.room-main.room-stage aria-labelledby="room-stage-heading" {
+            header {
+                h2 id="room-stage-heading" { "On stage" }
+                span.room-count aria-label=(format!("{} runs need attention", queue.len())) { (queue.len()) }
+            }
+            div.room-focus {
+                @if let Some(run) = current {
+                    article.room-spotlight {
+                        (status(run))
+                        h3 { (&run.title) }
+                        p.room-context { (&run.workflow.slug) }
+                        p.room-reason { "This run is waiting for attention in Fabro." }
+                        a.room-action href=(format!("/runs/{}", run.id)) { "Open run" }
+                    }
+                } @else {
+                    div.room-spotlight.room-idle {
+                        span aria-hidden="true" { "✓" }
+                        h3 { "All caught up" }
+                        p.room-context { "Nothing needs your attention right now." }
+                    }
+                }
+            }
+            @if queue.len() > 1 {
+                nav.room-queue aria-label="Action queue" {
+                    h3 { "Action queue" }
+                    div.room-tiles {
+                        @for run in queue {
+                            a href=(format!("/?run={}", run.id)) aria-current=[current.is_some_and(|selected| selected.id == run.id).then_some("true")] {
+                                small { (status_label(run)) }
+                                strong { (&run.title) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn board(runs: &[Run]) -> Markup {
+    html! {
+        section.room-panel.room-main aria-labelledby="room-board-heading" {
+            header { h2 id="room-board-heading" { "Workflow board" } }
+            div.room-lanes {
+                @for (group, title, empty) in [
+                    (Lane::Attention, "Needs you", "No decisions or blockers right now."),
+                    (Lane::Active, "Agent activity", "No runs in progress."),
+                    (Lane::Waiting, "Queued", "No runs waiting to start."),
+                ] {
+                    @let rows = runs.iter().filter(|run| lane(run) == group).collect::<Vec<_>>();
+                    section.room-lane aria-label=(title) {
+                        h3 { (title) span.room-count { (rows.len()) } }
+                        (run_list(&rows, empty))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn run_list(runs: &[&Run], empty: &str) -> Markup {
     if runs.is_empty() {
-        return html! { p { "No runs yet." } };
+        return html! { p.room-empty { (empty) } };
     }
     html! {
-        ul.run-list {
+        ul.room-run-list {
             @for run in runs {
                 li {
-                    a.run-row href=(format!("/runs/{}", run.id)) {
+                    a.room-run-link href=(format!("/runs/{}", run.id)) {
                         span {
                             strong { (&run.title) }
                             small { (&run.workflow.slug) }
@@ -74,9 +241,8 @@ fn run_list(runs: &[Run]) -> Markup {
     }
 }
 
-fn status(run: &Run) -> Markup {
-    let kind = run.lifecycle.status.kind.as_str();
-    let label = match kind {
+fn status_label(run: &Run) -> &'static str {
+    match run.lifecycle.status.kind.as_str() {
         "blocked" => "Waiting",
         "running" => "Running",
         "succeeded" => "Succeeded",
@@ -84,8 +250,11 @@ fn status(run: &Run) -> Markup {
         "paused" => "Paused",
         "submitted" | "pending" | "runnable" | "starting" => "Queued",
         _ => "Other",
-    };
-    html! { span.run-status data-status=(kind) { (label) } }
+    }
+}
+
+fn status(run: &Run) -> Markup {
+    html! { span.run-status data-status=(&run.lifecycle.status.kind) { (status_label(run)) } }
 }
 
 pub(crate) fn review_navigation(id: &str) -> Markup {

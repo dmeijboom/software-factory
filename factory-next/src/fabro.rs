@@ -266,6 +266,7 @@ mod tests {
     use super::*;
 
     const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const OTHER: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
     const PATCH: &str = "diff --git a/main.rs b/main.rs\n-old\n+new\n";
 
     fn fixture_run(waiting: &AtomicBool) -> Value {
@@ -282,7 +283,12 @@ mod tests {
         let app = Router::new()
             .route("/api/v1/runs", get(|State(waiting): State<Arc<AtomicBool>>, headers: HeaderMap| async move {
                 assert_eq!(headers["authorization"], "Bearer fixture");
-                Json(json!({"data": [fixture_run(&waiting)]}))
+                Json(json!({"data": [
+                    fixture_run(&waiting),
+                    {"id": OTHER, "title": "Review the plan", "workflow": {"slug": "plan-preview"}, "lifecycle": {"status": {"kind": "blocked"}}},
+                    {"id": "01ARZ3NDEKTSV4RRFFQ69G5FAX", "title": "Check the build", "workflow": {"slug": "verify"}, "lifecycle": {"status": {"kind": "succeeded"}}},
+                    {"id": "01ARZ3NDEKTSV4RRFFQ69G5FAY", "title": "Test the branch", "workflow": {"slug": "verify"}, "lifecycle": {"status": {"kind": "pending"}}},
+                ]}))
             }))
             .route("/api/v1/runs/{id}", get(|State(waiting): State<Arc<AtomicBool>>, Path(id): Path<String>| async move {
                 assert_eq!(id, RUN);
@@ -338,7 +344,9 @@ mod tests {
             .build()
             .unwrap();
         for (path, expected) in [
-            ("/".into(), "Running"),
+            ("/".into(), "On stage"),
+            ("/?view=board".into(), "Needs you"),
+            ("/?view=list".into(), "Recent runs"),
             (format!("/runs/{RUN}"), "View code"),
             (format!("/runs/{RUN}/plan"), "Plan title"),
             (format!("/runs/{RUN}/revision"), "+new"),
@@ -367,15 +375,28 @@ mod tests {
             .unwrap();
         assert!(events.contains("event: refresh"));
         assert!(!events.contains("private upstream event"));
-        let runs = http
-            .get(format!("{url}/room/runs"))
+        let stage = http
+            .get(format!("{url}/room/runs?run={OTHER}"))
             .send()
             .await
             .unwrap()
             .text()
             .await
             .unwrap();
-        assert!(runs.contains("Waiting"));
+        assert!(stage.contains("Action queue"));
+        assert!(stage.contains("<h3>Review the plan</h3>"));
+        assert!(stage.contains(&format!("href=\"/?run={OTHER}\" aria-current=\"true\"")));
+        let board = http
+            .get(format!("{url}/room/runs?view=board"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(board.contains("Workflow board"));
+        assert!(board.contains("Test the branch"));
+        assert!(!board.contains("On stage"));
         web.abort();
         server.abort();
     }

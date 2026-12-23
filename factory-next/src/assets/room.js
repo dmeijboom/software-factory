@@ -5,6 +5,7 @@ let timer;
 let loading = false;
 let pending = false;
 let signedOut = false;
+let previousMarkup;
 
 function schedule() {
   if (timer || signedOut) return;
@@ -19,7 +20,7 @@ async function refresh() {
   }
   loading = true;
   try {
-    const response = await fetch('/room/runs');
+    const response = await fetch('/room/runs' + window.location.search);
     if (response.status === 401) {
       signedOut = true;
       clearInterval(poll);
@@ -27,11 +28,18 @@ async function refresh() {
       live.textContent = 'Session expired. Reload to sign in.';
     } else if (response.ok) {
       const markup = await response.text();
-      if (list.innerHTML !== markup) {
-        const focusedLink = list.contains(document.activeElement) && document.activeElement.getAttribute('href');
+      if (previousMarkup !== markup) {
+        previousMarkup = markup;
+        const focused = Array.from(list.querySelectorAll('a'));
+        const focusedIndex = focused.indexOf(document.activeElement);
+        const focusedLink = focused[focusedIndex]?.getAttribute('href');
         list.innerHTML = markup;
         if (focusedLink) {
-          Array.from(list.querySelectorAll('a')).find(link => link.getAttribute('href') === focusedLink)?.focus();
+          const links = Array.from(list.querySelectorAll('a'));
+          const replacement = links[focusedIndex]?.getAttribute('href') === focusedLink
+            ? links[focusedIndex]
+            : links.find(link => link.getAttribute('href') === focusedLink);
+          replacement?.focus({ preventScroll: true });
         }
       }
       live.textContent = stream.readyState === EventSource.OPEN ? 'Live' : 'Reconnecting…';
