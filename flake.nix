@@ -1,5 +1,5 @@
 {
-  description = "Software Factory — plan review for Pi and Git worktrees";
+  description = "Software Factory and Factory Next";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -22,7 +22,7 @@
         "x86_64-linux"
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
-      manifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+      manifest = builtins.fromTOML (builtins.readFile ./factory/Cargo.toml);
       toolchainFor =
         pkgs: (rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ./rust-toolchain.toml;
     in
@@ -40,15 +40,15 @@
             pname = name;
             inherit (manifest.package) version;
             src = pkgs.lib.fileset.toSource {
-              root = ./.;
+              root = ./factory;
               fileset = pkgs.lib.fileset.unions [
-                ./Cargo.toml
-                ./Cargo.lock
-                ./src
-                ./tests
+                ./factory/Cargo.toml
+                ./factory/Cargo.lock
+                ./factory/src
+                ./factory/tests
               ];
             };
-            cargoLock.lockFile = ./Cargo.lock;
+            cargoLock.lockFile = ./factory/Cargo.lock;
             cargoBuildFlags = [ "--bin" name ];
             nativeBuildInputs = [ pkgs.pkg-config pkgs.makeBinaryWrapper ];
             buildInputs = [ pkgs.sqlite ];
@@ -67,6 +67,20 @@
               ln -s ${manifest.package.name} "$out/bin/agents"
             '';
           };
+          factory-next = rustPlatform.buildRustPackage {
+            pname = "factory-next";
+            version = (builtins.fromTOML (builtins.readFile ./factory-next/Cargo.toml)).package.version;
+            src = pkgs.lib.fileset.toSource {
+              root = ./factory-next;
+              fileset = pkgs.lib.fileset.unions [
+                ./factory-next/Cargo.toml
+                ./factory-next/Cargo.lock
+                ./factory-next/src
+              ];
+            };
+            cargoLock.lockFile = ./factory-next/Cargo.lock;
+            meta.mainProgram = "factory-next";
+          };
           factory-review = buildCli "factory-review" {
             cargoTestFlags = [ "--test" "review_cli" ];
             nativeCheckInputs = [ pkgs.git pkgs.python3 ];
@@ -80,6 +94,7 @@
       checks = forAllSystems (system: {
         default = self.packages.${system}.default;
         factory-review = self.packages.${system}.factory-review;
+        factory-next = self.packages.${system}.factory-next;
       });
 
       devShells = forAllSystems (

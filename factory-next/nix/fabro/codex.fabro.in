@@ -1,0 +1,12 @@
+digraph CodexTask {
+  start [shape=Mdiamond]
+  implement [
+    label="Implement and verify with Codex",
+    backend="acp",
+    goal_gate=true,
+    acp.command="INITIAL_AGENT_MODE=workspace-write @codexAcp@",
+    prompt="Implement the goal below in the current worktree. Follow repository instructions, keep the change in scope, and run the relevant checks. Report what changed, what passed, and what remains unverified. Leave the changes uncommitted; do not push or open a pull request.\n\nGoal: {{ goal }}"
+  ]
+  done [shape=Msquare]
+  start -> implement -> done
+}

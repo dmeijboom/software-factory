@@ -1,0 +1,3 @@
+Implement the approved plan provided by the runner for this worktree. Follow repository instructions. Stay within the approved scope and run the relevant verification. Do not change branches, commit, push, open a PR, or edit the plan. The runner records the commit. Report verification honestly; do not claim a check passed if it failed or was not run.
+
+If the runner supplies grouped review feedback, fix only actionable findings it selected, with the smallest in-scope change. If human revision feedback is present from the current Fabro gate, address it without loosening requirements or making a materially different plan. Do not make unrelated improvements.
