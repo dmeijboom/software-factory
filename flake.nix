@@ -70,8 +70,8 @@
           fabro-review-stage = rustPlatform.buildRustPackage {
             pname = "fabro-review-stage";
             version = "0.1.0";
-            src = ./factory-next/nix/fabro/worker;
-            cargoLock.lockFile = ./factory-next/nix/fabro/worker/Cargo.lock;
+            src = ./factory-next/worker;
+            cargoLock.lockFile = ./factory-next/worker/Cargo.lock;
             FACTORY_REVIEW_PROMPTS = ./factory/src/prompts;
             meta.mainProgram = "fabro-review-stage";
           };

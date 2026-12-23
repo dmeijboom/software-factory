@@ -582,7 +582,7 @@ mod tests {
 
     fn prompt_root() -> PathBuf {
         std::env::var_os("FACTORY_REVIEW_PROMPTS").map_or_else(
-            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../factory/src/prompts"),
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/src/prompts"),
             PathBuf::from,
         )
     }

@@ -9,7 +9,7 @@ let
     captureRevision = "env PATH=${tools}/bin:${pkgs.coreutils}/bin:/usr/bin:/bin /bin/bash ${./fabro/capture-revision.sh}";
   };
   runStage = "env PATH=${tools}/bin:/usr/bin:/bin ${reviewStage}/bin/fabro-review-stage";
-  args = "${tools}/bin/codex ${../../factory/src/prompts} ${./fabro/worker/checks.json}";
+  args = "${tools}/bin/codex ${../../factory/src/prompts} ${../worker/checks.json}";
   planAndReview = pkgs.replaceVars ./fabro/plan-and-review.fabro.in {
     inherit runStage args;
     planStage = "env PATH=${tools}/bin:/usr/bin:/bin /bin/bash ${./fabro/plan-checkout.sh} ${reviewStage}/bin/fabro-review-stage plan ${args}";
