@@ -143,6 +143,10 @@ main.command-room {
 .room-lane { align-self: start; border: 1px solid var(--border); border-radius: .5rem; background: var(--surface); overflow: clip; }
 .room-lane h3 { display: flex; justify-content: space-between; gap: .5rem; padding: .625rem .75rem; border-bottom: 1px solid var(--border); }
 .room-lane .room-run-link { flex-wrap: wrap; }
+@media (prefers-reduced-motion: no-preference) {
+  .room-switch a, .room-tiles a { transition: transform 120ms ease-out; }
+  .room-switch a:active, .room-tiles a:active { transform: scale(.97); }
+}
 @media (min-width: 56rem) {
   main.command-room { grid-template-columns: minmax(0, 1fr) clamp(20rem, 29vw, 32rem); grid-template-areas: "stage activity" "controls controls"; min-height: calc(100svh - 3.75rem - 2 * var(--room-gap)); grid-template-rows: 1fr auto; }
 }
