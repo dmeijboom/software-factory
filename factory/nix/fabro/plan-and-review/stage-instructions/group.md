@@ -1,0 +1,1 @@
+Read `review-evidence/grouping-input.json` with the native read-only tools. Every row contains an ID, check name, and finding. The file also provides the stable keys of known issues. Even if there are no findings, return all four arrays (empty).

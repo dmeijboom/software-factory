@@ -1,8 +1,0 @@
-digraph VerifiedTicketHandoff {
-  graph [goal="Verify that the pinned checkout receives the validated ticket without Kaneo access."]
-  start [shape=Mdiamond]
-  receive [shape=parallelogram, label="Validate and import the pinned ticket", goal_gate=true,
-    script="/bin/fabro-review-stage import-ticket-snapshot {{ inputs.ticket_id }} {{ inputs.pinned_sha }} {{ inputs.ticket_snapshot }}"]
-  done [shape=Msquare]
-  start -> receive -> done
-}

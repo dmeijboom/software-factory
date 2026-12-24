@@ -1,0 +1,1 @@
+This visit is a direct response to the current human's freeform feedback. Ignore any previous `repair-selection.json`; use the human's new message and the pinned plan. Explain if feedback would require a materially different plan rather than implementing a scope expansion.

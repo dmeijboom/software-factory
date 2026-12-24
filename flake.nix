@@ -75,6 +75,7 @@
             '';
             meta.mainProgram = "factory";
           };
+          factory-plan-and-review = import ./factory/nix/plan-and-review.nix { inherit pkgs; };
           fabro-server = pkgs.buildEnv {
             name = "fabro-server";
             paths = [

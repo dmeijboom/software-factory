@@ -1,0 +1,59 @@
+digraph PlanAndReview {
+  graph [goal="{{ inputs.ticket_id }}", default_provider="openai-codex", default_model="gpt-6.2-sol", default_permissions="read-write", default_fidelity="truncate", on_failure="exit"]
+  node [max_retries=0, goal_gate=true]
+  start [shape=Mdiamond, goal_gate=false]
+  checkout [shape=parallelogram, label="Validate the pinned checkout and Kaneo scope", script="/bin/fabro-review-stage begin {{ inputs.pinned_sha }} {{ inputs.kaneo_workspace_id }} {{ inputs.kaneo_project_id }}"]
+  ticket [backend="api", permissions="full", label="Fetch the exact Kaneo ticket", reasoning_effort="low", timeout="5m", prompt="@prompts/find-ticket.md"]
+  pin_ticket [shape=parallelogram, label="Validate the ticket snapshot", script="/bin/fabro-review-stage verify-ticket-snapshot {{ inputs.ticket_id }}"]
+  draft [backend="api", label="Draft the plan", reasoning_effort="high", timeout="25m", prompt="@prompts/draft-plan.md"]
+  plan_check [backend="api", permissions="read-only", label="Independently review the plan and ADRs", reasoning_effort="high", timeout="15m", prompt="@prompts/plan-review.md", output_schema="@schemas/plan-review.json", output_retries=0]
+  plan [shape=parallelogram, label="Validate review and publish plan evidence", stdin_source="output.plan_check", output_schema="routing", script="/bin/fabro-review-stage plan --pinned-sha {{ inputs.pinned_sha }}"]
+  plan_gate [shape=hexagon, label="Review the plan in Factory. Approve, reject, or enter feedback."]
+  implement [backend="api", label="Implement the approved plan or selected repairs", reasoning_effort="high", timeout="35m", fidelity="summary:high", prompt="@prompts/implement.md", output_schema="routing", output_retries=0]
+  feedback [backend="api", label="Address freeform revision feedback", reasoning_effort="high", timeout="35m", max_visits=10, fidelity="summary:high", prompt="@prompts/feedback.md", output_schema="routing", output_retries=0]
+  verify [shape=parallelogram, label="Run the implementation verification commands", stdin_source="factory_test_commands", timeout="20m", script="exec /bin/bash -eu"]
+  candidate [shape=parallelogram, label="Pin the candidate and select independent checks", stdin_source="factory_verification", output_schema="routing", script="/bin/fabro-review-stage candidate {{ inputs.pinned_sha }}"]
+  @checks@
+  collect [shape=parallelogram, label="Validate independent check evidence", script="/bin/fabro-review-stage collect"]
+  group [backend="api", permissions="read-only", label="Group findings by root cause", reasoning_effort="medium", timeout="10m", prompt="@prompts/group.md", output_schema="@schemas/grouping.json", output_retries=0]
+  revision [shape=parallelogram, label="Validate findings and publish the exact revision", stdin_source="output.group", output_schema="routing", script="/bin/fabro-review-stage revision"]
+  revision_gate [shape=hexagon, label="Review the pinned revision in Factory. Approve the exact commit, reject it, request actionable fixes, or enter feedback."]
+  auto_fix [shape=parallelogram, label="Reserve automatic repair attempts", output_schema="routing", script="/bin/fabro-review-stage repair"]
+  human_fix [shape=parallelogram, label="Reserve human-requested repair attempts", output_schema="routing", script="/bin/fabro-review-stage repair --human"]
+  invalid_route [shape=parallelogram, label="Stop on invalid stage output", script="exit 1"]
+  approved [shape=parallelogram, label="Record exact-revision approval", stdin_source="factory_reviewed_head", script="/bin/fabro-review-stage approve"]
+  rejected [shape=parallelogram, label="Rejected by reviewer", script="exit 1"]
+  done [shape=Msquare, goal_gate=false]
+
+  start -> checkout -> ticket -> pin_ticket -> draft -> plan_check -> plan
+  plan -> draft [condition="context.plan_route=revise", fidelity="summary:high"]
+  plan -> plan_gate [condition="context.plan_route=human"]
+  plan_gate -> implement [label="[A] Approve plan"]
+  plan_gate -> rejected [label="[R] Reject plan"]
+  plan_gate -> draft [freeform=true, fidelity="summary:high"]
+  implement -> verify [condition="context.factory_run_tests=true"]
+  implement -> candidate [condition="context.factory_run_tests=false"]
+  feedback -> verify [condition="context.factory_run_tests=true"]
+  feedback -> candidate [condition="context.factory_run_tests=false"]
+  feedback -> invalid_route
+  verify -> candidate
+  collect -> group -> revision
+  revision -> auto_fix [condition="context.revision_route=revise"]
+  revision -> revision_gate [condition="context.revision_route=human"]
+  auto_fix -> implement [condition="context.repair_route=repair"]
+  auto_fix -> revision_gate [condition="context.repair_route=human"]
+  revision_gate -> approved [label="[A] Approve exact revision"]
+  revision_gate -> rejected [label="[R] Reject revision"]
+  revision_gate -> human_fix [label="[F] Fix all actionable findings"]
+  revision_gate -> feedback [freeform=true, fidelity="summary:high"]
+  human_fix -> implement [condition="context.repair_route=repair"]
+  human_fix -> revision_gate [condition="context.repair_route=human"]
+  approved -> done
+  plan -> invalid_route
+  implement -> invalid_route
+  revision -> invalid_route
+  auto_fix -> invalid_route
+  human_fix -> invalid_route
+  invalid_route -> done
+  rejected -> done
+}

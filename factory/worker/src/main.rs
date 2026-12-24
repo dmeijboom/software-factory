@@ -1,8 +1,9 @@
-//! Deterministic validation for the native Fabro ticket intake workflow.
-use std::{fs, fs::File, io::Read, path::Path, process::Command};
+//! Evidence validation and approval boundaries for native Fabro workflows.
+mod evidence;
+mod revision;
+use std::{fs::File, io::Read, path::Path};
 
 use anyhow::{Result, ensure};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 
@@ -19,11 +20,28 @@ enum Operation {
     VerifyTicketSnapshot {
         ticket_id: String,
     },
-    ImportTicketSnapshot {
-        ticket_id: String,
+    Begin {
         pinned_sha: String,
-        snapshot: String,
+        workspace: String,
+        project: String,
     },
+    Plan {
+        #[arg(long)]
+        pinned_sha: String,
+    },
+    Candidate {
+        pinned_sha: String,
+    },
+    Collect,
+    Record {
+        name: String,
+    },
+    Revision,
+    Repair {
+        #[arg(long)]
+        human: bool,
+    },
+    Approve,
 }
 
 #[derive(Deserialize)]
@@ -83,46 +101,22 @@ fn verify_ticket_snapshot(evidence: &Path, expected: &str) -> Result<()> {
     serde_json::from_slice::<Ticket>(&bytes)?.validate(expected)
 }
 
-fn import_ticket_snapshot(evidence: &Path, expected: &str, sha: &str, payload: &str) -> Result<()> {
-    ensure!(
-        sha.len() == 40
-            && sha
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')),
-        "Expected a pinned GitHub commit SHA"
-    );
-    let head = Command::new("git")
-        .args(["rev-parse", "--verify", "HEAD"])
-        .output()?;
-    ensure!(
-        head.status.success() && String::from_utf8_lossy(&head.stdout).trim() == sha,
-        "Checkout HEAD does not match the pinned commit"
-    );
-    ensure!(
-        payload.len() <= 96 * 1024,
-        "Ticket snapshot exceeds the encoded handoff limit"
-    );
-    let bytes = STANDARD.decode(payload)?;
-    serde_json::from_slice::<Ticket>(&bytes)?.validate(expected)?;
-    fs::create_dir(evidence)?;
-    fs::write(evidence.join("ticket.json"), bytes)?;
-    Ok(())
-}
-
 fn main() -> Result<()> {
     match Cli::parse().command {
         Operation::VerifyTicketSnapshot { ticket_id } => {
             verify_ticket_snapshot(Path::new("review-evidence"), &ticket_id)
         }
-        Operation::ImportTicketSnapshot {
-            ticket_id,
+        Operation::Begin {
             pinned_sha,
-            snapshot,
-        } => import_ticket_snapshot(
-            Path::new("review-evidence"),
-            &ticket_id,
-            &pinned_sha,
-            &snapshot,
-        ),
+            workspace,
+            project,
+        } => evidence::begin(&pinned_sha, &workspace, &project),
+        Operation::Plan { pinned_sha } => evidence::plan(&pinned_sha),
+        Operation::Candidate { pinned_sha } => revision::candidate(&pinned_sha),
+        Operation::Collect => revision::collect(),
+        Operation::Record { name } => revision::record(&name),
+        Operation::Revision => revision::finish(),
+        Operation::Repair { human } => revision::repair(human),
+        Operation::Approve => revision::approve(),
     }
 }

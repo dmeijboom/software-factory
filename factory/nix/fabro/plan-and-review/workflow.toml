@@ -1,19 +1,21 @@
 [workflow]
-graph = "ticket-intake.fabro"
+graph = "plan-and-review.fabro"
 
 [run.inputs]
 ticket_id = ""
+pinned_sha = ""
 kaneo_workspace_id = ""
 kaneo_project_id = ""
 
 [run.model]
 name = "gpt-6.2-sol"
+provider = "openai-codex"
 
 [run.agent.mcps.factory-kaneo]
 id = "factory-kaneo"
 
 [run.artifacts]
-include = ["review-evidence/ticket.json"]
+include = ["review-evidence/**"]
 
 [run.run_branch]
 enabled = false

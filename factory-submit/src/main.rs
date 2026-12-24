@@ -1,5 +1,3 @@
-mod intake;
-
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -52,8 +50,10 @@ enum Action {
         /// Fabro environment ID of the clone-capable review runner.
         #[arg(long, env = "FACTORY_FABRO_ENVIRONMENT")]
         environment: String,
-        #[command(flatten)]
-        intake: intake::Intake,
+        #[arg(long, env = "FACTORY_KANEO_WORKSPACE_ID", value_parser = scope_id)]
+        kaneo_workspace_id: String,
+        #[arg(long, env = "FACTORY_KANEO_PROJECT_ID", value_parser = scope_id)]
+        kaneo_project_id: String,
     },
 }
 
@@ -75,6 +75,14 @@ fn load_token(path: &Path) -> Result<String> {
         "Invalid Fabro dev token"
     );
     Ok(token.into())
+}
+
+fn scope_id(value: &str) -> Result<String, String> {
+    if !value.is_empty() && value.len() <= 128 && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        Ok(value.into())
+    } else {
+        Err("Expected an exact Kaneo scope ID".into())
+    }
 }
 
 fn sha(value: &str) -> bool {
@@ -310,7 +318,8 @@ fn main() -> Result<()> {
         reference,
         workflow_version,
         environment,
-        intake,
+        kaneo_workspace_id,
+        kaneo_project_id,
     } = command;
     validate_target(&ticket, &repo, &reference)?;
     ensure!(
@@ -323,8 +332,6 @@ fn main() -> Result<()> {
         Some(branch) => branch.to_owned(),
         None => default_branch(&repo)?,
     };
-    let (intake_run, snapshot) =
-        intake::acquire(&api, &intake, &workflow_version, &environment, &ticket)?;
     let mut intent = intent(
         &workflow_version,
         &environment,
@@ -334,9 +341,9 @@ fn main() -> Result<()> {
         reference.strip_prefix("refs/tags/"),
         &commit,
     );
-    intent["args"]["inputs"]["ticket_snapshot"] = json!(snapshot);
     intent["args"]["inputs"]["pinned_sha"] = json!(commit);
-    intent["args"]["labels"] = json!({"ticket_intake_run": intake_run});
+    intent["args"]["inputs"]["kaneo_workspace_id"] = json!(kaneo_workspace_id);
+    intent["args"]["inputs"]["kaneo_project_id"] = json!(kaneo_project_id);
     eprintln!("{ticket}: {repo} {reference} pinned to {commit} (working branch: {branch})");
     let id = api.create(&intent).with_context(|| format!(
         "Check the Fabro run list for {ticket} at {commit} before retrying an uncertain submission"
@@ -373,8 +380,6 @@ mod tests {
                 VERSION,
                 "--environment",
                 "factory-docker",
-                "--intake-workflow-version",
-                VERSION,
                 "--kaneo-workspace-id",
                 "workspace-1",
                 "--kaneo-project-id",
