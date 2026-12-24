@@ -298,6 +298,7 @@ mod tests {
 
     const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
     const OTHER: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    const CHANGES_ONLY: &str = "01ARZ3NDEKTSV4RRFFQ69G5FB2";
     const PATCH: &str = "diff --git a/main.rs b/main.rs\n-old\n+new\n";
 
     fn fixture_run(waiting: &AtomicBool) -> Value {
@@ -322,13 +323,14 @@ mod tests {
                     {"id": "01ARZ3NDEKTSV4RRFFQ69G5FAZ", "title": "Build the package", "workflow": {"slug": "verify"}, "lifecycle": {"status": {"kind": "running"}}},
                     {"id": "01ARZ3NDEKTSV4RRFFQ69G5FB0", "title": "Publish the package", "workflow": {"slug": "verify"}, "lifecycle": {"status": {"kind": "failed"}}},
                     {"id": "01ARZ3NDEKTSV4RRFFQ69G5FB1", "title": "Run the integration tests", "workflow": {"slug": "verify"}, "lifecycle": {"status": {"kind": "dead"}}},
+                    {"id": CHANGES_ONLY, "title": "Review the changes", "workflow": {"slug": "code-review"}, "lifecycle": {"status": {"kind": "blocked"}}},
                 ]}))
             }))
             .route("/api/v1/runs/{id}", get(|State(waiting): State<Arc<AtomicBool>>, Path(id): Path<String>| async move {
                 assert_eq!(id, RUN);
                 Json(fixture_run(&waiting))
             }))
-            .route("/api/v1/runs/{id}/artifacts", get(|State(waiting): State<Arc<AtomicBool>>| async move {
+            .route("/api/v1/runs/{id}/artifacts", get(|State(waiting): State<Arc<AtomicBool>>, Path(id): Path<String>| async move {
                 let mut data = vec![
                     json!({"stage_id":"plan@1", "node_slug":"plan", "relative_path":PLAN, "retry":0}),
                     json!({"stage_id":"plan@1", "node_slug":"plan", "relative_path":"review-evidence/plan-checks.json", "retry":0}),
@@ -343,6 +345,14 @@ mod tests {
                         json!({"stage_id":"revision@2", "node_slug":"revision", "relative_path":REVISION, "retry":1}),
                         json!({"stage_id":"approved@1", "node_slug":"approved", "relative_path":"review-evidence/approval.json", "retry":1}),
                     ]);
+                }
+                if id == OTHER {
+                    data.retain(|artifact| waiting.load(Ordering::Relaxed)
+                        && (artifact["relative_path"] == PLAN || artifact["relative_path"] == REVISION));
+                } else if id == CHANGES_ONLY {
+                    data.retain(|artifact| artifact["node_slug"] == "revision");
+                } else {
+                    assert_eq!(id, RUN);
                 }
                 Json(json!({"data": data}))
             }))
@@ -393,7 +403,7 @@ mod tests {
             .build()
             .unwrap();
         for (path, expected) in [
-            ("/".into(), "On stage"),
+            ("/".into(), "Open run"),
             ("/?view=board".into(), "Needs you"),
             ("/?view=list".into(), "Recent runs"),
             (format!("/runs/{RUN}"), "View code"),
@@ -447,17 +457,34 @@ mod tests {
             .unwrap();
         assert!(plan.contains("Revised plan title"));
         assert!(!plan.contains("Review fixture finding"));
-        let stage = http
-            .get(format!("{url}/room/runs?run={OTHER}"))
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap();
-        assert!(stage.contains("Action queue"));
-        assert!(stage.contains("<h3>Review the plan</h3>"));
-        assert!(stage.contains(&format!("href=\"/?run={OTHER}\" aria-current=\"true\"")));
+        for (id, title, has_plan, has_changes) in [
+            (OTHER, "Review the plan", true, false),
+            (RUN, "Review the checkout", true, true),
+            (CHANGES_ONLY, "Review the changes", false, true),
+        ] {
+            let stage = http
+                .get(format!("{url}/room/runs?run={id}"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(stage.contains("Action queue"));
+            assert!(stage.contains(&format!("<h3>{title}</h3>")));
+            assert!(stage.contains(&format!("href=\"/?run={id}\" aria-current=\"true\"")));
+            assert_eq!(
+                stage.contains(&format!("href=\"/runs/{id}/plan\">View plan")),
+                has_plan
+            );
+            assert_eq!(
+                stage.contains(&format!("href=\"/runs/{id}/revision\">View changes")),
+                has_changes
+            );
+            assert!(!stage.contains("Open run"));
+        }
         let board = http
             .get(format!("{url}/room/runs?view=board"))
             .send()

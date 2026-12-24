@@ -29,7 +29,7 @@ function replaceWorkspace(markup) {
   const focusedIndex = focused.indexOf(document.activeElement);
   const focusedLink = focused[focusedIndex]?.getAttribute('href');
   const view = () => list.querySelector('.room-switch a[aria-current]')?.getAttribute('href');
-  const spotlight = () => list.querySelector('.room-spotlight .room-action')?.getAttribute('href');
+  const spotlight = () => list.querySelector('.room-spotlight')?.dataset.runId;
   const previousView = view();
   const previousSpotlight = spotlight();
   const animate = !reducedMotion.matches;

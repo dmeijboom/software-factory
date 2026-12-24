@@ -116,6 +116,7 @@ main.command-room {
 .room-context, .room-empty { color: var(--muted); font-size: .875rem; }
 .room-idle { text-align: center; }
 .room-idle span { display: inline-grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: 50%; background: light-dark(#e9f5ed, #20392e); color: light-dark(#19633f, #94d8ae); }
+.room-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .room-action { display: inline-block; padding: .45rem .9rem; border: 1px solid var(--link); border-radius: .45rem; color: var(--link); background: var(--room-accent); text-decoration: none; font-weight: 600; }
 .room-action:hover { background: var(--surface); }
 .room-queue { border-top: 1px solid var(--border); padding: .75rem 1rem; background: var(--inset); }

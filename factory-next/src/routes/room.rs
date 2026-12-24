@@ -71,6 +71,7 @@ struct RoomView {
 
 async fn room(State(fabro): State<Fabro>, Query(selection): Query<RoomView>) -> Response {
     let runs = fabro.runs().await;
+    let content = workspace(&fabro, &selection, runs.as_deref().ok()).await;
     page(
         "Command Room",
         html! {
@@ -79,7 +80,7 @@ async fn room(State(fabro): State<Fabro>, Query(selection): Query<RoomView>) -> 
                 h1 { "Command Room" }
                 p id="room-live" role="status" { "Connecting…" }
             }
-            main.command-room id="room-runs" { (workspace(&selection, runs.as_deref().ok())) }
+            main.command-room id="room-runs" { (content) }
         },
         &["/room.js"],
     )
@@ -90,11 +91,13 @@ async fn fragment(
     Query(selection): Query<RoomView>,
 ) -> Result<Html<String>, StatusCode> {
     Ok(Html(
-        workspace(&selection, Some(&fabro.runs().await?)).into_string(),
+        workspace(&fabro, &selection, Some(&fabro.runs().await?))
+            .await
+            .into_string(),
     ))
 }
 
-fn workspace(selection: &RoomView, runs: Option<&[Run]>) -> Markup {
+async fn workspace(fabro: &Fabro, selection: &RoomView, runs: Option<&[Run]>) -> Markup {
     let view = if selection.view == View::Unknown {
         View::Stage
     } else {
@@ -103,7 +106,7 @@ fn workspace(selection: &RoomView, runs: Option<&[Run]>) -> Markup {
     html! {
         @if let Some(runs) = runs {
             @match view {
-                View::Stage | View::Unknown => { (stage(runs, selection.run.as_deref())) },
+                View::Stage | View::Unknown => { (stage(fabro, runs, selection.run.as_deref()).await) },
                 View::Board => { (board(runs)) },
                 View::List => {
                     section.room-panel.room-main aria-labelledby="room-list-heading" {
@@ -151,7 +154,7 @@ fn lane(run: &Run) -> Lane {
     }
 }
 
-fn stage(runs: &[Run], requested: Option<&str>) -> Markup {
+async fn stage(fabro: &Fabro, runs: &[Run], requested: Option<&str>) -> Markup {
     let queue: Vec<_> = runs
         .iter()
         .filter(|run| lane(run) == Lane::Attention)
@@ -161,6 +164,22 @@ fn stage(runs: &[Run], requested: Option<&str>) -> Markup {
         .copied()
         .find(|run| Some(run.id.as_str()) == requested)
         .or_else(|| queue.first().copied());
+    let (plan, changes) = if let Some(run) = current {
+        fabro
+            .artifacts(&run.id)
+            .await
+            .ok()
+            .map_or((false, false), |artifacts| {
+                (
+                    artifacts.plan().is_ok_and(|plan| plan.is_some()),
+                    artifacts
+                        .revision()
+                        .is_ok_and(|revision| revision.is_some()),
+                )
+            })
+    } else {
+        (false, false)
+    };
     html! {
         section.room-panel.room-main.room-stage aria-labelledby="room-stage-heading" {
             header {
@@ -169,12 +188,22 @@ fn stage(runs: &[Run], requested: Option<&str>) -> Markup {
             }
             div.room-focus {
                 @if let Some(run) = current {
-                    article.room-spotlight {
+                    article.room-spotlight data-run-id=(&run.id) {
                         (status(run))
                         h3 { (&run.title) }
                         p.room-context { (&run.workflow.slug) }
                         p.room-reason { "This run is waiting for attention in Fabro." }
-                        a.room-action href=(format!("/runs/{}", run.id)) { "Open run" }
+                        div.room-actions {
+                            @if plan {
+                                a.room-action href=(format!("/runs/{}/plan", run.id)) { "View plan" }
+                            }
+                            @if changes {
+                                a.room-action href=(format!("/runs/{}/revision", run.id)) { "View changes" }
+                            }
+                            @if !plan && !changes {
+                                a.room-action href=(format!("/runs/{}", run.id)) { "Open run" }
+                            }
+                        }
                     }
                 } @else {
                     div.room-spotlight.room-idle {
