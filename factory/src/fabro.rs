@@ -491,7 +491,9 @@ mod tests {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
-        let plan = http.get(&url).send().await.unwrap().text().await.unwrap();
+        let response = http.get(&url).send().await.unwrap();
+        assert_eq!(response.headers()["referrer-policy"], "same-origin");
+        let plan = response.text().await.unwrap();
         assert!(plan.contains("Approve plan") && plan.contains("Reject plan"));
         assert!(plan.contains(r#"commandfor="plan-rejection" command="show-modal""#));
         assert!(plan.contains(r#"<dialog class="action-dialog" id="plan-rejection""#));

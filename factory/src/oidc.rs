@@ -453,6 +453,7 @@ mod tests {
         for (cookie, origin, status) in [
             (None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
             (Some(session), None, StatusCode::FORBIDDEN),
+            (Some(session), Some("null"), StatusCode::FORBIDDEN),
             (
                 Some(session),
                 Some("https://other.example"),

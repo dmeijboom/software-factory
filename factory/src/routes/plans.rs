@@ -3,7 +3,7 @@ use super::findings::{Finding, render_findings};
 use axum::{
     Form, Router,
     extract::{DefaultBodyLimit, Path, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
@@ -135,7 +135,13 @@ fn render_plan(
     } else {
         &[]
     };
-    page(title, "Plan review", body, scripts)
+    let mut response = page(title, "Plan review", body, scripts);
+    // `no-referrer` also makes the Origin of a native form POST `null`.
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+    response
 }
 
 fn plan_actions(id: &str, question: &str, attempt: &str) -> Markup {
