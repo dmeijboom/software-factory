@@ -24,15 +24,15 @@ struct CheckConfig {
     paths: Vec<String>,
 }
 
-struct ReviewCheck {
-    id: String,
+pub(super) struct ReviewCheck {
+    pub(super) id: String,
     prompt: String,
-    always: bool,
+    pub(super) always: bool,
     paths: Vec<Pattern>,
 }
 
 impl ReviewCheck {
-    fn load(manifest: &Path, prompts: &Path) -> Result<Vec<Self>> {
+    pub(super) fn load(manifest: &Path, prompts: &Path) -> Result<Vec<Self>> {
         let configs: Vec<CheckConfig> = from_file(manifest)
             .with_context(|| format!("loading check manifest {}", manifest.display()))?;
         ensure!(!configs.is_empty(), "check manifest must not be empty");
@@ -89,7 +89,7 @@ impl ReviewCheck {
             .collect()
     }
 
-    fn matches(&self, path: &str) -> bool {
+    pub(super) fn matches(&self, path: &str) -> bool {
         let options = MatchOptions {
             require_literal_separator: true,
             ..MatchOptions::new()
@@ -110,14 +110,14 @@ fn read_prompt(path: &Path) -> Result<String> {
 }
 
 #[derive(Serialize)]
-struct FileChange {
-    path: String,
+pub(super) struct FileChange {
+    pub(super) path: String,
     status: String,
     diff: Option<String>,
     source: Option<String>,
 }
 
-fn snapshot(base: &str, head: &str) -> Result<(Vec<String>, Vec<FileChange>, bool)> {
+pub(super) fn snapshot(base: &str, head: &str) -> Result<(Vec<String>, Vec<FileChange>, bool)> {
     let diff = || {
         let mut cmd = uncredentialed_command("git");
         cmd.args([
@@ -213,9 +213,9 @@ impl Finding {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Check {
+pub(super) struct Check {
     name: String,
-    status: String,
+    pub(super) status: String,
     summary: String,
     findings: Vec<Finding>,
 }
@@ -324,27 +324,35 @@ impl State {
     }
 }
 
-fn check(run: &Run, check: &ReviewCheck, evidence: Value) -> Check {
-    let name = &check.id;
-    #[derive(Deserialize)]
-    struct Report {
-        summary: String,
-        findings: Vec<Finding>,
+#[derive(Deserialize)]
+pub(super) struct Report {
+    summary: String,
+    findings: Vec<Finding>,
+}
+
+impl Report {
+    pub(super) fn into_check(self, name: String) -> Result<Check> {
+        self.validate()?;
+        Ok(Check {
+            name,
+            status: if self.findings.iter().any(Finding::actionable) {
+                "findings"
+            } else {
+                "passed"
+            }
+            .into(),
+            summary: self.summary.chars().take(750).collect(),
+            findings: self.findings,
+        })
     }
-    let review = || -> Result<Report> {
-        let shape = schema(
-            json!({"summary":{"type":"string"}, "findings":{"type":"array","items":schema(json!({
-            "severity":{"type":"string","enum":["medium","high","critical"]},"disposition":{"type":"string","enum":["needs_action","follow_up"]},
-            "title":{"type":"string"},"evidence":{"type":"string"},"change_evidence":{"type":["string","null"]},"path":{"type":["string","null"]},
-            "line":{"type":["integer","null"]},"adr":{"type":["string","null"]}}))}}),
-        );
-        let report: Report = run.report(Some(&run.cwd), &check.prompt, &evidence, shape)?;
+
+    fn validate(&self) -> Result<()> {
         ensure!(
-            !report.summary.trim().is_empty() && report.findings.len() <= 24,
+            !self.summary.trim().is_empty() && self.findings.len() <= 24,
             "Invalid report"
         );
         ensure!(
-            !report.findings.iter().any(|f| f.title.trim().is_empty()
+            !self.findings.iter().any(|f| f.title.trim().is_empty()
                 || f.evidence.trim().is_empty()
                 || !matches!(f.severity.as_str(), "medium" | "high" | "critical")
                 || !matches!(f.disposition.as_str(), "needs_action" | "follow_up")
@@ -355,20 +363,24 @@ fn check(run: &Run, check: &ReviewCheck, evidence: Value) -> Check {
                         .is_none_or(|v| v.trim().is_empty())),
             "Invalid finding"
         );
-        Ok(report)
+        Ok(())
+    }
+}
+
+fn check(run: &Run, check: &ReviewCheck, evidence: Value) -> Check {
+    let name = &check.id;
+    let review = || -> Result<Check> {
+        let shape = schema(
+            json!({"summary":{"type":"string"}, "findings":{"type":"array","items":schema(json!({
+            "severity":{"type":"string","enum":["medium","high","critical"]},"disposition":{"type":"string","enum":["needs_action","follow_up"]},
+            "title":{"type":"string"},"evidence":{"type":"string"},"change_evidence":{"type":["string","null"]},"path":{"type":["string","null"]},
+            "line":{"type":["integer","null"]},"adr":{"type":["string","null"]}}))}}),
+        );
+        let report: Report = run.report(Some(&run.cwd), &check.prompt, &evidence, shape)?;
+        report.into_check(name.clone())
     };
     match review() {
-        Ok(report) => Check {
-            name: name.clone(),
-            status: if report.findings.iter().any(Finding::actionable) {
-                "findings"
-            } else {
-                "passed"
-            }
-            .into(),
-            summary: report.summary.chars().take(750).collect(),
-            findings: report.findings,
-        },
+        Ok(check) => check,
         Err(e) => {
             eprintln!("{name} review failed: {e:#}");
             Check {

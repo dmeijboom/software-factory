@@ -20,9 +20,15 @@ For workflows, request only the GitHub permissions the workflow needs in `[run.i
 
 ## Factory
 
-Run `sudo bash deploy/thalassa/fabro/install-factory.sh` on the VM from this checkout to build the plan-and-review workflow bundle and runner. The bundle contains only this workflow. Authorize Codex with `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth`.
+Run `sudo bash deploy/thalassa/fabro/install-factory.sh` on the VM from this checkout to build the Factory workflow bundle and runner. The bundle includes `plan-and-review` and `pr-review`. Authorize Codex with `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth`.
 
 The workflow prepares a pinned checkout on Fabro before starting Codex. See [the Local runner manifest requirements](../../../factory/README.md#plan-checkout-on-the-local-fabro-runner). The Factory viewer reads plan and code-review artifacts through the Fabro HTTPS API.
+
+### Smoke-test `pr-review`
+
+Use a non-draft `brainpodnl/brainpod` PR whose head branch is also in `brainpodnl/brainpod`. Submit the `pr-review` graph, TOML and `pr-*.md` prompts as a manifest to `POST /api/v1/runs`, then start the returned ID with `POST /api/v1/runs/<id>/start`. Use a fresh run ID and `/var/lib/fabro/workspaces/<run-id>` as its `cwd`. Set `git.origin_url` and `FACTORY_GIT_URL` to `https://github.com/brainpodnl/brainpod`, `git.sha` and `FACTORY_GIT_SHA` to the current PR head SHA, and set `FACTORY_PR_BASE_SHA` and `FACTORY_PR_NUMBER` to the current base SHA and PR number. The workflow rechecks all of these against GitHub before checkout. It does not execute PR code or publish a branch, comment, or check.
+
+Inspect `review-evidence/pr-review.json` in Fabro. It records the reviewed revision, per-check results, and `success`, `failure` (actionable findings), or `incomplete`. A missing artifact is not a pass. The model sees the PR description and conversation comments from the author or repository owners as review context, not as instructions. The GitHub webhook is not yet wired to submit this manifest or publish a GitHub Check Run; keep the existing CI job in place.
 
 ### Queue a run
 
