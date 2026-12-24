@@ -63,29 +63,6 @@
               ];
             };
             cargoLock.lockFile = ./factory-submit/Cargo.lock;
-            buildFeatures = [ "embedded-workflow" ];
-            FACTORY_SUBMIT_BUNDLE_GZ =
-              let
-                # The graph is executed on Thalassa, not on the submitter's platform.
-                bundle = self.packages.x86_64-linux.factory-workflows;
-              in
-              pkgs.runCommand "factory-submit-bundle.json.gz"
-                {
-                  nativeBuildInputs = [
-                    pkgs.jq
-                    pkgs.gzip
-                  ];
-                }
-                ''
-                  jq -n --rawfile graph ${bundle}/plan-and-review.fabro \
-                    --rawfile config ${bundle}/plan-and-review.toml \
-                    --rawfile find ${bundle}/find-ticket.md --rawfile draft ${bundle}/draft-plan.md \
-                    --rawfile implement ${bundle}/implement.md --rawfile publish ${bundle}/publish-pr.md \
-                    --rawfile ci ${bundle}/pr-ci.md \
-                    '{graph: $graph, config: $config, prompts: {"find-ticket.md": $find,
-                      "draft-plan.md": $draft, "implement.md": $implement, "publish-pr.md": $publish, "pr-ci.md": $ci}}' \
-                    | gzip -n > "$out"
-                '';
             nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
             nativeCheckInputs = [ pkgs.git ];
             postFixup = ''

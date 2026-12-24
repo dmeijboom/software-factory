@@ -2,7 +2,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -13,8 +13,6 @@ use serde_json::{Value, json};
 
 const FABRO: &str = "https://fabro.brainhive.nl";
 const VIEWER: &str = "https://factory.apps.brain.hive";
-const GRAPH: &str = "plan-and-review.fabro";
-const CONFIG: &str = "plan-and-review.toml";
 const ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 #[derive(Parser)]
@@ -46,6 +44,12 @@ enum Action {
         /// Canonical refs/heads/…, refs/tags/…, or a full commit SHA.
         #[arg(long = "ref")]
         reference: String,
+        /// Immutable Fabro workflow-version ID registered for plan-and-review.
+        #[arg(long, env = "FACTORY_WORKFLOW_VERSION", value_parser = workflow_version)]
+        workflow_version: String,
+        /// Fabro environment ID of the clone-capable review runner.
+        #[arg(long, env = "FACTORY_FABRO_ENVIRONMENT")]
+        environment: String,
     },
 }
 
@@ -156,83 +160,65 @@ fn resolve_commit(repo: &str, reference: &str) -> Result<String> {
     Ok(commit.into())
 }
 
-fn run_id() -> Result<String> {
-    let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-    let bits = (time << 80) | (rand::random::<u128>() & ((1 << 80) - 1));
-    Ok((0..26)
-        .rev()
-        .map(|digit| char::from(ALPHABET[((bits >> (digit * 5)) & 31) as usize]))
-        .collect())
+fn workflow_version(value: &str) -> Result<String, String> {
+    if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(value.to_ascii_lowercase())
+    } else {
+        Err("Expected a 64-digit Fabro workflow-version ID".into())
+    }
 }
 
-#[derive(Deserialize)]
-struct Bundle {
-    graph: String,
-    config: String,
-    prompts: std::collections::BTreeMap<String, String>,
+fn default_branch(repo: &str) -> Result<String> {
+    let output = Command::new("gh")
+        .args([
+            "api",
+            "--hostname",
+            "github.com",
+            &format!("repos/{repo}"),
+            "--jq",
+            ".default_branch",
+        ])
+        .env("GH_PROMPT_DISABLED", "1")
+        .stderr(Stdio::inherit())
+        .output()
+        .context("Read the GitHub default branch")?;
+    ensure!(
+        output.status.success(),
+        "Could not read the default branch of {repo}"
+    );
+    let branch = std::str::from_utf8(&output.stdout)?.trim();
+    ensure!(
+        !branch.is_empty()
+            && branch != "null"
+            && Command::new("git")
+                .args(["check-ref-format", &format!("refs/heads/{branch}")])
+                .status()?
+                .success(),
+        "GitHub did not return a valid default branch"
+    );
+    Ok(branch.into())
 }
 
-impl Bundle {
-    #[cfg(feature = "embedded-workflow")]
-    fn embedded() -> Result<Self> {
-        let bytes = include_bytes!(env!("FACTORY_SUBMIT_BUNDLE_GZ"));
-        Ok(serde_json::from_reader(flate2::read::GzDecoder::new(
-            bytes.as_slice(),
-        ))?)
+fn intent(
+    version: &str,
+    environment: &str,
+    ticket: &str,
+    repo: &str,
+    branch: &str,
+    tag: Option<&str>,
+    commit: &str,
+) -> Value {
+    let mut target = json!({"kind": "git", "repo": repo, "branch": branch, "sha": commit});
+    if let Some(tag) = tag {
+        target["tag"] = json!(tag);
     }
-
-    #[cfg(not(feature = "embedded-workflow"))]
-    fn embedded() -> Result<Self> {
-        anyhow::bail!(
-            "This build has no workflow bundle; use the Factory release package (.#factory-submit)"
-        )
-    }
-
-    fn manifest(
-        &self,
-        id: &str,
-        ticket: &str,
-        repo: &str,
-        reference: &str,
-        commit: &str,
-    ) -> Result<Value> {
-        let origin = format!("https://github.com/{repo}");
-        let mut config: toml::Value = toml::from_str(&self.config)?;
-        let vars = config
-            .get_mut("run")
-            .and_then(|run| run.get_mut("environment"))
-            .and_then(|environment| environment.get_mut("env"))
-            .and_then(toml::Value::as_table_mut)
-            .context("Embedded workflow has no run.environment.env table")?;
-        for (key, value) in [
-            ("FACTORY_GIT_URL", origin.as_str()),
-            ("FACTORY_GIT_REF", reference),
-            ("FACTORY_GIT_SHA", commit),
-            ("FACTORY_TICKET_ID", ticket),
-        ] {
-            let entry = vars
-                .get_mut(key)
-                .with_context(|| format!("Embedded workflow is missing {key}"))?;
-            ensure!(
-                entry.as_str() == Some(""),
-                "Embedded workflow has a nonempty {key}"
-            );
-            *entry = toml::Value::String(value.into());
-        }
-        let files: serde_json::Map<String, Value> = self.prompts.iter().map(|(name, contents)| {
-            (name.clone(), json!({"content": contents, "ref": {"type": "file_inline", "original": name, "from": GRAPH}}))
-        }).collect();
-        Ok(json!({
-            "version": 1,
-            "run_id": id,
-            "cwd": format!("/var/lib/fabro/workspaces/{id}"),
-            "git": {"origin_url": origin, "sha": commit, "dirty": "clean", "push_outcome": {"type": "not_attempted"},
-                    "branch": reference.strip_prefix("refs/heads/").unwrap_or("HEAD")},
-            "goal": {"type": "value", "text": ticket},
-            "target": {"identifier": CONFIG, "path": GRAPH},
-            "workflows": {(GRAPH): {"source": self.graph, "config": {"path": CONFIG, "source": toml::to_string(&config)?}, "files": files}},
-        }))
-    }
+    json!({
+        "workflow_version_id": version,
+        "environment_id": environment,
+        "goal": ticket,
+        "target": target,
+        "args": {"inputs": {"ticket_id": ticket}, "auto_approve": false, "dry_run": false},
+    })
 }
 
 struct Api {
@@ -268,19 +254,30 @@ impl Api {
         })
     }
 
-    fn submit(&self, id: &str, manifest: &Value) -> Result<()> {
-        let created: Created = self
+    fn create(&self, intent: &Value) -> Result<String> {
+        let response = self
             .http
             .post(self.origin.join("api/v1/runs")?)
             .bearer_auth(&self.token)
-            .json(manifest)
+            .json(intent)
             .send()?
-            .error_for_status()?
-            .json()?;
+            .error_for_status()?;
         ensure!(
-            created.id == id,
-            "Fabro returned a different run ID; not starting it"
+            response.status() == reqwest::StatusCode::CREATED,
+            "Expected Fabro to create a submitted run, got {}",
+            response.status()
         );
+        let created: Created = response.json()?;
+        ensure!(
+            created.id.len() == 26
+                && matches!(created.id.as_bytes()[0], b'0'..=b'7')
+                && created.id.bytes().all(|b| ALPHABET.contains(&b)),
+            "Fabro returned an invalid run ID; not starting it"
+        );
+        Ok(created.id)
+    }
+
+    fn start(&self, id: &str) -> Result<()> {
         let response = self
             .http
             .post(self.origin.join(&format!("api/v1/runs/{id}/start"))?)
@@ -288,10 +285,10 @@ impl Api {
             .json(&json!({}))
             .send()?
             .error_for_status()?;
+        let started: Created = response.json()?;
         ensure!(
-            response.status().is_success(),
-            "Fabro start returned {}",
-            response.status()
+            started.id == id,
+            "Fabro returned a different run ID after start"
         );
         Ok(())
     }
@@ -307,18 +304,36 @@ fn main() -> Result<()> {
         ticket,
         repo,
         reference,
+        workflow_version,
+        environment,
     } = command;
     validate_target(&ticket, &repo, &reference)?;
-    let api = Api::new(origin, load_token(&token_file)?)?;
-    let bundle = Bundle::embedded()?;
-    let commit = resolve_commit(&repo, &reference)?;
-    let id = run_id()?;
-    let manifest = bundle.manifest(&id, &ticket, &repo, &reference, &commit)?;
-    let fabro_run = api.origin.join(&format!("runs/{id}"))?;
-    eprintln!(
-        "{ticket}: {repo} {reference} pinned to {commit}\nFabro run ID: {id}\nFabro: {fabro_run}"
+    ensure!(
+        !environment.trim().is_empty(),
+        "Expected a Fabro environment ID"
     );
-    api.submit(&id, &manifest)
+    let api = Api::new(origin, load_token(&token_file)?)?;
+    let commit = resolve_commit(&repo, &reference)?;
+    let branch = match reference.strip_prefix("refs/heads/") {
+        Some(branch) => branch.to_owned(),
+        None => default_branch(&repo)?,
+    };
+    let intent = intent(
+        &workflow_version,
+        &environment,
+        &ticket,
+        &repo,
+        &branch,
+        reference.strip_prefix("refs/tags/"),
+        &commit,
+    );
+    eprintln!("{ticket}: {repo} {reference} pinned to {commit} (working branch: {branch})");
+    let id = api.create(&intent).with_context(|| format!(
+        "Check the Fabro run list for {ticket} at {commit} before retrying an uncertain submission"
+    ))?;
+    let fabro_run = api.origin.join(&format!("runs/{id}"))?;
+    eprintln!("Fabro run ID: {id}\nFabro: {fabro_run}");
+    api.start(&id)
         .with_context(|| format!("Check {fabro_run} before retrying; do not submit a duplicate"))?;
     println!("Queued {id}\nFactory: {VIEWER}/runs/{id}");
     Ok(())
@@ -329,6 +344,7 @@ mod tests {
     use super::*;
 
     const ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const VERSION: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     #[test]
@@ -342,7 +358,11 @@ mod tests {
                 "--repo",
                 "owner/repo",
                 "--ref",
-                "refs/heads/main"
+                "refs/heads/main",
+                "--workflow-version",
+                VERSION,
+                "--environment",
+                "factory-docker"
             ])
             .is_ok()
         );
@@ -381,80 +401,40 @@ mod tests {
             github_endpoint("owner/repo", "refs/heads/topic/#42")?,
             "repos/owner/repo/commits/heads/topic/%2342"
         );
-        let id = run_id()?;
-        assert_eq!(id.len(), 26);
-        assert!(matches!(id.as_bytes().first(), Some(b'0'..=b'7')));
-        assert!(id.bytes().all(|b| ALPHABET.contains(&b)));
-        assert_ne!(run_id()?, run_id()?);
+        assert_eq!(
+            workflow_version(&VERSION.to_uppercase()),
+            Ok(VERSION.into())
+        );
+        assert!(workflow_version(SHA).is_err());
         Ok(())
     }
 
     #[test]
-    fn manifest_carries_one_pin_and_full_workflow() -> Result<()> {
-        let bundle = Bundle {
-            graph: "test graph".into(),
-            config: "[run.environment.env]\nFACTORY_GIT_URL = \"\"\nFACTORY_GIT_REF = \"\"\nFACTORY_GIT_SHA = \"\"\nFACTORY_TICKET_ID = \"\"".into(),
-            prompts: [("find-ticket.md".into(), "test prompt".into())].into(),
-        };
-        let manifest = bundle.manifest(
-            ID,
-            "GS-12",
-            "brainhivenl/blogfront",
-            "refs/heads/topic/main",
-            SHA,
-        )?;
-        assert_eq!(manifest["git"]["sha"], SHA);
-        assert_eq!(manifest["git"]["branch"], "topic/main");
-        assert_eq!(manifest["goal"]["text"], "GS-12");
-        let workflow = &manifest["workflows"][GRAPH];
-        assert_eq!(
-            workflow["files"]["find-ticket.md"]["content"],
-            "test prompt"
-        );
-        let config: toml::Value = toml::from_str(
-            workflow["config"]["source"]
-                .as_str()
-                .context("missing config")?,
-        )?;
-        let vars = &config["run"]["environment"]["env"];
-        assert_eq!(
-            vars["FACTORY_GIT_URL"].as_str(),
-            manifest["git"]["origin_url"].as_str()
-        );
-        assert_eq!(vars["FACTORY_GIT_SHA"].as_str(), Some(SHA));
-        assert_eq!(
-            vars["FACTORY_GIT_REF"].as_str(),
-            Some("refs/heads/topic/main")
-        );
-        assert_eq!(vars["FACTORY_TICKET_ID"].as_str(), Some("GS-12"));
-        Ok(())
-    }
-
-    #[cfg(feature = "embedded-workflow")]
-    #[test]
-    fn embedded_release_contains_runnable_graph_and_prompts() -> Result<()> {
-        let bundle = Bundle::embedded()?;
-        assert!(bundle.graph.contains("digraph PlanAndReview"));
-        for name in [
-            "find-ticket.md",
-            "draft-plan.md",
-            "implement.md",
-            "publish-pr.md",
-            "pr-ci.md",
-        ] {
-            assert!(
-                bundle
-                    .prompts
-                    .get(name)
-                    .is_some_and(|prompt| !prompt.is_empty())
+    fn intent_names_the_version_and_pins_the_exact_commit() {
+        for (branch, tag) in [("topic/main", None), ("main", Some("v1"))] {
+            let payload = intent(
+                VERSION,
+                "factory-docker",
+                "GS-12",
+                "owner/repo",
+                branch,
+                tag,
+                SHA,
+            );
+            let mut target = json!({"kind":"git", "repo":"owner/repo", "branch":branch, "sha":SHA});
+            if let Some(tag) = tag {
+                target["tag"] = json!(tag);
+            }
+            assert_eq!(
+                payload,
+                json!({"workflow_version_id":VERSION, "environment_id":"factory-docker", "goal":"GS-12",
+               "target":target, "args":{"inputs":{"ticket_id":"GS-12"},"auto_approve":false,"dry_run":false}})
             );
         }
-        bundle.manifest(ID, "GS-12", "owner/repo", "refs/heads/main", SHA)?;
-        Ok(())
     }
 
     #[test]
-    fn fabro_checks_created_id_before_starting() -> Result<()> {
+    fn fabro_starts_only_the_valid_server_assigned_run() -> Result<()> {
         use std::{
             io::{BufRead, BufReader, Read, Write},
             net::TcpListener,
@@ -467,7 +447,7 @@ mod tests {
             let server = thread::spawn(move || -> Result<()> {
                 let mut expected = vec![(
                     "POST /api/v1/runs".to_owned(),
-                    if matching_id { ID } else { "another-id" },
+                    if matching_id { ID } else { "../../another-run" },
                 )];
                 if matching_id {
                     expected.push((format!("POST /api/v1/runs/{ID}/start"), ID));
@@ -501,12 +481,20 @@ mod tests {
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body)?;
                     if request == "POST /api/v1/runs" {
-                        ensure!(serde_json::from_slice::<Value>(&body)?["run_id"] == ID);
+                        ensure!(
+                            serde_json::from_slice::<Value>(&body)?["workflow_version_id"]
+                                == VERSION
+                        );
                     }
                     let response = json!({"id": response_id}).to_string();
+                    let status = if request == "POST /api/v1/runs" {
+                        "201 Created"
+                    } else {
+                        "200 OK"
+                    };
                     write!(
                         socket,
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
                         response.len()
                     )?;
                 }
@@ -521,7 +509,17 @@ mod tests {
                 origin,
                 token: "fabro_dev_fixture".into(),
             };
-            let result = api.submit(ID, &json!({"run_id": ID}));
+            let result = api
+                .create(&intent(
+                    VERSION,
+                    "factory-docker",
+                    "GS-12",
+                    "owner/repo",
+                    "main",
+                    None,
+                    SHA,
+                ))
+                .and_then(|id| api.start(&id));
             assert_eq!(result.is_ok(), matching_id);
             server
                 .join()

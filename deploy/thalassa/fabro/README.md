@@ -22,7 +22,7 @@ For workflows, request only the GitHub permissions the workflow needs in `[run.i
 
 Thalassa is pinned to Fabro `0.457.0-nightly.0`. The cutover initialized a fresh storage root and seeded only the existing `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_WEBHOOK_SECRET` through the new vault API. The service account's Codex home and `/etc/fabro/server.env` were left in place. The pre-nightly run store and environment definitions are out of service at `/var/lib/fabro/storage-before-nightly` and `/etc/fabro/environments-before-nightly`; the old store contains secrets and must remain protected. Do not recreate `/etc/fabro/environments`: the nightly tries to import and rename that legacy directory, which the service user cannot do under `/etc/fabro`.
 
-The nightly accepts `RunIntent` rather than the old inline submission manifest. The graph still validates, but the workflow version and submission flow must be migrated before queueing production runs. The following manifest examples are for the former `0.254.0` deployment only.
+The nightly accepts `RunIntent` rather than the old inline submission manifest. The graph still validates, but the workflow version and submission flow must be migrated before queueing production runs. The manifest-based PR smoke test below is for the former `0.254.0` deployment only.
 
 ## Factory
 
@@ -38,16 +38,15 @@ Inspect `review-evidence/pr-review.json` in Fabro. It records the reviewed revis
 
 ### Queue a run
 
-Use Pi’s `/skill:factory-submit PROJECT-123 OWNER/REPO refs/heads/main`, or use the `factory` command. Build the client from the same release sources and lockfile as the deployed Thalassa workflow; the binary embeds the rendered Linux graph, config, and prompts. It does not need a local bundle or access to the Fabro host’s filesystem.
+The new submitter requires a registered, migrated `plan-and-review` workflow version and a clone-capable Fabro environment. Neither has been enabled on Thalassa yet. Do not pass an ID from the legacy graph or queue a production run until native private checkout and the human gates have been verified.
 
 ```bash
-# In the Factory release checkout, with gh authenticated to the target repo:
-factory_bin="$(nix build --no-link --print-out-paths .#factory-submit)/bin/factory"
-"$factory_bin" submit --ticket PROJECT-123 --repo OWNER/REPO --ref refs/heads/main
+# After registration and environment setup; gh must have access to the target repo.
+nix run .#factory-submit -- submit --ticket PROJECT-123 --repo OWNER/REPO \
+  --ref refs/heads/main --workflow-version "$workflow_version_id" \
+  --environment "$environment_id"
 ```
 
-The CLI defaults to `/home/dmeijboom/git/github.com/dmeijboom/agents/.devenv/state/factory/fabro-api-token`. On other checkouts or machines, override it with `FABRO_TOKEN_FILE` or `--token-file`.
+`FACTORY_WORKFLOW_VERSION` and `FACTORY_FABRO_ENVIRONMENT` can supply the last two values. Set `FABRO_TOKEN_FILE` or `--token-file` to override the local default dev-token file. The CLI resolves the ref through GitHub and supplies its exact SHA to `RunIntent`. For a tag or bare SHA, it uses the repository's default working branch; this does not change the pinned checkout commit.
 
-The command resolves and pins the supplied GitHub branch, tag or commit; it does not change a checkout. It sends `POST /api/v1/runs`, then starts only the returned matching run. If a submission or start request has an uncertain result, check the printed run link in Fabro before retrying. Do not submit a duplicate. If a run exists but remains `submitted`, start that same run in Fabro.
-
-Follow the links printed by the command: Factory shows the artifacts; human approvals happen in Fabro. Approving the exact revision in Fabro permits the agent to create or update its GitHub PR. Do not enable auto-approval. No recurring schedule is configured for this workflow.
+`POST /api/v1/runs` returns a run ID. The CLI prints its URL before requesting start. If create or start is uncertain, check the run list or printed URL before retrying. Never submit a duplicate or approve either gate on the user's behalf.

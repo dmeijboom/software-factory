@@ -41,9 +41,9 @@ The worker owns the [check roster](worker/checks.json), [review prompts](worker/
 
 The [Fabro worker](worker/) is a separate Rust crate alongside the viewer. The root flake packages it as `fabro-review-stage`. It is not a user-facing command. It keeps checkout-local review state under Git metadata and publishes immutable stage artifacts through Fabro; the Factory package does not include it. Individual finding selections are outside this first pass.
 
-### Plan checkout on the Local Fabro runner
+### Checkout and ticket intake
 
-Use `/skill:factory-submit <ticket> <owner/repo> <ref>` in Pi or `factory submit --ticket <ticket> --repo <owner/repo> --ref <ref>` from the [release package](../deploy/thalassa/fabro/README.md#queue-a-run). The submitter supplies **GitHub repo + Git ref + Kaneo ticket ID**. Resolve the branch, tag, or commit to its exact 40-character commit SHA before submission. With the Fabro 0.254.0 manifest API, submit a unique `run_id` and set `cwd` to `$FABRO_HOME/workspaces/<run_id>` (`/var/lib/fabro/workspaces/<run_id>` on Thalassa). In the workflow TOML, set `run.environment.env.FACTORY_GIT_URL` to the clean HTTPS origin, `FACTORY_GIT_SHA` to the resolved SHA, `FACTORY_GIT_REF` to the canonical branch ref (`refs/heads/...`), tag ref (`refs/tags/...`), or full commit SHA supplied by the user, and `FACTORY_TICKET_ID` to the exact ticket ID. Set the manifest goal to the same ticket ID, not a freeform brief. The manifest's `git.origin_url` and `git.sha` must match the checkout inputs so Fabro can scope its GitHub App token. Pass these as data, not shell arguments.
+The current submitter uses a `RunIntent` naming an immutable workflow version, a clone-capable environment, and an exact GitHub commit SHA. See the [Thalassa runbook](../deploy/thalassa/fabro/README.md#queue-a-run) for arguments and rollout status. The existing graph described below still uses its legacy checkout stage and has not been migrated or registered for that submission path.
 
 Fabro checks out the pinned commit, then launches Codex ACP without the checkout credentials. Find Ticket writes `review-evidence/ticket.json` with the ticket ID, title, and description. A missing, ambiguous, or mismatched ticket stops the run before drafting. Planning and independent review use the same validated snapshot.
 
