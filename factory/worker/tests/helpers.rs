@@ -7,31 +7,34 @@ fn snapshot(ticket_id: &str, description: &str) -> String {
     json!({"schema_version": 1, "ticket_id": ticket_id, "title": "Fixture", "description": description}).to_string()
 }
 
-fn verifies(dir: &Path) -> Result<bool> {
-    Ok(Command::new(env!("CARGO_BIN_EXE_fabro-review-stage"))
-        .current_dir(dir)
-        .args(["verify-ticket-snapshot", "TEST-12"])
-        .output()?
-        .status
-        .success())
-}
-
 #[test]
 fn native_ticket_snapshot_must_match_the_requested_ticket() -> Result<()> {
     let workspace = tempfile::tempdir()?;
-    let evidence = workspace.path().join("review-evidence");
-    fs::create_dir(&evidence)?;
-    let ticket = evidence.join("ticket.json");
-
-    assert!(!verifies(workspace.path())?);
-    fs::write(&ticket, snapshot("TEST-13", "Wrong ticket"))?;
-    assert!(!verifies(workspace.path())?);
-    fs::write(&ticket, snapshot("TEST-12", ""))?;
-    assert!(!verifies(workspace.path())?);
-    fs::write(&ticket, snapshot("TEST-12", &"a".repeat(64 * 1024)))?;
-    assert!(!verifies(workspace.path())?);
-    fs::write(&ticket, snapshot("TEST-12", "Original brief"))?;
-    assert!(verifies(workspace.path())?);
+    let dir = workspace.path();
+    fs::create_dir(dir.join("review-evidence"))?;
+    let args = ["pin-ticket", "TEST-12"];
+    assert!(!stage(dir, &args, None)?.status.success());
+    assert!(
+        !stage(dir, &args, Some(&snapshot("TEST-13", "Wrong ticket")))?
+            .status
+            .success()
+    );
+    assert!(
+        !stage(
+            dir,
+            &args,
+            Some(&snapshot("TEST-12", &"é".repeat(32 * 1024)))
+        )?
+        .status
+        .success()
+    );
+    let original = snapshot("TEST-12", "Original brief");
+    success(dir, &args, Some(&original))?;
+    let persisted = fs::read(dir.join("review-evidence/ticket.json"))?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&persisted)?,
+        serde_json::from_str::<serde_json::Value>(&original)?
+    );
     Ok(())
 }
 
@@ -41,17 +44,20 @@ fn rejects_a_symlinked_artifact_or_evidence_directory() -> Result<()> {
     use std::os::unix::fs::symlink;
 
     let workspace = tempfile::tempdir()?;
-    let evidence = workspace.path().join("review-evidence");
+    let dir = workspace.path();
+    let evidence = dir.join("review-evidence");
     let elsewhere = tempfile::tempdir()?;
-    let ticket = elsewhere.path().join("ticket.json");
-    fs::write(&ticket, snapshot("TEST-12", "Original brief"))?;
-
+    let input = snapshot("TEST-12", "Original brief");
+    let args = ["pin-ticket", "TEST-12"];
     symlink(elsewhere.path(), &evidence)?;
-    assert!(!verifies(workspace.path())?);
+    assert!(!stage(dir, &args, Some(&input))?.status.success());
     fs::remove_file(&evidence)?;
     fs::create_dir(&evidence)?;
-    symlink(ticket, evidence.join("ticket.json"))?;
-    assert!(!verifies(workspace.path())?);
+    symlink(
+        elsewhere.path().join("ticket.json"),
+        evidence.join("ticket.json"),
+    )?;
+    assert!(!stage(dir, &args, Some(&input))?.status.success());
     Ok(())
 }
 

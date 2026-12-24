@@ -4,7 +4,9 @@
   "properties": {
     "summary": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "pattern": "\\S",
+      "maxLength": 750
     },
     "findings": {
       "type": "array",
@@ -21,11 +23,13 @@
           },
           "title": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "pattern": "\\S"
           },
           "evidence": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "pattern": "\\S"
           },
           "path": {
             "type": [
@@ -68,7 +72,22 @@
           "adr",
           "disposition",
           "change_evidence"
-        ]
+        ],
+        "if": {
+          "properties": {
+            "disposition": {
+              "const": "needs_action"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "change_evidence": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          }
+        }
       },
       "maxItems": 24
     }

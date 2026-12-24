@@ -107,24 +107,10 @@ pub(crate) fn plan(pinned_sha: &str) -> Result<()> {
         "Invalid plan draft"
     );
     let mut checks: Value = stdin()?;
-    let verdict = checks["verdict"]
-        .as_str()
-        .context("Missing plan verdict")?
-        .to_owned();
-    ensure!(
-        matches!(verdict.as_str(), "ready" | "revise" | "human")
-            && checks["summary"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty())
-            && checks["findings"].is_array()
-            && checks["relevant_adrs"]
-                .as_array()
-                .is_some_and(|a| a.iter().all(Value::is_string)),
-        "Invalid plan review"
-    );
-    checks["schema_version"] = json!(1);
     let mut count: u8 = read("plan-budget.json")?;
-    let revise = verdict == "revise" && count < 5;
+    let revise =
+        checks["verdict"].as_str().context("Missing plan verdict")? == "revise" && count < 5;
+    checks["schema_version"] = json!(1);
     if revise {
         count += 1;
         write("plan-budget.json", &count)?;

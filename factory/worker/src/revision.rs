@@ -120,9 +120,8 @@ pub(super) struct Report {
 }
 
 impl Report {
-    pub(super) fn into_check(self, name: String) -> Result<Check> {
-        self.validate()?;
-        Ok(Check {
+    fn into_check(self, name: String) -> Check {
+        Check {
             name,
             status: if self.findings.iter().any(Finding::actionable) {
                 "findings"
@@ -130,41 +129,10 @@ impl Report {
                 "passed"
             }
             .into(),
-            summary: self.summary.chars().take(750).collect(),
+            summary: self.summary,
             findings: self.findings,
-        })
+        }
     }
-
-    fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.summary.trim().is_empty() && self.findings.len() <= 24,
-            "Invalid report"
-        );
-        ensure!(
-            !self.findings.iter().any(|f| f.title.trim().is_empty()
-                || f.evidence.trim().is_empty()
-                || !matches!(f.severity.as_str(), "medium" | "high" | "critical")
-                || !matches!(f.disposition.as_str(), "needs_action" | "follow_up")
-                || f.line == Some(0)
-                || f.actionable()
-                    && f.change_evidence
-                        .as_deref()
-                        .is_none_or(|v| v.trim().is_empty())),
-            "Invalid finding"
-        );
-        Ok(())
-    }
-}
-
-fn stable_key(key: &str) -> bool {
-    key.len() <= 256
-        && key.split('|').count() == 3
-        && key.split('|').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.:/".contains(&b))
-        })
 }
 
 fn pairs(entries: Vec<(String, String)>) -> Result<BTreeMap<String, String>> {
@@ -206,9 +174,6 @@ fn grouping(checks: &[Check]) -> Result<Vec<Group>> {
         [&titles, &summaries, &keys]
             .iter()
             .all(|m| m.keys().collect::<BTreeSet<_>>() == reps)
-            && titles.values().all(|v| valid_label(v, 256))
-            && summaries.values().all(|v| valid_label(v, 640))
-            && keys.values().all(|k| stable_key(k))
             && keys.values().collect::<BTreeSet<_>>().len() == keys.len()
             && duplicates
                 .iter()
@@ -224,8 +189,8 @@ fn grouping(checks: &[Check]) -> Result<Vec<Group>> {
         }
         let mut group = Group {
             key: keys[&id].clone(),
-            title: titles[&id].chars().take(256).collect(),
-            summary: summaries[&id].chars().take(640).collect(),
+            title: titles[&id].clone(),
+            summary: summaries[&id].clone(),
             actionable: false,
             attempts: 0,
             attempt_limit: 3,
@@ -424,7 +389,7 @@ pub(crate) fn record(name: &str) -> Result<()> {
     let report: Report = stdin()?;
     write(
         &format!("check-{name}.json"),
-        &(candidate.head, report.into_check(name.into())?),
+        &(candidate.head, report.into_check(name.into())),
     )
 }
 
@@ -473,10 +438,6 @@ pub(crate) fn collect() -> Result<()> {
         "grouping-input.json",
         &json!({"findings":findings,"known_issues":known}),
     )
-}
-
-fn valid_label(text: &str, max: usize) -> bool {
-    !text.trim().is_empty() && text.len() <= max && !text.chars().any(char::is_control)
 }
 
 pub(crate) fn finish() -> Result<()> {
