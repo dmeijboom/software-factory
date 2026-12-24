@@ -137,6 +137,7 @@ enum Lane {
     Attention,
     Active,
     Waiting,
+    Failed,
     Finished,
 }
 
@@ -145,6 +146,7 @@ fn lane(run: &Run) -> Lane {
         "blocked" | "paused" => Lane::Attention,
         "running" | "starting" => Lane::Active,
         "submitted" | "pending" | "runnable" => Lane::Waiting,
+        "failed" | "dead" => Lane::Failed,
         _ => Lane::Finished,
     }
 }
@@ -208,6 +210,7 @@ fn board(runs: &[Run]) -> Markup {
                     (Lane::Attention, "Needs you", "No decisions or blockers right now."),
                     (Lane::Active, "Agent activity", "No runs in progress."),
                     (Lane::Waiting, "Queued", "No runs waiting to start."),
+                    (Lane::Failed, "Failed", "No recent failures."),
                 ] {
                     @let rows = runs.iter().filter(|run| lane(run) == group).collect::<Vec<_>>();
                     section.room-lane aria-label=(title) {

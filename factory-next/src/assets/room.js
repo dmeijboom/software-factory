@@ -13,14 +13,18 @@ function schedule() {
 }
 
 async function refresh() {
+  clearTimeout(timer);
   timer = undefined;
+  if (signedOut) return;
   if (loading) {
     pending = true;
     return;
   }
   loading = true;
+  pending = false;
+  const search = window.location.search;
   try {
-    const response = await fetch('/room/runs' + window.location.search);
+    const response = await fetch('/room/runs' + search);
     if (response.status === 401) {
       signedOut = true;
       clearInterval(poll);
@@ -28,6 +32,7 @@ async function refresh() {
       live.textContent = 'Session expired. Reload to sign in.';
     } else if (response.ok) {
       const markup = await response.text();
+      if (search !== window.location.search) return;
       if (previousMarkup !== markup) {
         previousMarkup = markup;
         const focused = Array.from(list.querySelectorAll('a'));
@@ -50,12 +55,20 @@ async function refresh() {
     live.textContent = 'Connection lost. Retrying…';
   } finally {
     loading = false;
-    if (pending) {
-      pending = false;
-      schedule();
-    }
+    if (!signedOut && search !== window.location.search) refresh();
+    else if (pending) schedule();
   }
 }
+
+list.addEventListener('click', event => {
+  const link = event.target.closest('.room-switch a');
+  if (!link || signedOut || event.defaultPrevented || event.button !== 0 ||
+      event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  if (link.href !== window.location.href) history.pushState(null, '', link.href);
+  refresh();
+});
+window.addEventListener('popstate', refresh);
 
 stream.addEventListener('open', schedule);
 stream.addEventListener('refresh', schedule);

@@ -319,6 +319,9 @@ mod tests {
                     {"id": OTHER, "title": "Review the plan", "workflow": {"slug": "plan-preview"}, "lifecycle": {"status": {"kind": "blocked"}}},
                     {"id": "01ARZ3NDEKTSV4RRFFQ69G5FAX", "title": "Check the build", "workflow": {"slug": "verify"}, "lifecycle": {"status": {"kind": "succeeded"}}},
                     {"id": "01ARZ3NDEKTSV4RRFFQ69G5FAY", "title": "Test the branch", "workflow": {"slug": "verify"}, "lifecycle": {"status": {"kind": "pending"}}},
+                    {"id": "01ARZ3NDEKTSV4RRFFQ69G5FAZ", "title": "Build the package", "workflow": {"slug": "verify"}, "lifecycle": {"status": {"kind": "running"}}},
+                    {"id": "01ARZ3NDEKTSV4RRFFQ69G5FB0", "title": "Publish the package", "workflow": {"slug": "verify"}, "lifecycle": {"status": {"kind": "failed"}}},
+                    {"id": "01ARZ3NDEKTSV4RRFFQ69G5FB1", "title": "Run the integration tests", "workflow": {"slug": "verify"}, "lifecycle": {"status": {"kind": "dead"}}},
                 ]}))
             }))
             .route("/api/v1/runs/{id}", get(|State(waiting): State<Arc<AtomicBool>>, Path(id): Path<String>| async move {
@@ -464,7 +467,19 @@ mod tests {
             .await
             .unwrap();
         assert!(board.contains("Workflow board"));
-        assert!(board.contains("Test the branch"));
+        for (lane, title, status) in [
+            ("Queued", "Test the branch", "pending"),
+            ("Agent activity", "Build the package", "running"),
+            ("Failed", "Publish the package", "failed"),
+            ("Failed", "Run the integration tests", "dead"),
+        ] {
+            let (_, section) = board
+                .split_once(&format!("class=\"room-lane\" aria-label=\"{lane}\""))
+                .unwrap();
+            let (rows, _) = section.split_once("</section>").unwrap();
+            assert!(rows.contains(&format!("<strong>{title}</strong>")));
+            assert!(rows.contains(&format!("data-status=\"{status}\"")));
+        }
         assert!(!board.contains("On stage"));
         web.abort();
         server.abort();
