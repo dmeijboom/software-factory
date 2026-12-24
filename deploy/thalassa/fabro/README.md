@@ -30,6 +30,10 @@ Thalassa is pinned to Fabro `0.457.0-nightly.0`. The cutover initialized a fresh
 
 The nightly accepts `RunIntent` rather than the old inline submission manifest. The graph still validates, but the workflow version and submission flow must be migrated before queueing production runs. The manifest-based PR smoke test below is for the former `0.254.0` deployment only.
 
+### Native agent on the Codex subscription
+
+Use authenticated Fabro `backend="api"` stages for the migration when only subscription billing is required. The [native coding smoke](smoke/native/native-coding.fabro) ran on `factory-checkout` and [passed](https://fabro.brainhive.nl/runs/01MAM5HAD90ZZD0AWGEXZFKY23): Fabro's agent fixed the workspace script and a separate command verified three test cases. Fabro reported `openai-codex/gpt-5.6-sol`; no API key or Codex CLI credential was supplied to the container. `fabro-checkout:nix` includes Bash, find, and grep for the native agent's tool harness. This does not yet verify Kaneo intake, review policy, or publication.
+
 ### Codex Docker runner
 
 `nix build .#fabro-review-image` builds `fabro-review:nix` using the pinned checkout image tools, Codex ACP, and the Rust worker. Thalassa's `factory-review` Docker environment selects this image. The image contains no credentials. The [smoke workflow](smoke/codex.fabro) stages a temporary vault-provided Codex credential in the container's private home and unsets the raw credential before launching ACP. Do not configure this secret for arbitrary workflows.

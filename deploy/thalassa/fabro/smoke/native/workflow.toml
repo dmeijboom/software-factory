@@ -1,0 +1,9 @@
+[workflow]
+graph = "native-coding.fabro"
+
+[run.run_branch]
+enabled = false
+push = false
+
+[run.pull_request]
+enabled = false

@@ -16,6 +16,7 @@ pkgs.dockerTools.buildLayeredImage {
     dockerTools.usrBinEnv
     findutils
     gitMinimal
+    gnugrep
     gnutar
     gzip
     util-linuxMinimal
