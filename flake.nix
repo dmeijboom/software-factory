@@ -75,14 +75,20 @@
             '';
             meta.mainProgram = "factory";
           };
-          fabro-runner = pkgs.buildEnv {
-            name = "fabro-runner";
-            paths = (import ./factory/nix/fabro-tools.nix { inherit pkgs; }).packages ++ [
+          fabro-server = pkgs.buildEnv {
+            name = "fabro-server";
+            paths = [
+              (import ./factory/nix/fabro-tools.nix { inherit pkgs; }).fabro
               pkgs.git
               pkgs.gh
               pkgs.jq
               pkgs.ripgrep
             ];
+            pathsToLink = [ "/bin" ];
+          };
+          fabro-runner = pkgs.buildEnv {
+            name = "fabro-runner";
+            paths = [ fabro-server ] ++ (import ./factory/nix/fabro-tools.nix { inherit pkgs; }).legacyAgentPackages;
             pathsToLink = [ "/bin" ];
           };
           fabro-review-stage = rustPlatform.buildRustPackage {
@@ -113,10 +119,10 @@
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           fabro-thalassa-services = import ./deploy/thalassa/fabro/packages.nix { inherit pkgs; };
           fabro-checkout-image = import ./deploy/thalassa/fabro/checkout-image.nix { inherit pkgs; };
-          fabro-review-image = import ./deploy/thalassa/fabro/checkout-image.nix {
+          fabro-workflow-image = import ./deploy/thalassa/fabro/checkout-image.nix {
             inherit pkgs;
-            name = "fabro-review";
-            extraPackages = [ self.packages.${system}.fabro-runner self.packages.${system}.fabro-review-stage ];
+            name = "fabro-workflow";
+            extraPackages = [ self.packages.${system}.fabro-review-stage ];
           };
         }
       );

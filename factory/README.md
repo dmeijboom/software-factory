@@ -27,6 +27,8 @@ Fabro captures the reviewed plan in `review-evidence/plan.json`. For code review
 
 ### Plan and review a change
 
+Thalassa runs Fabro’s native agent with server-vault Codex OAuth, no Codex CLI or ACP. The native Kaneo catalog and the standalone ticket intake graph are part of the migration. The end-to-end graph and behavior described below are the legacy policy reference and are not registered as a production workflow on the nightly.
+
 [`plan-and-review.toml`](nix/fabro/plan-and-review.toml) is the workflow for taking a task through planning and code review.
 
 1. Fabro runs the Rust checkout stage, then launches Codex to read the exact ticket using Kaneo MCP. The worker validates and pins the ticket snapshot before Codex drafts a plan in the same worktree. A separate stage reviews it against the pinned ticket and ADRs. Actionable findings or check errors return to drafting at most five times without checking out again or re-fetching the ticket. Human plan feedback does not replenish that budget.

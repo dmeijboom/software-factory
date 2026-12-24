@@ -1,0 +1,23 @@
+[workflow]
+graph = "ticket-intake.fabro"
+
+[run.inputs]
+ticket_id = ""
+kaneo_workspace_id = ""
+kaneo_project_id = ""
+
+[run.model]
+name = "gpt-6.2-sol"
+
+[run.agent.mcps.factory-kaneo]
+id = "factory-kaneo"
+
+[run.artifacts]
+include = ["review-evidence/ticket.json"]
+
+[run.run_branch]
+enabled = false
+push = false
+
+[run.pull_request]
+enabled = false

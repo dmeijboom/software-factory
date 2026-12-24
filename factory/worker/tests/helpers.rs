@@ -272,3 +272,24 @@ fn pr_review_is_repo_scoped_and_fails_closed_when_reports_are_missing() -> Resul
     assert_eq!(verdict()?, "success");
     Ok(())
 }
+
+#[test]
+fn native_ticket_snapshot_must_match_the_requested_ticket() -> Result<()> {
+    let worktree = Checkout::new()?;
+    let evidence = worktree.path.join("review-evidence");
+    fs::create_dir(&evidence)?;
+    let mut verify = worktree.worker();
+    verify.args(["verify-ticket-snapshot", "TEST-12"]);
+    assert!(!verify.output()?.status.success());
+    fs::write(
+        evidence.join("ticket.json"),
+        snapshot("TEST-13", "Wrong ticket"),
+    )?;
+    assert!(!verify.output()?.status.success());
+    fs::write(
+        evidence.join("ticket.json"),
+        snapshot("TEST-12", "Original brief"),
+    )?;
+    success(verify.output()?)?;
+    Ok(())
+}

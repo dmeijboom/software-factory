@@ -1,6 +1,5 @@
 //! Internal Fabro worker. The web viewer only reads Fabro artifacts.
 mod checkout;
-mod codex_login;
 mod pr_review;
 mod publication;
 mod review;
@@ -50,7 +49,7 @@ struct Cli {
 enum Operation {
     Checkout,
     PinTicket,
-    PrepareCodex,
+    VerifyTicketSnapshot { ticket_id: String },
     PreparePrReview { checks: PathBuf, prompts: PathBuf },
     FinishPrReview,
     Stage(Options),
@@ -268,6 +267,16 @@ fn read_review_input<T: DeserializeOwned>(path: &Path) -> Result<T> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+fn verify_ticket_snapshot(evidence: &Path, expected: &str) -> Result<Ticket> {
+    ensure!(
+        evidence.symlink_metadata()?.is_dir(),
+        "review-evidence is not a real directory"
+    );
+    let ticket: Ticket = read_review_input(&evidence.join("ticket.json"))?;
+    ticket.validate(expected)?;
+    Ok(ticket)
+}
+
 fn pin_ticket() -> Result<()> {
     let (cwd, root) = stage_workspace()?;
     let base = env::var("FACTORY_GIT_SHA").context("FACTORY_GIT_SHA is required")?;
@@ -275,13 +284,7 @@ fn pin_ticket() -> Result<()> {
     check_plan_worktree(&base, b"?? review-evidence/ticket.json\0").context(
         "Ticket lookup must leave the pinned checkout unchanged except for its snapshot",
     )?;
-    let evidence = cwd.join("review-evidence");
-    ensure!(
-        fs::symlink_metadata(&evidence)?.is_dir(),
-        "review-evidence is not a real directory"
-    );
-    let ticket: Ticket = read_review_input(&evidence.join("ticket.json"))?;
-    ticket.validate(&expected)?;
+    let ticket = verify_ticket_snapshot(&cwd.join("review-evidence"), &expected)?;
     let pinned = root.join("ticket.json");
     if pinned.try_exists()? {
         ensure!(
@@ -830,7 +833,10 @@ fn main() -> Result<()> {
             pin_ticket()?;
             Ok(json!({}))
         }),
-        Operation::PrepareCodex => codex_login::prepare(),
+        Operation::VerifyTicketSnapshot { ticket_id } => {
+            verify_ticket_snapshot(Path::new("review-evidence"), &ticket_id)?;
+            Ok(())
+        }
         Operation::PreparePrReview { checks, prompts } => {
             serve(|_| pr_review::prepare(&checks, &prompts))
         }

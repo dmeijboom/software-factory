@@ -8,15 +8,15 @@
 
 The VM's [cloud-init](cloud-init.yaml) installs Nix on the Debian base and allows key-only SSH. It takes an administrator public key in place of `@admin_key@`. Once VM provisioning completes, attach the VM to the load balancer's target groups. The SSH bootstrap listener is restricted to the administrator's source address; remove it when a private management path is available.
 
-Copy the release sources to the VM in the same layout, excluding local state, credentials, and build outputs. Run `sudo bash deploy/thalassa/fabro/install.sh` to build and activate the pinned `fabro-runner` and `fabro-thalassa-services` flake packages on the VM. Fabro, Codex, Git, Docker, Nginx, and Certbot run from Nix packages. The Nix systemd proxy and renewal units replace the Debian units without moving the existing certificates or ACME account.
+Copy the release sources to the VM in the same layout, excluding local state, credentials, and build outputs. Run `sudo bash deploy/thalassa/fabro/install.sh` to build and activate the pinned `fabro-server` and `fabro-thalassa-services` flake packages on the VM. Fabro, Git, Docker, Nginx, and Certbot run from Nix packages. The live Fabro service profile does not include Codex or ACP. The Nix systemd proxy and renewal units replace the Debian units without moving the existing certificates or ACME account.
 
-When public DNS resolves to the load balancer, run `sudo bash deploy/thalassa/fabro/enable-tls.sh <acme-email>`. It issues a webroot certificate and enables automatic renewal and Nginx reloads. Confirm HTTPS, confirm an unauthenticated API request is rejected, and run a workflow with a dev token before cutover. The token is in the root-owned `/etc/fabro/server.env`; do not commit it or put it in logs. The Fabro service account needs a dedicated Codex login before inference can be verified.
+When public DNS resolves to the load balancer, run `sudo bash deploy/thalassa/fabro/enable-tls.sh <acme-email>`. It issues a webroot certificate and enables automatic renewal and Nginx reloads. Confirm HTTPS, confirm an unauthenticated API request is rejected, and run a workflow with a dev token before cutover. The token is in the root-owned `/etc/fabro/server.env`; do not commit it or put it in logs. Configure the native model provider with `fabro provider login --server https://fabro.brainhive.nl --provider openai` and choose device login for Codex subscription billing.
 
 ## GitHub App
 
 Fabro uses the enterprise-owned `brainhive-fabro` App, not a personal `gh` login. Import the private PEM into the server vault as the `GITHUB_APP_PRIVATE_KEY` file secret; only the App's public identifiers belong in `settings.toml`. Both organization installations were verified with the private repository lookup API. Fabro 0.254.0's lookup requests both `contents: write` and `pull_requests: write`, even when the workflow only needs Git access.
 
-For workflows, request only the GitHub permissions the workflow needs in `[run.integrations.github.permissions]`. On this version, `local` shell command stages strip `GITHUB_TOKEN` even when explicitly supplied. ACP stages receive the scoped installation token at process launch. The plan-and-review workflow uses a checkout-only ACP stage backed by the Rust worker for authenticated Git. It removes the token from pre-approval Codex launches and passes it only to post-approval publication and CI agents. Those stages require the [GitHub App permissions](../../../factory/README.md#github-publication-and-ci) in the repository installation. Invoke Nix tools by absolute path (for example `/opt/fabro-runner/bin/git`), since the login shell may reset `PATH`. A VM ACP smoke test verified a private read in `brainpodnl` and a temporary branch push, exact SHA, and deletion in `brainhivenl`. No default branch was modified.
+For native review workflows, let Fabro fetch the pinned GitHub target and do not request GitHub write permissions. Enabling managed push for native PR publication in this nightly also pushes checkpoints during the run, so it is not an approval boundary. Publication and CI repairs need a separate trusted post-approval path that verifies the exact approved commit.
 
 ## Rootless Docker
 
@@ -34,19 +34,15 @@ The nightly accepts `RunIntent` rather than the old inline submission manifest. 
 
 Use authenticated Fabro `backend="api"` stages for the migration when only subscription billing is required. The [native coding smoke](smoke/native/native-coding.fabro) ran on `factory-checkout` and [passed](https://fabro.brainhive.nl/runs/01MAM5HAD90ZZD0AWGEXZFKY23): Fabro's agent fixed the workspace script and a separate command verified three test cases. Fabro reported `openai-codex/gpt-5.6-sol`; no API key or Codex CLI credential was supplied to the container. `fabro-checkout:nix` includes Bash, find, and grep for the native agent's tool harness. This does not yet verify Kaneo intake, review policy, or publication.
 
-### Codex Docker runner
+### Native Kaneo MCP
 
-`nix build .#fabro-review-image` builds `fabro-review:nix` using the pinned checkout image tools, Codex ACP, and the Rust worker. Thalassa's `factory-review` Docker environment selects this image. The image contains no credentials. The [smoke workflow](smoke/codex.fabro) stages a temporary vault-provided Codex credential in the container's private home and unsets the raw credential before launching ACP. Do not configure this secret for arbitrary workflows.
+Thalassa's MCP catalog has a `factory-kaneo` HTTP transport. The Authorization header resolves `FACTORY_KANEO_AUTHORIZATION` from the Fabro vault; never put the header in a workflow bundle or into the agent's environment. Rotate the existing temporary OAuth credential before its January 8, 2027 expiry. The [ticket intake graph](../../../factory/nix/fabro/ticket-intake/ticket-intake.fabro) uses `gpt-6.2-sol` and accepts the exact ticket ID and its pinned workspace and project IDs. Bundle `find-ticket.md` from the worker prompts with `scope.md` appended under the name `find-ticket.md`. The [live Brainpod intake smoke](https://fabro.brainhive.nl/runs/01MAM6GZ0TQ3CFYWEX9PAGNYKR) used `openai-codex/gpt-6.2-sol` and accepted the verified `BRA-42` artifact. It did not write to Kaneo or GitHub. Fabro workflow version: `54c5a126142609a12d3bf7b378c25800101066681965b9918500f7c659063f01`.
 
-A direct, read-only Codex inference in the image succeeded with the service account's existing login. Fabro `0.457.0-nightly.0` separately rejects the ACP-only `RunIntent` with `fabro.model.no_ready_provider` when its own provider vault has no ready provider, even though ACP uses its own credentials. Configure Fabro's provider through its supported login flow or verify a release that fixes ACP-only admission before registering the production workflow. A follow-up test confirmed that Codex can answer but cannot run even `/bin/pwd`: Docker denies bubblewrap's nested user namespace. Resolve the sandbox compatibility without broadening the production container's privileges, then recheck workspace tool execution. The temporary smoke credential was removed; Codex's host login was left intact.
+## Factory migration audit
 
-Keep the review run's GitHub permissions read-only. In this nightly, enabling managed push for native PR publication also pushes checkpoints during the run, so it is not an approval boundary. Use a separate trusted post-approval publication and CI flow that verifies the reviewed commit instead of enabling managed push in the review workflow.
-
-## Factory
-
-Run `sudo bash deploy/thalassa/fabro/install-factory.sh` on the VM from this checkout to build the Factory workflow bundle and runner. The bundle includes `plan-and-review` and `pr-review`. Authorize Codex with `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth`.
-
-The workflow prepares a pinned checkout on Fabro before starting Codex. See [checkout and ticket intake](../../../factory/README.md#checkout-and-ticket-intake). The Factory viewer reads plan and code-review artifacts through the Fabro HTTPS API.
+- **Keep:** pinned `RunIntent` submission, rootless Docker, server-vault Codex subscription OAuth, and the read-only Factory viewer. Keep the existing check roster, prompts, review budgets, exact-revision validation, and human decisions during the port.
+- **Retired on Thalassa:** Codex and ACP binaries from the live runner, the Codex-in-Docker image, the temporary smoke credential, and the legacy mounted workflow bundle. The old Codex account files were not deleted; the native workflow does not use them.
+- **Still to port:** the legacy plan-and-review and PR-review graphs and worker-driven review/implementation calls. These remain in source as the policy reference, not as deployable workflows on Thalassa. `install-factory.sh` builds and loads the native `fabro-workflow:nix` image, which supplies the Rust helper without Codex or ACP. Do not switch on managed pushes to work around the missing post-approval publication and CI flow.
 
 ### Smoke-test `pr-review`
 
@@ -56,7 +52,7 @@ Inspect `review-evidence/pr-review.json` in Fabro. It records the reviewed revis
 
 ### Queue a run
 
-The new submitter requires a registered, migrated `plan-and-review` workflow version and its Docker environment. Thalassa's `factory-checkout` environment has been verified for checkout only. Do not pass an ID from the legacy graph or queue a production run until the migrated workflow and its human gates have been verified.
+The new submitter requires a registered, migrated `plan-and-review` workflow version and its Docker environment. Thalassa's `factory-checkout` environment has verified pinned checkout and native coding; `factory-workflow` also contains the Rust helper. Do not pass an ID from the legacy graph or queue a production run until the migrated workflow and its human gates have been verified.
 
 ```bash
 # After registration and environment setup; gh must have access to the target repo.

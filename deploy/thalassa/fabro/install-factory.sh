@@ -2,8 +2,8 @@
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 root=$(realpath "${1:-../../..}")
-install -d -o fabro -g fabro -m 0700 /var/lib/fabro/workspaces
 nix --extra-experimental-features 'nix-command flakes' build \
-    --out-link /opt/factory-workflows "path:$root#factory-workflows"
-nix --extra-experimental-features 'nix-command flakes' build \
-    --out-link /opt/fabro-runner "path:$root#fabro-runner"
+    --out-link /opt/fabro-workflow-image "path:$root#fabro-workflow-image"
+uid=$(id -u fabro)
+runuser -u fabro -- env DOCKER_HOST="unix:///run/user/$uid/docker.sock" \
+    /opt/fabro-host/bin/docker load -i /opt/fabro-workflow-image

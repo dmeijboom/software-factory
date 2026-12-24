@@ -1,0 +1,13 @@
+digraph TicketIntake {
+  graph [goal="{{ inputs.ticket_id }}"]
+  start [shape=Mdiamond]
+  lookup [backend="api", label="Fetch the exact Kaneo ticket", goal_gate=true, max_retries=0,
+    timeout="5m", reasoning_effort="medium", prompt="@find-ticket.md"]
+  verify [shape=parallelogram, label="Validate the ticket snapshot", goal_gate=true,
+    script="/bin/fabro-review-stage verify-ticket-snapshot {{ inputs.ticket_id }}"]
+  done [shape=Msquare]
+  start -> lookup
+  lookup -> verify [condition="outcome=succeeded"]
+  lookup -> done
+  verify -> done
+}
