@@ -18,6 +18,12 @@ Fabro uses the enterprise-owned `brainhive-fabro` App, not a personal `gh` login
 
 For workflows, request only the GitHub permissions the workflow needs in `[run.integrations.github.permissions]`. On this version, `local` shell command stages strip `GITHUB_TOKEN` even when explicitly supplied. ACP stages receive the scoped installation token at process launch. The plan-and-review workflow uses a checkout-only ACP stage backed by the Rust worker for authenticated Git. It removes the token from pre-approval Codex launches and passes it only to post-approval publication and CI agents. Those stages require the [GitHub App permissions](../../../factory/README.md#github-publication-and-ci) in the repository installation. Invoke Nix tools by absolute path (for example `/opt/fabro-runner/bin/git`), since the login shell may reset `PATH`. A VM ACP smoke test verified a private read in `brainpodnl` and a temporary branch push, exact SHA, and deletion in `brainhivenl`. No default branch was modified.
 
+## Nightly cutover
+
+Thalassa is pinned to Fabro `0.457.0-nightly.0`. The cutover initialized a fresh storage root and seeded only the existing `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_WEBHOOK_SECRET` through the new vault API. The service account's Codex home and `/etc/fabro/server.env` were left in place. The pre-nightly run store and environment definitions are out of service at `/var/lib/fabro/storage-before-nightly` and `/etc/fabro/environments-before-nightly`; the old store contains secrets and must remain protected. Do not recreate `/etc/fabro/environments`: the nightly tries to import and rename that legacy directory, which the service user cannot do under `/etc/fabro`.
+
+The nightly accepts `RunIntent` rather than the old inline submission manifest. The graph still validates, but the workflow version and submission flow must be migrated before queueing production runs. The following manifest examples are for the former `0.254.0` deployment only.
+
 ## Factory
 
 Run `sudo bash deploy/thalassa/fabro/install-factory.sh` on the VM from this checkout to build the Factory workflow bundle and runner. The bundle includes `plan-and-review` and `pr-review`. Authorize Codex with `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth`.

@@ -11,12 +11,11 @@ if [[ ! -e /var/lib/fabro/.codex/config.toml ]]; then
     install -m 0600 -o fabro -g fabro codex.toml /var/lib/fabro/.codex/config.toml
 fi
 install -d -m 0750 -o root -g fabro /etc/fabro
-install -d -m 0700 -o fabro -g fabro /etc/fabro/environments
 if [[ ! -s /etc/fabro/server.env ]]; then
     printf 'SESSION_SECRET=%s\nFABRO_DEV_TOKEN=fabro_dev_%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > /etc/fabro/server.env
 fi
 install -m 0640 -o root -g fabro settings.toml /etc/fabro/settings.toml
-# Fabro 0.254 workers read GitHub App settings from the default home path.
+# Keep the service user's default Fabro settings path in sync with systemd.
 ln -sfn /etc/fabro/settings.toml /var/lib/fabro/settings.toml
 install -m 0644 fabro.service /etc/systemd/system/fabro.service
 install -d -m 0755 /var/www/fabro-acme
