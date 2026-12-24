@@ -1,8 +1,0 @@
-digraph CodexSmoke {
-    start [shape=Mdiamond]
-    codex [backend="acp", acp.command="codex-acp", goal_gate=true,
-           prompt="Write a file named codex-smoke.txt containing only codex-ok. Use the shell to verify its contents."]
-    verify [script="test \"$(cat codex-smoke.txt)\" = codex-ok", goal_gate=true]
-    exit [shape=Msquare]
-    start -> codex -> verify -> exit
-}
