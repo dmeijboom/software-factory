@@ -1,9 +1,13 @@
-{ pkgs }:
+{
+  pkgs,
+  name ? "fabro-checkout",
+  extraPackages ? [ ],
+}:
 
 pkgs.dockerTools.buildLayeredImage {
-  name = "fabro-checkout";
+  inherit name;
   tag = "nix";
-  contents = with pkgs; [
+  contents = (with pkgs; [
     bash
     coreutils
     dockerTools.binSh
@@ -15,10 +19,10 @@ pkgs.dockerTools.buildLayeredImage {
     gnutar
     gzip
     util-linuxMinimal
-  ];
+  ]) ++ extraPackages;
   extraCommands = ''
     mkdir -p tmp root
     chmod 1777 tmp
   '';
-  config.Env = [ "PATH=/bin:/usr/bin" "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt" ];
+  config.Env = [ "HOME=/root" "PATH=/bin:/usr/bin" "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt" ];
 }

@@ -113,6 +113,11 @@
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           fabro-thalassa-services = import ./deploy/thalassa/fabro/packages.nix { inherit pkgs; };
           fabro-checkout-image = import ./deploy/thalassa/fabro/checkout-image.nix { inherit pkgs; };
+          fabro-review-image = import ./deploy/thalassa/fabro/checkout-image.nix {
+            inherit pkgs;
+            name = "fabro-review";
+            extraPackages = [ self.packages.${system}.fabro-runner self.packages.${system}.fabro-review-stage ];
+          };
         }
       );
 

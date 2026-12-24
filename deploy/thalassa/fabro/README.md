@@ -30,6 +30,14 @@ Thalassa is pinned to Fabro `0.457.0-nightly.0`. The cutover initialized a fresh
 
 The nightly accepts `RunIntent` rather than the old inline submission manifest. The graph still validates, but the workflow version and submission flow must be migrated before queueing production runs. The manifest-based PR smoke test below is for the former `0.254.0` deployment only.
 
+### Codex Docker runner
+
+`nix build .#fabro-review-image` builds `fabro-review:nix` using the pinned checkout image tools, Codex ACP, and the Rust worker. Thalassa's `factory-review` Docker environment selects this image. The image contains no credentials. The [smoke workflow](smoke/codex.fabro) stages a temporary vault-provided Codex credential in the container's private home and unsets the raw credential before launching ACP. Do not configure this secret for arbitrary workflows.
+
+A direct, read-only Codex inference in the image succeeded with the service account's existing login. Fabro `0.457.0-nightly.0` separately rejects the ACP-only `RunIntent` with `fabro.model.no_ready_provider` when its own provider vault has no ready provider, even though ACP uses its own credentials. Configure Fabro's provider through its supported login flow or verify a release that fixes ACP-only admission before registering the production workflow. A follow-up test confirmed that Codex can answer but cannot run even `/bin/pwd`: Docker denies bubblewrap's nested user namespace. Resolve the sandbox compatibility without broadening the production container's privileges, then recheck workspace tool execution. The temporary smoke credential was removed; Codex's host login was left intact.
+
+Keep the review run's GitHub permissions read-only. In this nightly, enabling managed push for native PR publication also pushes checkpoints during the run, so it is not an approval boundary. Use a separate trusted post-approval publication and CI flow that verifies the reviewed commit instead of enabling managed push in the review workflow.
+
 ## Factory
 
 Run `sudo bash deploy/thalassa/fabro/install-factory.sh` on the VM from this checkout to build the Factory workflow bundle and runner. The bundle includes `plan-and-review` and `pr-review`. Authorize Codex with `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth`.

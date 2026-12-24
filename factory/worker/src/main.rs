@@ -1,5 +1,6 @@
 //! Internal Fabro worker. The web viewer only reads Fabro artifacts.
 mod checkout;
+mod codex_login;
 mod pr_review;
 mod publication;
 mod review;
@@ -49,6 +50,7 @@ struct Cli {
 enum Operation {
     Checkout,
     PinTicket,
+    PrepareCodex,
     PreparePrReview { checks: PathBuf, prompts: PathBuf },
     FinishPrReview,
     Stage(Options),
@@ -828,6 +830,7 @@ fn main() -> Result<()> {
             pin_ticket()?;
             Ok(json!({}))
         }),
+        Operation::PrepareCodex => codex_login::prepare(),
         Operation::PreparePrReview { checks, prompts } => {
             serve(|_| pr_review::prepare(&checks, &prompts))
         }
