@@ -79,19 +79,18 @@ Register it once in Pi, then start Pi normally in any Git worktree:
 ```sh
 pi mcp add plan_review --url http://127.0.0.1:8402/mcp
 pi mcp list
-pi --skill /absolute/path/to/checkout/pi/skills \
-   --extension /absolute/path/to/checkout/pi/extensions/plan-follow.ts
+pi --extension /absolute/path/to/checkout/pi/extensions/plan-follow.ts
 ```
 
 If a trusted project already has a local `plan_review` entry, use `pi mcp remove --local plan_review` from that project so the global HTTP entry can take effect. Reload Pi after changing the MCP config. For stdio, use `software-factory mcp`. Nix also keeps `bin/agents` as an alias for old stdio configurations.
 
-Run `/skill:factory-submit <ticket>` in the **Git worktree where the ticket will be implemented**. Open the link Pi posts and approve the plan or request changes. Leave Pi open: the `plan-follow.ts` extension shows the review status in Pi's footer and watches in the background without keeping the model turn running. It wakes Pi for a browser decision or actionable agent findings. The watch uses the same local HTTP service and `AGENTS_MCP_PORT` as the implementation integration. Use `/factory-follow-stop` to stop watching, or rerun the skill in the same worktree after closing or reloading Pi. A status-only watch does not authorize implementation.
+`/skill:factory-submit` now [queues runs in Fabro](../deploy/thalassa/fabro/README.md#queue-a-run), not in this legacy service. The legacy MCP tools below and the `plan-follow.ts` extension remain available for existing reviews. Use `/factory-follow-stop` to stop a legacy watch; a status-only watch does not authorize implementation.
 
 Expand **Cancel plan** in the decision card to cancel the current plan, even after approval. Cancellation is final and preserves the previous decision. Pi won’t proceed with a cancelled plan, but cancellation won’t stop or undo work already underway. The ticket workspace still needs its usual Kaneo and GitHub setup.
 
 For plan review, the MCP server exposes `submit_plan`, `get_plan_status`, and `wait_for_review`. Restart the MCP server and reload Pi after upgrading. Each background wait holds its request open for up to 20 seconds and returns early on a decision or a check status change (when passed the latest `check_cursor`). Pi posts the review link immediately and follows check-driven revisions as the watch wakes the agent. On a plan revision, the check receives its previous findings to verify whether they were fixed. Superseded versions are rejected. Submissions are idempotent and revisions must name the current version. `get_plan_status` returns the exact version’s `checks`, including each check’s `kind`, `status`, details, and any findings. Pi can resume a unique pending plan by its Git worktree and use actionable findings to submit a new version while the current one is still pending; this does not replace browser approval. Use **Versions** on a plan or **Revisions** on a code review to browse ten entries per page. Older versions remain readable but cannot record a decision.
 
-Plans are bound to a Git worktree, branch (or detached HEAD), and exact base commit. Existing plans created before Git tracking stay readable, but the skill must submit a Git-based revision before implementation. The review UI displays short repository names and links GitHub remotes as `org/repo`. Checkouts under `github.com/org/repo` also show the GitHub icon, but aren’t linked if no remote is configured.
+Plans are bound to a Git worktree, branch (or detached HEAD), and exact base commit. Existing plans created before Git tracking stay readable, but the submitter must submit a Git-based revision before implementation. The review UI displays short repository names and links GitHub remotes as `org/repo`. Checkouts under `github.com/org/repo` also show the GitHub icon, but aren’t linked if no remote is configured.
 
 ## Configure the workflow
 
@@ -223,13 +222,13 @@ private_repos = ["owner/repo", "owner/another-repo"]
 
 Anyone with web access can adopt and read PRs from those repositories if the host's GitHub credentials permit it. Enable only repositories you intend to share with all web reviewers.
 
-To attach Kaneo context, ask the `factory-submit` skill in Pi to adopt a GitHub PR URL for a Kaneo ticket. Pi reads the ticket, PR discussion, and diff and submits a source-linked summary via `adopt_pull_request`. Use a checkout of the PR’s base repository on the MCP host. The server verifies the locally fetched PR head and pins the supplied target and head commits. It never writes to GitHub or changes the checkout’s current branch.
+To attach Kaneo context in legacy Factory, use the `adopt_pull_request` MCP tool with the ticket and a source-linked summary of the PR discussion and diff. Use a checkout of the PR’s base repository on the MCP host. The server verifies the locally fetched PR head and pins the supplied target and head commits. It never writes to GitHub or changes the checkout’s current branch.
 
 Adopted revisions are labeled **Adopted from GitHub** in the overview and code review. They have no plan. Factory queues the configured code-review checks for their pinned diff, skipping the built-in plan-alignment check. These are Factory checks, not imported GitHub CI results. Review the pinned diff, approve or request changes locally (leave feedback blank if someone else is picking up the changes), and use **Copy GitHub summary** to paste Markdown into the existing PR. When automated checks have findings, use **Copy Pi review prompt** and paste it into your local Pi session. Pi can use your GitHub CLI login to verify inline placements and ask which findings to include before submitting one GitHub Request changes review. Factory only copies the prompt; it does not post to GitHub. Tickets already using the plan workflow can’t be adopted.
 
 ## Continue an implementation from your harness
 
-Start the plan workflow from Pi as above or use MCP from another harness. Software Factory tracks continuation for the exact approved plan and worktree. Pi's `plan-follow.ts` reports when an authorized implementation turn ends without a submitted revision; Factory decides whether to continue in that session, pause, or switch to code review of an existing revision. It pauses after two consecutive unchanged worktree observations or eight automatic continuations. Only a worktree fingerprint is sent, not source or command output. The Pi integration uses the same loopback HTTP service as MCP; set `AGENTS_MCP_PORT` in Pi's environment if it isn't 8402.
+Start the legacy plan workflow using its MCP tools. Software Factory tracks continuation for the exact approved plan and worktree. Pi's `plan-follow.ts` reports when an authorized implementation turn ends without a submitted revision; Factory decides whether to continue in that session, pause, or switch to code review of an existing revision. It pauses after two consecutive unchanged worktree observations or eight automatic continuations. Only a worktree fingerprint is sent, not source or command output. The Pi integration uses the same loopback HTTP service as MCP; set `AGENTS_MCP_PORT` in Pi's environment if it isn't 8402.
 
 Other harnesses can call `report_implementation` with `ticket_id`, `plan_version_id`, `worktree_root`, and `event = "turn_ended"` plus a SHA-256 `progress` fingerprint. Use `event = "blocked"` with a concrete `reason` for a decision that needs the user, and `event = "resume"` to clear a recorded pause after explicit authorization. This does not launch a new harness if Pi has exited or disconnected, and it does not change plan or revision approval rules.
 

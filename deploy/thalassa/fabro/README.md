@@ -26,20 +26,52 @@ The workflow prepares a pinned checkout on Fabro before starting Codex. See [the
 
 ### Queue a run
 
-Factory Next does not submit runs. Use the Fabro API with **repo + ref + Kaneo ticket ID**. Resolve the ref to a full commit SHA before submission. The example runs from a Bash shell with access to the installed bundle; an API client elsewhere can use a copy of the same bundle. Set `RUN_ID` to a fresh ULID, and supply `FABRO_DEV_TOKEN` from your approved secret store. Do not put credentials in the manifest.
+Use Pi’s `/skill:factory-submit PROJECT-123 OWNER/REPO refs/heads/main`, or submit directly with the following Bash recipe. Factory Next is a read-only viewer. Fabro 0.254.0 requires the complete run manifest, not just the installed workflow name.
+
+Set `FACTORY_NEXT_BUNDLE` to a trusted local copy of the exact **rendered** deployment bundle. Use an operator-provided release copy, or build `nix build --no-link --print-out-paths .#factory-next-workflows` on `x86_64-linux` from the exact deployed sources and lockfile, and verify it matches the deployed bundle before using it. The graph contains server-specific Nix store paths; don't use an arbitrary checkout, a fixture, or `plan-and-review.fabro.in`. No direct access to the Fabro host is needed by the submitter.
+
+Set `REPO`, `REF` (canonical branch/tag ref or full SHA), and `TICKET`. Resolve `REF` on GitHub to its exact full commit SHA (peel annotated tags), verify it belongs to `REPO`, and set `SHA`. Provide `FABRO_DEV_TOKEN` from your approved secret store or set `FABRO_TOKEN_FILE` to a protected token file. This recipe requires Bash, curl, jq, Git and Python 3 (only to generate a ULID if `RUN_ID` is unset).
 
 ```bash
+set +x
 set -euo pipefail
-export PATH="/opt/fabro-runner/bin:$PATH"
-bundle=/opt/factory-next-workflows
-api=https://fabro.brainhive.nl/api/v1
-repo=OWNER/REPO
-ref=refs/heads/main                # Or refs/tags/TAG or a full commit SHA
-ticket=PROJECT-123
-sha=RESOLVED_40_CHARACTER_SHA
-run_id=${RUN_ID:?Set RUN_ID to a fresh ULID}
-
 umask 077
+bundle=${FACTORY_NEXT_BUNDLE:?Set FACTORY_NEXT_BUNDLE to the rendered deployment bundle}
+api=https://fabro.brainhive.nl/api/v1
+repo=${REPO:?Set REPO to OWNER/REPO}
+ref=${REF:?Set REF to the canonical GitHub ref or full SHA}
+ticket=${TICKET:?Set TICKET to the exact Kaneo ticket key}
+sha=${SHA:?Set SHA to the resolved full commit SHA}
+[[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && ! $repo =~ (^|/)\.\.?(/|$) ]]
+[[ $sha =~ ^[0-9a-f]{40}$ && $ticket =~ ^[A-Z0-9_-]+-[0-9]+$ && ${#ticket} -le 64 ]]
+case "$ref" in
+  refs/heads/?*|refs/tags/?*) git check-ref-format "$ref" ;;
+  "$sha") ;;
+  *) printf 'Expected a canonical ref or the exact commit SHA\n' >&2; exit 1 ;;
+esac
+
+run_id=${RUN_ID:-$(python3 - <<'PYTHON'
+import secrets
+import time
+
+alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+value = (time.time_ns() // 1_000_000 << 80) | secrets.randbits(80)
+print("".join(alphabet[(value >> shift) & 31] for shift in range(125, -1, -5)))
+PYTHON
+)}
+[[ $run_id =~ ^[0-7][0-9A-HJKMNP-TV-Z]{25}$ ]]
+token=${FABRO_DEV_TOKEN:-}
+if [[ -z $token ]]; then
+  token=$(<"${FABRO_TOKEN_FILE:?Set FABRO_DEV_TOKEN or FABRO_TOKEN_FILE}")
+fi
+[[ $token =~ ^fabro_dev_[A-Za-z0-9_-]+$ ]]
+fabro_api() {
+  curl -q --fail-with-body --silent --show-error --max-time 30 \
+    -H @<(printf 'Authorization: Bearer %s\n' "$token") "$@"
+}
+manifest=$(mktemp)
+trap 'rm -f -- "$manifest"' EXIT
+
 jq -n --arg id "$run_id" --arg origin "https://github.com/$repo" \
   --arg ref "$ref" --arg sha "$sha" --arg ticket "$ticket" \
   --rawfile graph "$bundle/plan-and-review.fabro" \
@@ -47,7 +79,10 @@ jq -n --arg id "$run_id" --arg origin "https://github.com/$repo" \
   --rawfile find "$bundle/find-ticket.md" --rawfile draft "$bundle/draft-plan.md" \
   --rawfile implement "$bundle/implement.md" --rawfile publish "$bundle/publish-pr.md" \
   --rawfile ci "$bundle/pr-ci.md" '
-  def setenv($key; $value): sub($key + " = \"\""; $key + " = " + ($value | @json));
+  def setenv($key; $value):
+    ($key + " = \"\"") as $placeholder |
+    if contains($placeholder) then sub($placeholder; $key + " = " + ($value | @json))
+    else error("Missing workflow setting: " + $key) end;
   def prompt($name; $content): {key: $name, value: {content: $content,
     ref: {type: "file_inline", original: $name, from: "plan-and-review.fabro"}}};
   {version: 1, run_id: $id, cwd: ("/var/lib/fabro/workspaces/" + $id),
@@ -60,16 +95,15 @@ jq -n --arg id "$run_id" --arg origin "https://github.com/$repo" \
        | setenv("FACTORY_GIT_REF"; $ref) | setenv("FACTORY_GIT_SHA"; $sha) | setenv("FACTORY_TICKET_ID"; $ticket))},
      files: ([prompt("find-ticket.md"; $find), prompt("draft-plan.md"; $draft),
               prompt("implement.md"; $implement), prompt("publish-pr.md"; $publish),
-              prompt("pr-ci.md"; $ci)] | from_entries)}}}' > manifest.json
+              prompt("pr-ci.md"; $ci)] | from_entries)}}}' > "$manifest"
 
-curl -fsS -H 'Content-Type: application/json' \
-  -H @<(printf 'Authorization: Bearer %s\n' "${FABRO_DEV_TOKEN:?}") \
-  --data-binary @manifest.json "$api/runs" | jq -r .id
-
-# Start the submitted run when ready (this queues it immediately).
-curl -fsS -H 'Content-Type: application/json' \
-  -H @<(printf 'Authorization: Bearer %s\n' "${FABRO_DEV_TOKEN:?}") \
-  --data '{}' "$api/runs/$run_id/start"
+printf 'Fabro run ID: %s\n' "$run_id" >&2
+created=$(fabro_api -H 'Content-Type: application/json' --data-binary @"$manifest" "$api/runs")
+jq -e --arg id "$run_id" '.id == $id' <<<"$created" >/dev/null
+fabro_api -H 'Content-Type: application/json' --data '{}' "$api/runs/$run_id/start" >/dev/null
+fabro_api "$api/runs/$run_id" | jq -e '{id, status: .lifecycle.status.kind}'
 ```
+
+If either POST fails or times out, check `GET /api/v1/runs/<run-id>` using the printed ID before retrying. Do not retry with a new ULID. If the run exists and is still `submitted`, retry only `/start` for that run; if its state has advanced, do not start it again.
 
 Follow the run at `https://fabro.brainhive.nl/runs/<RUN_ID>` and view artifacts in [Factory Next](https://factory.apps.brain.hive/). Do not enable auto-approval: approving the exact revision in Fabro permits the agent to create or update its GitHub PR. No recurring schedule is configured for this workflow.
