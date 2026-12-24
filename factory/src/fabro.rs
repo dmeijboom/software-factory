@@ -493,6 +493,9 @@ mod tests {
             .unwrap();
         let plan = http.get(&url).send().await.unwrap().text().await.unwrap();
         assert!(plan.contains("Approve plan") && plan.contains("Reject plan"));
+        assert!(plan.contains(r#"commandfor="plan-rejection" command="show-modal""#));
+        assert!(plan.contains(r#"<dialog class="action-dialog" id="plan-rejection""#));
+        assert!(plan.contains(r#"commandfor="plan-rejection" command="close""#));
         assert!(plan.contains("class=\"app-header\""));
         assert!(plan.contains(PLAN_QUESTION) && !plan.contains(REVISION_QUESTION));
         for (qid, attempt, decision, feedback, status) in [

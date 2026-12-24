@@ -142,28 +142,35 @@ fn plan_actions(id: &str, question: &str, attempt: &str) -> Markup {
         input type="hidden" name="question" value=(question);
         input type="hidden" name="attempt" value=(attempt);
     };
-    action_bar(
-        "Plan decision",
-        html! {
+    html! {
+        (action_bar("Plan decision", html! {
+            button.action-button type="button" commandfor="plan-rejection" command="show-modal"
+                aria-haspopup="dialog" { "Reject plan" }
             form method="post" action=(&url) {
                 (&fields)
                 input type="hidden" name="decision" value="approve";
                 button.action-button.primary type="submit" { "Approve plan" }
             }
-            details.action-disclosure {
-                summary.action-button { "Reject plan" }
-                form method="post" action=(&url) {
-                    (fields)
-                    input type="hidden" name="decision" value="reject";
-                    label for="plan-feedback" { "What needs to change?" }
+        }))
+        dialog.action-dialog id="plan-rejection" aria-labelledby="plan-rejection-title"
+            aria-describedby="plan-feedback-help" {
+            form method="post" action=(&url) {
+                (fields)
+                input type="hidden" name="decision" value="reject";
+                div.action-dialog-body {
+                    h2 id="plan-rejection-title" { "Reject plan" }
                     p id="plan-feedback-help" { "Your feedback sends the plan back for drafting and another review." }
+                    label for="plan-feedback" { "What needs to change?" }
                     textarea id="plan-feedback" name="feedback" required maxlength=(MAX_FEEDBACK)
-                        rows="4" aria-describedby="plan-feedback-help" {}
-                    button.action-button.danger type="submit" { "Reject and send feedback" }
+                        rows="4" autofocus {}
+                }
+                div.action-dialog-footer {
+                    button.action-button type="button" commandfor="plan-rejection" command="close" { "Cancel" }
+                    button.action-button.danger type="submit" { "Send feedback" }
                 }
             }
-        },
-    )
+        }
+    }
 }
 
 #[derive(Deserialize)]
