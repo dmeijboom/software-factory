@@ -1,0 +1,17 @@
+[workflow]
+graph = "handoff.fabro"
+
+[run.inputs]
+ticket_id = ""
+pinned_sha = ""
+ticket_snapshot = ""
+
+[run.artifacts]
+include = ["review-evidence/ticket.json"]
+
+[run.run_branch]
+enabled = false
+push = false
+
+[run.pull_request]
+enabled = false

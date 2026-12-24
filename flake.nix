@@ -93,6 +93,7 @@
             cargoLock.lockFile = ./factory/Cargo.lock;
             cargoBuildFlags = [ "--package" "worker" ];
             cargoTestFlags = [ "--package" "worker" ];
+            nativeCheckInputs = [ pkgs.git ];
             meta.mainProgram = "fabro-review-stage";
           };
           factory = rustPlatform.buildRustPackage {

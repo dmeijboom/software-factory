@@ -27,7 +27,7 @@ The viewer renders plan and revision evidence from Fabro. A reviewed plan uses `
 
 ## Workflows
 
-[`ticket-intake`](nix/fabro/ticket-intake/) is the validated native Kaneo intake. It calls the server-managed `factory-kaneo` MCP connection for the exact ticket in its pinned workspace and project, then checks the resulting `review-evidence/ticket.json` with the Rust worker. A missing or mismatched snapshot fails the run. The next `plan-and-review` should reuse this intake before drafting and review against the same snapshot. Keep Kaneo access confined to intake.
+[`plan-and-review/intake`](nix/fabro/plan-and-review/intake/) is an internal workflow version, not a workflow users need to launch separately. `factory submit` runs it first with the scoped `factory-kaneo` MCP connection. Only after lookup and snapshot validation succeed does the submitter create the pinned review run. It copies one validated `review-evidence/ticket.json` into the run inputs. The receiving workflow starts with the Rust worker's `import-ticket-snapshot` command, which validates the exact ticket and checkout SHA before materializing the snapshot for all subsequent stages. It does not configure Kaneo MCP or re-fetch the ticket.
 
 There is no full `plan-and-review` or PR-review workflow registered for production yet. The future `plan-and-review` must:
 

@@ -54,3 +54,42 @@ fn rejects_a_symlinked_artifact_or_evidence_directory() -> Result<()> {
     assert!(!verifies(workspace.path())?);
     Ok(())
 }
+
+#[test]
+fn import_refuses_a_moved_commit_or_preexisting_evidence() -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let workspace = tempfile::tempdir()?;
+    let run_git = |args: &[&str]| -> Result<String> {
+        let output = Command::new("git")
+            .current_dir(workspace.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=Fabro", "-c", "user.email=test@example.com"])
+            .args(args)
+            .output()?;
+        anyhow::ensure!(output.status.success(), "git {args:?} failed");
+        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    };
+    run_git(&["init", "-q", "--object-format=sha1"])?;
+    run_git(&["commit", "-qm", "Initial", "--allow-empty"])?;
+    let sha = run_git(&["rev-parse", "HEAD"])?;
+    let raw = snapshot("TEST-12", "Original brief");
+    let encoded = STANDARD.encode(&raw);
+    let run = |ticket: &str, sha: &str| -> Result<bool> {
+        Ok(Command::new(env!("CARGO_BIN_EXE_fabro-review-stage"))
+            .current_dir(workspace.path())
+            .args(["import-ticket-snapshot", ticket, sha, &encoded])
+            .output()?
+            .status
+            .success())
+    };
+    assert!(!run("TEST-12", "0000000000000000000000000000000000000000")?);
+    assert!(!run("TEST-13", &sha)?);
+    assert!(run("TEST-12", &sha)?);
+    let receipt = workspace.path().join("review-evidence/ticket.json");
+    assert_eq!(fs::read_to_string(&receipt)?, raw);
+    assert!(!run("TEST-12", &sha)?);
+    assert_eq!(fs::read_to_string(receipt)?, raw);
+    Ok(())
+}

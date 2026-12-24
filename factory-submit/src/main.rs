@@ -1,3 +1,5 @@
+mod intake;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -50,6 +52,8 @@ enum Action {
         /// Fabro environment ID of the clone-capable review runner.
         #[arg(long, env = "FACTORY_FABRO_ENVIRONMENT")]
         environment: String,
+        #[command(flatten)]
+        intake: intake::Intake,
     },
 }
 
@@ -306,6 +310,7 @@ fn main() -> Result<()> {
         reference,
         workflow_version,
         environment,
+        intake,
     } = command;
     validate_target(&ticket, &repo, &reference)?;
     ensure!(
@@ -318,7 +323,9 @@ fn main() -> Result<()> {
         Some(branch) => branch.to_owned(),
         None => default_branch(&repo)?,
     };
-    let intent = intent(
+    let (intake_run, snapshot) =
+        intake::acquire(&api, &intake, &workflow_version, &environment, &ticket)?;
+    let mut intent = intent(
         &workflow_version,
         &environment,
         &ticket,
@@ -327,6 +334,9 @@ fn main() -> Result<()> {
         reference.strip_prefix("refs/tags/"),
         &commit,
     );
+    intent["args"]["inputs"]["ticket_snapshot"] = json!(snapshot);
+    intent["args"]["inputs"]["pinned_sha"] = json!(commit);
+    intent["args"]["labels"] = json!({"ticket_intake_run": intake_run});
     eprintln!("{ticket}: {repo} {reference} pinned to {commit} (working branch: {branch})");
     let id = api.create(&intent).with_context(|| format!(
         "Check the Fabro run list for {ticket} at {commit} before retrying an uncertain submission"
@@ -362,7 +372,13 @@ mod tests {
                 "--workflow-version",
                 VERSION,
                 "--environment",
-                "factory-docker"
+                "factory-docker",
+                "--intake-workflow-version",
+                VERSION,
+                "--kaneo-workspace-id",
+                "workspace-1",
+                "--kaneo-project-id",
+                "project-1"
             ])
             .is_ok()
         );

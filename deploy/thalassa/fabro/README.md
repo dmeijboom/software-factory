@@ -28,7 +28,7 @@ For checkout-only smoke tests, build `.#fabro-checkout-image` on Thalassa, load 
 
 Thalassa is pinned to Fabro `0.457.0-nightly.0`. The cutover initialized a fresh storage root and seeded only the existing `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_WEBHOOK_SECRET` through the new vault API. The service account's Codex home and `/etc/fabro/server.env` were left in place. The pre-nightly run store and environment definitions are out of service at `/var/lib/fabro/storage-before-nightly` and `/etc/fabro/environments-before-nightly`; the old store contains secrets and must remain protected. Do not recreate `/etc/fabro/environments`: the nightly tries to import and rename that legacy directory, which the service user cannot do under `/etc/fabro`.
 
-The nightly accepts `RunIntent` rather than the old inline submission manifest. Register and verify a native `plan-and-review` version before queueing production runs.
+The nightly accepts `RunIntent` rather than the old inline submission manifest. Register and verify the full native `plan-and-review` version before queueing production runs. The [handoff smoke](https://fabro.brainhive.nl/runs/01MAM7EA6MCJ5D33R4Y0Q4E7AJ) verified that `factory submit` imports the exact validated ticket into a pinned private checkout with no Kaneo MCP in the receiving run.
 
 ### Native agent on the Codex subscription
 
@@ -36,7 +36,7 @@ Use authenticated Fabro `backend="api"` stages for the migration when only subsc
 
 ### Native Kaneo MCP
 
-Thalassa's MCP catalog has a `factory-kaneo` HTTP transport. The Authorization header resolves `FACTORY_KANEO_AUTHORIZATION` from the Fabro vault; never put the header in a workflow bundle or into the agent's environment. Rotate the existing temporary OAuth credential before its January 8, 2027 expiry. The [ticket intake graph](../../../factory/nix/fabro/ticket-intake/ticket-intake.fabro) uses `gpt-6.2-sol` and accepts the exact ticket ID and its pinned workspace and project IDs. Bundle `find-ticket.md` from the worker prompts with `scope.md` appended under the name `find-ticket.md`. The [live Brainpod intake smoke](https://fabro.brainhive.nl/runs/01MAM6GZ0TQ3CFYWEX9PAGNYKR) used `openai-codex/gpt-6.2-sol` and accepted the verified `BRA-42` artifact. It did not write to Kaneo or GitHub. Fabro workflow version: `54c5a126142609a12d3bf7b378c25800101066681965b9918500f7c659063f01`.
+Thalassa's MCP catalog has a `factory-kaneo` HTTP transport. The Authorization header resolves `FACTORY_KANEO_AUTHORIZATION` from the Fabro vault; never put the header in a workflow bundle or into the agent's environment. Rotate the existing temporary OAuth credential before its January 8, 2027 expiry. The [internal intake graph](../../../factory/nix/fabro/plan-and-review/intake/ticket-intake.fabro) uses `gpt-6.2-sol` and accepts the exact ticket ID and its pinned workspace and project IDs. Bundle `find-ticket.md` from the worker prompts with `scope.md` appended under the name `find-ticket.md`. The [live Brainpod intake smoke](https://fabro.brainhive.nl/runs/01MAM6GZ0TQ3CFYWEX9PAGNYKR) used `openai-codex/gpt-6.2-sol` and accepted the verified `BRA-42` artifact. It did not write to Kaneo or GitHub. Internal workflow version: `54c5a126142609a12d3bf7b378c25800101066681965b9918500f7c659063f01`. `factory submit` now invokes it automatically. Fabro workflow versions are immutable and the API has no delete operation; older versions and smoke runs remain in history.
 
 ## Factory workflows
 
@@ -52,9 +52,10 @@ The new submitter requires a registered, migrated `plan-and-review` workflow ver
 # After registration and environment setup; gh must have access to the target repo.
 nix run .#factory-submit -- submit --ticket PROJECT-123 --repo OWNER/REPO \
   --ref refs/heads/main --workflow-version "$workflow_version_id" \
-  --environment "$environment_id"
+  --environment "$environment_id" --intake-workflow-version "$intake_version_id" \
+  --kaneo-workspace-id "$kaneo_workspace_id" --kaneo-project-id "$kaneo_project_id"
 ```
 
-`FACTORY_WORKFLOW_VERSION` and `FACTORY_FABRO_ENVIRONMENT` can supply the last two values. Set `FABRO_TOKEN_FILE` or `--token-file` to override the local default dev-token file. The CLI resolves the ref through GitHub and supplies its exact SHA to `RunIntent`. For a tag or bare SHA, it uses the repository's default working branch; this does not change the pinned checkout commit.
+Set `FACTORY_WORKFLOW_VERSION`, `FACTORY_FABRO_ENVIRONMENT`, `FACTORY_INTAKE_WORKFLOW_VERSION`, `FACTORY_KANEO_WORKSPACE_ID`, and `FACTORY_KANEO_PROJECT_ID` to supply those options from the environment. Set `FABRO_TOKEN_FILE` or `--token-file` to override the local default dev-token file. The CLI resolves the ref through GitHub and supplies its exact SHA to `RunIntent`. For a tag or bare SHA, it uses the repository's default working branch; this does not change the pinned checkout commit.
 
-`POST /api/v1/runs` returns a run ID. The CLI prints its URL before requesting start. If create or start is uncertain, check the run list or printed URL before retrying. Never submit a duplicate or approve either gate on the user's behalf.
+The CLI prints each run URL before requesting start. If intake fails, times out, or does not yield one validated snapshot, it does not start planning. The planning run receives only the validated artifact, never Kaneo access. If create or start is uncertain, check the run list or printed URL before retrying. Never submit a duplicate or approve either gate on the user's behalf.
