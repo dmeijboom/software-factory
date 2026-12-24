@@ -9,22 +9,22 @@ in
     toolchainFile = ./rust-toolchain.toml;
   };
 
-  tasks."factory-next:build" = {
+  tasks."factory:build" = {
     cwd = root;
     exec = ''
       cargo build --locked --manifest-path "${toString ./.}/Cargo.toml" --target-dir target
     '';
   };
 
-  processes.factory-next = {
+  processes.factory = {
     cwd = root;
-    after = [ "factory-next:build" ];
+    after = [ "factory:build" ];
     ready.http.get = { port = 8401; path = "/health"; };
     exec = ''
       umask 077
-      export FACTORY_NEXT_CONFIG="''${FACTORY_NEXT_CONFIG:-''${XDG_CONFIG_HOME:-$HOME/.config}/software-factory/factory.toml}"
-      export FABRO_TOKEN_FILE="''${FABRO_TOKEN_FILE:-${config.devenv.state}/factory-next/fabro-api-token}"
-      exec "${root}/target/debug/factory-next"
+      export FACTORY_CONFIG="''${FACTORY_CONFIG:-''${XDG_CONFIG_HOME:-$HOME/.config}/software-factory/factory.toml}"
+      export FABRO_TOKEN_FILE="''${FABRO_TOKEN_FILE:-${config.devenv.state}/factory/fabro-api-token}"
+      exec "${root}/target/debug/factory-viewer"
     '';
   };
 }

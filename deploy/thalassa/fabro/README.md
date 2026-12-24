@@ -16,13 +16,13 @@ When public DNS resolves to the load balancer, run `sudo bash deploy/thalassa/fa
 
 Fabro uses the enterprise-owned `brainhive-fabro` App, not a personal `gh` login. Import the private PEM into the server vault as the `GITHUB_APP_PRIVATE_KEY` file secret; only the App's public identifiers belong in `settings.toml`. Both organization installations were verified with the private repository lookup API. Fabro 0.254.0's lookup requests both `contents: write` and `pull_requests: write`, even when the workflow only needs Git access.
 
-For workflows, request only the GitHub permissions the workflow needs in `[run.integrations.github.permissions]`. On this version, `local` shell command stages strip `GITHUB_TOKEN` even when explicitly supplied. ACP stages receive the scoped installation token at process launch. The plan-and-review workflow uses a checkout-only ACP stage backed by the Rust worker for authenticated Git. It removes the token from pre-approval Codex launches and passes it only to post-approval publication and CI agents. Those stages require the [GitHub App permissions](../../../factory-next/README.md#github-publication-and-ci) in the repository installation. Invoke Nix tools by absolute path (for example `/opt/fabro-runner/bin/git`), since the login shell may reset `PATH`. A VM ACP smoke test verified a private read in `brainpodnl` and a temporary branch push, exact SHA, and deletion in `brainhivenl`. No default branch was modified.
+For workflows, request only the GitHub permissions the workflow needs in `[run.integrations.github.permissions]`. On this version, `local` shell command stages strip `GITHUB_TOKEN` even when explicitly supplied. ACP stages receive the scoped installation token at process launch. The plan-and-review workflow uses a checkout-only ACP stage backed by the Rust worker for authenticated Git. It removes the token from pre-approval Codex launches and passes it only to post-approval publication and CI agents. Those stages require the [GitHub App permissions](../../../factory/README.md#github-publication-and-ci) in the repository installation. Invoke Nix tools by absolute path (for example `/opt/fabro-runner/bin/git`), since the login shell may reset `PATH`. A VM ACP smoke test verified a private read in `brainpodnl` and a temporary branch push, exact SHA, and deletion in `brainhivenl`. No default branch was modified.
 
-## Factory Next
+## Factory
 
-Run `sudo bash deploy/thalassa/fabro/install-factory-next.sh` on the VM from this checkout to build the plan-and-review workflow bundle and runner. The bundle contains only this workflow. Authorize Codex with `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth`.
+Run `sudo bash deploy/thalassa/fabro/install-factory.sh` on the VM from this checkout to build the plan-and-review workflow bundle and runner. The bundle contains only this workflow. Authorize Codex with `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth`.
 
-The workflow prepares a pinned checkout on Fabro before starting Codex. See [the Local runner manifest requirements](../../../factory-next/README.md#plan-checkout-on-the-local-fabro-runner). The Factory Next viewer reads plan and code-review artifacts through the Fabro HTTPS API.
+The workflow prepares a pinned checkout on Fabro before starting Codex. See [the Local runner manifest requirements](../../../factory/README.md#plan-checkout-on-the-local-fabro-runner). The Factory viewer reads plan and code-review artifacts through the Fabro HTTPS API.
 
 ### Queue a run
 
@@ -30,12 +30,12 @@ Use Pi’s `/skill:factory-submit PROJECT-123 OWNER/REPO refs/heads/main`, or us
 
 ```bash
 # In the Factory release checkout, with gh authenticated to the target repo:
-factory_bin="$(nix build --no-link --print-out-paths .#factory)/bin/factory"
+factory_bin="$(nix build --no-link --print-out-paths .#factory-submit)/bin/factory"
 "$factory_bin" submit --ticket PROJECT-123 --repo OWNER/REPO --ref refs/heads/main
 ```
 
-The CLI defaults to `/home/dmeijboom/git/github.com/dmeijboom/agents/.devenv/state/factory-next/fabro-api-token`. On other checkouts or machines, override it with `FABRO_TOKEN_FILE` or `--token-file`.
+The CLI defaults to `/home/dmeijboom/git/github.com/dmeijboom/agents/.devenv/state/factory/fabro-api-token`. On other checkouts or machines, override it with `FABRO_TOKEN_FILE` or `--token-file`.
 
 The command resolves and pins the supplied GitHub branch, tag or commit; it does not change a checkout. It sends `POST /api/v1/runs`, then starts only the returned matching run. If a submission or start request has an uncertain result, check the printed run link in Fabro before retrying. Do not submit a duplicate. If a run exists but remains `submitted`, start that same run in Fabro.
 
-Follow the links printed by the command: Factory Next shows the artifacts; human approvals happen in Fabro. Approving the exact revision in Fabro permits the agent to create or update its GitHub PR. Do not enable auto-approval. No recurring schedule is configured for this workflow.
+Follow the links printed by the command: Factory shows the artifacts; human approvals happen in Fabro. Approving the exact revision in Fabro permits the agent to create or update its GitHub PR. Do not enable auto-approval. No recurring schedule is configured for this workflow.

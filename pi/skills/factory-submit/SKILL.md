@@ -19,7 +19,7 @@ A submission needs the exact Kaneo ticket key, GitHub `OWNER/REPO`, and a canoni
    ```bash
    factory submit --ticket "$ticket" --repo "$repo" --ref "$ref"
    # If factory is not installed, use this instead:
-   nix run "${factory_root}#factory" -- submit --ticket "$ticket" --repo "$repo" --ref "$ref"
+   nix run "${factory_root}#factory-submit" -- submit --ticket "$ticket" --repo "$repo" --ref "$ref"
    ```
 
    Run only one of these commands. The CLI resolves the ref through authenticated `gh`, embeds the workflow, and reads the default on-disk token. Use `FABRO_TOKEN_FILE` or `--token-file` only for an explicit override. Do not read the token into chat, call the Fabro mutation API directly, or use SSH. If the matching release or credentials are unavailable, report the blocker.

@@ -27,6 +27,6 @@ Keep paragraphs and bullets short. Use everyday language in the summary, headlin
 
 Include highly relevant links directly in the Markdown with descriptive labels. Link to the specific documentation pages, API references, or sections that informed a decision or verified a constraint, not generic homepages.
 
-In your final reply, give a short summary so the run is usable in Fabro without the Factory Next viewer. Do not approve the plan yourself.
+In your final reply, give a short summary so the run is usable in Fabro without the Factory viewer. Do not approve the plan yourself.
 
 If `review-evidence/plan.json` and `review-evidence/plan-checks.json` exist, read them as the previous draft and its independent checks. Address the actionable findings and any human feedback supplied by Fabro. Do not edit either of those files; write only the new draft, even if the plan needs no changes.

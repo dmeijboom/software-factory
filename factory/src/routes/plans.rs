@@ -94,7 +94,7 @@ fn render_plan(
         main {
             header {
                 (crate::routes::room::review_navigation(id))
-                p.kicker { "Factory Next · Plan review" }
+                p.kicker { "Factory · Plan review" }
                 h1 { (title) }
                 p { "Approve or reject this plan " a href=(fabro_run) { "in Fabro" } "." }
             }

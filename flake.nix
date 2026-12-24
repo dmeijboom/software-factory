@@ -35,24 +35,24 @@
             cargo = toolchain;
             rustc = toolchain;
           };
-          factoryNextSrc = pkgs.lib.fileset.toSource {
-            root = ./factory-next;
+          factorySrc = pkgs.lib.fileset.toSource {
+            root = ./factory;
             fileset = pkgs.lib.fileset.unions [
-              ./factory-next/Cargo.toml
-              ./factory-next/Cargo.lock
-              ./factory-next/src
-              ./factory-next/worker/Cargo.toml
-              ./factory-next/worker/checks.json
-              ./factory-next/worker/prompts
-              ./factory-next/worker/src
-              ./factory-next/worker/tests
+              ./factory/Cargo.toml
+              ./factory/Cargo.lock
+              ./factory/src
+              ./factory/worker/Cargo.toml
+              ./factory/worker/checks.json
+              ./factory/worker/prompts
+              ./factory/worker/src
+              ./factory/worker/tests
             ];
           };
         in
         rec {
-          default = factory;
-          factory = rustPlatform.buildRustPackage {
-            pname = "factory";
+          default = factory-submit;
+          factory-submit = rustPlatform.buildRustPackage {
+            pname = "factory-submit";
             version = (builtins.fromTOML (builtins.readFile ./factory-submit/Cargo.toml)).package.version;
             src = pkgs.lib.fileset.toSource {
               root = ./factory-submit;
@@ -67,7 +67,7 @@
             FACTORY_SUBMIT_BUNDLE_GZ =
               let
                 # The graph is executed on Thalassa, not on the submitter's platform.
-                bundle = self.packages.x86_64-linux.factory-next-workflows;
+                bundle = self.packages.x86_64-linux.factory-workflows;
               in
               pkgs.runCommand "factory-submit-bundle.json.gz"
                 {
@@ -100,7 +100,7 @@
           };
           fabro-runner = pkgs.buildEnv {
             name = "fabro-runner";
-            paths = (import ./factory-next/nix/fabro-tools.nix { inherit pkgs; }).packages ++ [
+            paths = (import ./factory/nix/fabro-tools.nix { inherit pkgs; }).packages ++ [
               pkgs.git
               pkgs.gh
               pkgs.jq
@@ -111,33 +111,33 @@
           fabro-review-stage = rustPlatform.buildRustPackage {
             pname = "fabro-review-stage";
             version = "0.1.0";
-            src = factoryNextSrc;
-            cargoLock.lockFile = ./factory-next/Cargo.lock;
+            src = factorySrc;
+            cargoLock.lockFile = ./factory/Cargo.lock;
             cargoBuildFlags = [ "--package" "worker" ];
             cargoTestFlags = [ "--package" "worker" ];
             nativeCheckInputs = [ pkgs.git ];
             meta.mainProgram = "fabro-review-stage";
           };
-          factory-next-workflows = import ./factory-next/nix/workflows.nix {
+          factory-workflows = import ./factory/nix/workflows.nix {
             inherit pkgs;
             tools = fabro-runner;
             reviewStage = fabro-review-stage;
           };
-          factory-next = rustPlatform.buildRustPackage {
-            pname = "factory-next";
-            version = (builtins.fromTOML (builtins.readFile ./factory-next/Cargo.toml)).package.version;
-            src = factoryNextSrc;
-            cargoLock.lockFile = ./factory-next/Cargo.lock;
-            cargoBuildFlags = [ "--package" "factory-next" ];
-            cargoTestFlags = [ "--package" "factory-next" ];
-            meta.mainProgram = "factory-next";
+          factory = rustPlatform.buildRustPackage {
+            pname = "factory";
+            version = (builtins.fromTOML (builtins.readFile ./factory/Cargo.toml)).package.version;
+            src = factorySrc;
+            cargoLock.lockFile = ./factory/Cargo.lock;
+            cargoBuildFlags = [ "--package" "factory" ];
+            cargoTestFlags = [ "--package" "factory" ];
+            meta.mainProgram = "factory-viewer";
           };
         }
       );
 
       checks = forAllSystems (system: {
         default = self.packages.${system}.default;
-        factory-next = self.packages.${system}.factory-next;
+        factory = self.packages.${system}.factory;
       });
 
       devShells = forAllSystems (

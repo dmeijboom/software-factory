@@ -3,10 +3,14 @@ members = ["worker"]
 resolver = "3"
 
 [package]
-name = "factory-next"
+name = "factory"
 version = "0.1.0"
 edition = "2024"
 description = "A web command room and review interface for Fabro"
+
+[[bin]]
+name = "factory-viewer"
+path = "src/main.rs"
 
 [dependencies]
 axum = "0.8"

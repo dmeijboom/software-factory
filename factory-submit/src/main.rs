@@ -24,7 +24,7 @@ struct Cli {
         long,
         global = true,
         env = "FABRO_TOKEN_FILE",
-        default_value = "/home/dmeijboom/git/github.com/dmeijboom/agents/.devenv/state/factory-next/fabro-api-token"
+        default_value = "/home/dmeijboom/git/github.com/dmeijboom/agents/.devenv/state/factory/fabro-api-token"
     )]
     token_file: PathBuf,
     #[arg(long, global = true, env = "FABRO_ORIGIN", default_value = FABRO)]
@@ -184,7 +184,7 @@ impl Bundle {
     #[cfg(not(feature = "embedded-workflow"))]
     fn embedded() -> Result<Self> {
         anyhow::bail!(
-            "This build has no workflow bundle; use the Factory release package (.#factory)"
+            "This build has no workflow bundle; use the Factory release package (.#factory-submit)"
         )
     }
 
@@ -320,7 +320,7 @@ fn main() -> Result<()> {
     );
     api.submit(&id, &manifest)
         .with_context(|| format!("Check {fabro_run} before retrying; do not submit a duplicate"))?;
-    println!("Queued {id}\nFactory Next: {VIEWER}/runs/{id}");
+    println!("Queued {id}\nFactory: {VIEWER}/runs/{id}");
     Ok(())
 }
 

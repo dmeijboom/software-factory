@@ -36,8 +36,8 @@ struct Web {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let config_file = env::var_os("FACTORY_NEXT_CONFIG")
-        .context("set FACTORY_NEXT_CONFIG to your Pocket ID configuration file")?;
+    let config_file = env::var_os("FACTORY_CONFIG")
+        .context("set FACTORY_CONFIG to your Pocket ID configuration file")?;
     let config: Config = toml::from_str(&fs::read_to_string(config_file).context("reading Factory configuration")?)
         .map_err(|_| anyhow::anyhow!("invalid Factory configuration; expected [web.oidc] with issuer, client_id and public_url"))?;
     let origin = public_origin(&config.web.oidc.public_url)?;
@@ -54,7 +54,7 @@ async fn main() -> anyhow::Result<()> {
     let auth = oidc::Auth::discover(&config.web.oidc, &origin).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8401").await?;
     let app = authenticated(viewer().with_state(fabro), auth)?;
-    eprintln!("Factory Next listening on 127.0.0.1:8401 behind {origin}");
+    eprintln!("Factory listening on 127.0.0.1:8401 behind {origin}");
     axum::serve(listener, app).await?;
     Ok(())
 }
@@ -121,7 +121,7 @@ fn viewer() -> Router<Fabro> {
             get(|| async {
                 (
                     [(header::CONTENT_TYPE, "text/css")],
-                    include_str!("assets/plan-next.css"),
+                    include_str!("assets/plan.css"),
                 )
             }),
         )
@@ -159,7 +159,7 @@ fn page(title: &str, body: maud::Markup, scripts: &[&str]) -> axum::response::Re
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (title) " · Factory Next" }
+                title { (title) " · Factory" }
                 link rel="stylesheet" href="/plan.css";
                 @for script in scripts { script src=(script) defer {} }
             }

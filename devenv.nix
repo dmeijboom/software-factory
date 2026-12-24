@@ -1,5 +1,5 @@
 { ... }:
 
 {
-  imports = [ ./factory-next/devenv.nix ];
+  imports = [ ./factory/devenv.nix ];
 }

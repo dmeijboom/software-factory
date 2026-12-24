@@ -885,7 +885,7 @@ fn serve(execute: impl Fn(&str) -> Result<Value>) -> Result<()> {
         };
         let result = match message["method"].as_str() {
             Some("initialize") => Ok(json!({"protocolVersion":1,"agentCapabilities":{}})),
-            Some("session/new") => Ok(json!({"sessionId":"factory-next"})),
+            Some("session/new") => Ok(json!({"sessionId":"factory"})),
             Some("session/prompt") => {
                 let prompt = message["params"]["prompt"]
                     .as_array()
@@ -896,7 +896,7 @@ fn serve(execute: impl Fn(&str) -> Result<Value>) -> Result<()> {
                     .collect::<Vec<_>>()
                     .join("\n");
                 execute(&prompt).and_then(|updates| {
-                    send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"factory-next","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":json!({"context_updates":updates}).to_string()}}}}))?;
+                    send(json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"factory","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":json!({"context_updates":updates}).to_string()}}}}))?;
                     Ok(json!({"stopReason":"end_turn"}))
                 })
             }

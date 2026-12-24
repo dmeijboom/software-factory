@@ -151,7 +151,7 @@ fn render(
         main.revision {
             header {
                 (crate::routes::room::review_navigation(id))
-                p.kicker { "Factory Next · Code review" }
+                p.kicker { "Factory · Code review" }
                 h1 { "Review changes" }
                 p.revision-commits {
                     span { "Base " code title=(&revision.base) { (&revision.base[..12]) } }

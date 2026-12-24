@@ -42,7 +42,7 @@ let
     inherit checkoutStage ticketAgent pinTicket planAgent runStage publishAgent ciAgent publishStage args;
   };
 in
-pkgs.runCommand "factory-next-workflows" { } ''
+pkgs.runCommand "factory-workflows" { } ''
   mkdir -p "$out"
   cp ${planAndReview} "$out/plan-and-review.fabro"
   cp ${./fabro/plan-and-review.toml} "$out/plan-and-review.toml"

@@ -556,7 +556,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "factory-next"
+name = "factory"
 version = "0.1.0"
 dependencies = [
  "anyhow",
