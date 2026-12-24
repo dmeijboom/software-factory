@@ -6,9 +6,9 @@
 
 ## Bootstrap
 
-The VM's [cloud-init](cloud-init.yaml) installs Debian host services (Nix, Nginx, Certbot) and allows key-only SSH. It takes an administrator public key in place of `@admin_key@`. Once VM provisioning completes, attach the VM to the load balancer's target groups. The SSH bootstrap listener is restricted to the administrator's source address; remove it when a private management path is available.
+The VM's [cloud-init](cloud-init.yaml) installs Nix on the Debian base and allows key-only SSH. It takes an administrator public key in place of `@admin_key@`. Once VM provisioning completes, attach the VM to the load balancer's target groups. The SSH bootstrap listener is restricted to the administrator's source address; remove it when a private management path is available.
 
-Copy the release sources to the VM in the same layout, excluding local state, credentials, and build outputs. Run `sudo bash deploy/thalassa/fabro/install.sh` to build the pinned `fabro-runner` flake package and start the service. Fabro, Codex ACP, bubblewrap, and Git come from Nix.
+Copy the release sources to the VM in the same layout, excluding local state, credentials, and build outputs. Run `sudo bash deploy/thalassa/fabro/install.sh` to build and activate the pinned `fabro-runner` and `fabro-thalassa-services` flake packages on the VM. Fabro, Codex, Git, Docker, Nginx, and Certbot run from Nix packages. The Nix systemd proxy and renewal units replace the Debian units without moving the existing certificates or ACME account.
 
 When public DNS resolves to the load balancer, run `sudo bash deploy/thalassa/fabro/enable-tls.sh <acme-email>`. It issues a webroot certificate and enables automatic renewal and Nginx reloads. Confirm HTTPS, confirm an unauthenticated API request is rejected, and run a workflow with a dev token before cutover. The token is in the root-owned `/etc/fabro/server.env`; do not commit it or put it in logs. The Fabro service account needs a dedicated Codex login before inference can be verified.
 
@@ -17,6 +17,12 @@ When public DNS resolves to the load balancer, run `sudo bash deploy/thalassa/fa
 Fabro uses the enterprise-owned `brainhive-fabro` App, not a personal `gh` login. Import the private PEM into the server vault as the `GITHUB_APP_PRIVATE_KEY` file secret; only the App's public identifiers belong in `settings.toml`. Both organization installations were verified with the private repository lookup API. Fabro 0.254.0's lookup requests both `contents: write` and `pull_requests: write`, even when the workflow only needs Git access.
 
 For workflows, request only the GitHub permissions the workflow needs in `[run.integrations.github.permissions]`. On this version, `local` shell command stages strip `GITHUB_TOKEN` even when explicitly supplied. ACP stages receive the scoped installation token at process launch. The plan-and-review workflow uses a checkout-only ACP stage backed by the Rust worker for authenticated Git. It removes the token from pre-approval Codex launches and passes it only to post-approval publication and CI agents. Those stages require the [GitHub App permissions](../../../factory/README.md#github-publication-and-ci) in the repository installation. Invoke Nix tools by absolute path (for example `/opt/fabro-runner/bin/git`), since the login shell may reset `PATH`. A VM ACP smoke test verified a private read in `brainpodnl` and a temporary branch push, exact SHA, and deletion in `brainhivenl`. No default branch was modified.
+
+## Rootless Docker
+
+The `fabro-docker.service` user unit runs under the `fabro` account with lingering enabled. Its socket is private to that account (`/run/user/$(id -u fabro)/docker.sock`); it has no TCP listener. `/etc/fabro/docker.env` points Fabro to it. The installer refuses overlapping subordinate ID ranges and restricts the Nix `newuidmap` and `newgidmap` helpers to the `fabro` group. A Nix D-Bus session and cgroup v2 delegation are scoped to this user so containers can enforce CPU and memory limits.
+
+For checkout-only smoke tests, build `.#fabro-checkout-image` on Thalassa, load the result into the rootless daemon, and select `fabro-checkout:nix` in the `factory-checkout` Docker environment. A [read-only Brainpod run](https://fabro.brainhive.nl/runs/01MAM3AP952TTB0FTGJNGSDW0K) verified the pinned private GitHub checkout. That image is not the full plan-and-review runner.
 
 ## Nightly cutover
 
@@ -28,7 +34,7 @@ The nightly accepts `RunIntent` rather than the old inline submission manifest. 
 
 Run `sudo bash deploy/thalassa/fabro/install-factory.sh` on the VM from this checkout to build the Factory workflow bundle and runner. The bundle includes `plan-and-review` and `pr-review`. Authorize Codex with `sudo -u fabro env HOME=/var/lib/fabro /opt/fabro-runner/bin/codex login --device-auth`.
 
-The workflow prepares a pinned checkout on Fabro before starting Codex. See [the Local runner manifest requirements](../../../factory/README.md#plan-checkout-on-the-local-fabro-runner). The Factory viewer reads plan and code-review artifacts through the Fabro HTTPS API.
+The workflow prepares a pinned checkout on Fabro before starting Codex. See [checkout and ticket intake](../../../factory/README.md#checkout-and-ticket-intake). The Factory viewer reads plan and code-review artifacts through the Fabro HTTPS API.
 
 ### Smoke-test `pr-review`
 
@@ -38,7 +44,7 @@ Inspect `review-evidence/pr-review.json` in Fabro. It records the reviewed revis
 
 ### Queue a run
 
-The new submitter requires a registered, migrated `plan-and-review` workflow version and a clone-capable Fabro environment. Neither has been enabled on Thalassa yet. Do not pass an ID from the legacy graph or queue a production run until native private checkout and the human gates have been verified.
+The new submitter requires a registered, migrated `plan-and-review` workflow version and its Docker environment. Thalassa's `factory-checkout` environment has been verified for checkout only. Do not pass an ID from the legacy graph or queue a production run until the migrated workflow and its human gates have been verified.
 
 ```bash
 # After registration and environment setup; gh must have access to the target repo.

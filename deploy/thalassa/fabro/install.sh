@@ -18,12 +18,7 @@ install -m 0640 -o root -g fabro settings.toml /etc/fabro/settings.toml
 # Keep the service user's default Fabro settings path in sync with systemd.
 ln -sfn /etc/fabro/settings.toml /var/lib/fabro/settings.toml
 install -m 0644 fabro.service /etc/systemd/system/fabro.service
-install -d -m 0755 /var/www/fabro-acme
-install -m 0644 nginx-http.conf /etc/nginx/sites-available/fabro-http
-ln -sfn /etc/nginx/sites-available/fabro-http /etc/nginx/sites-enabled/fabro-http
-rm -f /etc/nginx/sites-enabled/default
-nginx -t
-systemctl reload nginx
+bash ./install-host.sh "$source_locus"
 systemctl daemon-reload
 systemctl reset-failed fabro
 systemctl enable fabro

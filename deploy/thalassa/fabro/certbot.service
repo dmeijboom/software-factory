@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew Fabro TLS certificates using Nix Certbot
+After=network-online.target nginx.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/fabro-host/bin/certbot -q renew

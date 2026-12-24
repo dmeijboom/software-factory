@@ -10,8 +10,5 @@ users:
 package_update: true
 packages:
   - ca-certificates
-  - certbot
-  - curl
-  - nginx
   - nix-bin
   - nix-setup-systemd

@@ -1,0 +1,15 @@
+[Unit]
+Description=Nginx reverse proxy from Nix
+After=network.target
+
+[Service]
+ExecStartPre=/opt/fabro-host/bin/nginx -t -q -c /etc/fabro/nginx.conf
+ExecStart=/opt/fabro-host/bin/nginx -c /etc/fabro/nginx.conf -g 'daemon off;'
+ExecReload=/opt/fabro-host/bin/nginx -t -q -c /etc/fabro/nginx.conf
+ExecReload=/opt/fabro-host/bin/nginx -s reload -c /etc/fabro/nginx.conf
+KillSignal=SIGQUIT
+TimeoutStopSec=15
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

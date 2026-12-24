@@ -18,7 +18,7 @@ client_id = "Iv23liXRIzLEMIdhm3NX"
 slug = "brainhive-fabro"
 
 [server.sandbox.providers.docker]
-enabled = false
+enabled = true
 
 [server.sandbox.providers.daytona]
 enabled = false
