@@ -8,7 +8,7 @@
 
 The VM's [cloud-init](cloud-init.yaml) installs Debian host services (Nix, Nginx, Certbot) and allows key-only SSH. It takes an administrator public key in place of `@admin_key@`. Once VM provisioning completes, attach the VM to the load balancer's target groups. The SSH bootstrap listener is restricted to the administrator's source address; remove it when a private management path is available.
 
-Copy this directory plus `flake.nix`, `flake.lock`, `factory-next/nix/fabro-tools.nix` and `factory-next/nix/codex-acp/` to the VM in the same layout. Run `sudo bash deploy/thalassa/fabro/install.sh` to build the pinned `fabro-runner` flake package and start the service. Fabro, Codex ACP, bubblewrap, and Git come from Nix.
+Copy the release sources to the VM in the same layout, excluding local state, credentials, and build outputs. Run `sudo bash deploy/thalassa/fabro/install.sh` to build the pinned `fabro-runner` flake package and start the service. Fabro, Codex ACP, bubblewrap, and Git come from Nix.
 
 When public DNS resolves to the load balancer, run `sudo bash deploy/thalassa/fabro/enable-tls.sh <acme-email>`. It issues a webroot certificate and enables automatic renewal and Nginx reloads. Confirm HTTPS, confirm an unauthenticated API request is rejected, and run a workflow with a dev token before cutover. The token is in the root-owned `/etc/fabro/server.env`; do not commit it or put it in logs. The Fabro service account needs a dedicated Codex login before inference can be verified.
 

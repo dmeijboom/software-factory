@@ -30,16 +30,16 @@ Fabro captures the reviewed plan in `review-evidence/plan.json`. For code review
 [`plan-and-review.toml`](nix/fabro/plan-and-review.toml) is the workflow for taking a task through planning and code review.
 
 1. Fabro runs the Rust checkout stage, then launches Codex to read the exact ticket using Kaneo MCP. The worker validates and pins the ticket snapshot before Codex drafts a plan in the same worktree. A separate stage reviews it against the pinned ticket and ADRs. Actionable findings or check errors return to drafting at most five times without checking out again or re-fetching the ticket. Human plan feedback does not replenish that budget.
-2. Human plan approval starts implementation. A Fabro stage adapter commits the result in the run workspace and runs each applicable review prompt in its own read-only Codex session against the pinned base and head. It reuses the original Factory prompts and groups findings by root cause. Fabro captures the plan, diff, and findings for Factory Next to display.
+2. Human plan approval starts implementation. A Fabro stage adapter commits the result in the run workspace and runs each applicable review prompt in its own read-only Codex session against the pinned base and head. It groups findings by root cause. Fabro captures the plan, diff, and findings for Factory Next to display.
 3. An actionable occurrence gets three automatic fix attempts. A verified recurrence starts a new occurrence. The churn guard pauses after three consecutive automatic revisions dominated by new findings. Check errors, incomplete evidence, no progress, or exhausted attempts go to human review instead of being reported as a pass. At the Fabro gate, **Fix all actionable findings** grants ten attempts per current occurrence, including the first response to that request; freeform feedback also goes back to implementation without granting a new budget.
 4. **Approve exact revision** records the precise reviewed commit in Fabro. A separate Codex agent then pushes just that commit to the run-owned `factory/<run-id>` branch and opens or updates the GitHub PR. A rejection stops the run without publishing the rejected commit.
 5. A second agent watches PR checks at the exact head SHA and may push up to three locally verified, in-scope fixes. A broader or uncertain fix goes back through implementation, independent review, and a new human approval before it is pushed to the same PR. Missing, stale, or unresolved checks are not green. The workflow never merges, force-pushes, or triggers a deployment. The viewer stays read-only.
 
 The workflow pins Codex to [GPT-6.2 Sol](worker/src/codex-model.txt). Plan drafting and independent plan review use **medium** reasoning; implementation, code review, rework, and CI repair use **high**; ticket lookup and PR publication use **low**. Deterministic checkout, validation, and routing steps do not run a model. Fabro’s built-in model label is not the model used by the Codex processes.
 
-The worker owns the [check roster](worker/checks.json), [review prompts](worker/prompts/checks/), and [workflow prompts](worker/prompts/workflows/). The review prompts carry over the original Factory wording; Factory Next does not read prompt files from the original application.
+The worker owns the [check roster](worker/checks.json), [review prompts](worker/prompts/checks/), and [workflow prompts](worker/prompts/workflows/).
 
-The [Fabro worker](worker/) is a separate Rust crate alongside the viewer. The root flake packages it as `fabro-review-stage`. It is not a user-facing command. It keeps checkout-local review state under Git metadata and publishes immutable stage artifacts through Fabro; the Factory Next package does not include it. Repository-specific legacy Pi overrides and individual finding selections are outside this first pass.
+The [Fabro worker](worker/) is a separate Rust crate alongside the viewer. The root flake packages it as `fabro-review-stage`. It is not a user-facing command. It keeps checkout-local review state under Git metadata and publishes immutable stage artifacts through Fabro; the Factory Next package does not include it. Individual finding selections are outside this first pass.
 
 ### Plan checkout on the Local Fabro runner
 
@@ -59,4 +59,4 @@ The Fabro GitHub App must be installed on the repo with `contents` and `pull_req
 
 A branch ref targets that branch. A tag or commit targets the default branch only if the pinned base is on it. If the base or run branch can't be verified, the workflow stops rather than publishing to a different branch. CI follows the checks that run on the PR; post-merge deployment is out of scope.
 
-Run `cargo test --workspace --locked` from this directory to test the `factory-next` and `worker` crates. They share one lockfile; the original `factory/` crate is outside this workspace. Mermaid and Inter are bundled locally; license notices are in `src/assets/`.
+Run `cargo test --workspace --locked` from this directory to test the `factory-next` and `worker` crates. They share one lockfile. Mermaid and Inter are bundled locally; license notices are in `src/assets/`.

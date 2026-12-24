@@ -1,5 +1,0 @@
-Review the JavaScript and TypeScript changes listed in `changed_paths`, including tests. Use the pinned checkout to check the affected code, callers, and tests. Respect the project's runtime, module format, TypeScript version and compiler options. For deletions, look for concrete breakage in surviving code.
-
-Use Effective JavaScript as a baseline for reasoning about language semantics, not as a style checklist. Use `read_docs` to fetch relevant MDN JavaScript or TypeScript Handbook pages when checking language or type-system behavior. Check for material issues with async and error propagation, coercion or missing values, mutation and shared state, module interop, and type assumptions that don't hold at runtime. Leave React-specific concerns to the React reviewer.
-
-Report only concrete regressions tied to affected paths. Omit formatting issues and speculative findings. If documentation is unavailable, continue with evidence from the checkout. Do not claim to have fetched documentation or run tests if you did not.

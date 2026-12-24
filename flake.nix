@@ -1,5 +1,5 @@
 {
-  description = "Software Factory and Factory Next";
+  description = "Software Factory on Fabro";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -22,7 +22,6 @@
         "x86_64-linux"
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
-      manifest = builtins.fromTOML (builtins.readFile ./factory/Cargo.toml);
       toolchainFor =
         pkgs: (rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile ./rust-toolchain.toml;
     in
@@ -49,27 +48,9 @@
               ./factory-next/worker/tests
             ];
           };
-          buildCli = name: attrs: rustPlatform.buildRustPackage ({
-            pname = name;
-            inherit (manifest.package) version;
-            src = pkgs.lib.fileset.toSource {
-              root = ./factory;
-              fileset = pkgs.lib.fileset.unions [
-                ./factory/Cargo.toml
-                ./factory/Cargo.lock
-                ./factory/src
-                ./factory/tests
-              ];
-            };
-            cargoLock.lockFile = ./factory/Cargo.lock;
-            cargoBuildFlags = [ "--bin" name ];
-            nativeBuildInputs = [ pkgs.pkg-config pkgs.makeBinaryWrapper ];
-            buildInputs = [ pkgs.sqlite ];
-            meta.mainProgram = name;
-          } // attrs);
         in
         rec {
-          default = software-factory;
+          default = factory;
           factory = rustPlatform.buildRustPackage {
             pname = "factory";
             version = (builtins.fromTOML (builtins.readFile ./factory-submit/Cargo.toml)).package.version;
@@ -142,16 +123,6 @@
             tools = fabro-runner;
             reviewStage = fabro-review-stage;
           };
-          software-factory = buildCli "software-factory" {
-            TZDIR = "${pkgs.tzdata}/share/zoneinfo";
-            nativeCheckInputs = [ pkgs.git pkgs.difftastic pkgs.python3 ];
-            FACTORY_TRACE_RENDERER = "${pkgs.librsvg}/bin/rsvg-convert";
-            FACTORY_TRACE_FONTCONFIG = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
-            postFixup = ''
-              wrapProgram "$out/bin/${manifest.package.name}" --set-default TZDIR "$TZDIR" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.gh pkgs.ripgrep pkgs.fd pkgs.difftastic ]}
-              ln -s ${manifest.package.name} "$out/bin/agents"
-            '';
-          };
           factory-next = rustPlatform.buildRustPackage {
             pname = "factory-next";
             version = (builtins.fromTOML (builtins.readFile ./factory-next/Cargo.toml)).package.version;
@@ -161,19 +132,11 @@
             cargoTestFlags = [ "--package" "factory-next" ];
             meta.mainProgram = "factory-next";
           };
-          factory-review = buildCli "factory-review" {
-            cargoTestFlags = [ "--test" "review_cli" ];
-            nativeCheckInputs = [ pkgs.git pkgs.python3 ];
-            postFixup = ''
-              wrapProgram "$out/bin/factory-review" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.ripgrep pkgs.fd ]}
-            '';
-          };
         }
       );
 
       checks = forAllSystems (system: {
         default = self.packages.${system}.default;
-        factory-review = self.packages.${system}.factory-review;
         factory-next = self.packages.${system}.factory-next;
       });
 
@@ -184,9 +147,7 @@
         in
         {
           default = pkgs.mkShell {
-            inputsFrom = [ self.packages.${system}.default ];
             packages = [ (toolchainFor pkgs) ];
-            inherit (self.packages.${system}.default) FACTORY_TRACE_RENDERER FACTORY_TRACE_FONTCONFIG;
           };
         }
       );

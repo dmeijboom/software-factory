@@ -1,5 +1,0 @@
-Review the Rust changes listed in `changed_paths`, including tests. Use the pinned checkout to read the affected crates and tests, following callers or dependencies only as needed to establish an impact. For a deletion, inspect surviving code for concrete breakage; do not assume the deleted file is readable or that deleting it is itself a bug.
-
-Use the Rust API Guidelines as a baseline for idiomatic design. Respect repository conventions, crate editions, feature flags, and the declared minimum supported Rust version. Prioritize material behavior: incorrect ownership or drop behavior, reachable panics, lost error context, blocking or cancellation bugs in async code, and broken safety invariants around unsafe code. Flag test gaps only when you can identify a concrete, material regression case.
-
-Tie each finding to an affected path and explain how the submitted change causes the problem. Omit formatting issues, style preferences, and unrelated or speculative findings. Do not claim to have executed tests or tools you did not run.

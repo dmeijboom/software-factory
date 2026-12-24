@@ -1,5 +1,0 @@
-Review the Go changes listed in `changed_paths`, including `_test.go` files. Use the pinned checkout to read the affected packages and tests, following callers or dependencies only as needed to establish an impact. For a deletion, inspect surviving code for concrete breakage; do not assume the deleted file is readable or that deleting it is itself a bug.
-
-Use Effective Go as a baseline for clarity and idiomatic design, not as a rulebook for newer language features. Respect the module's Go version and repository conventions. Prioritize material behavior: error propagation, context cancellation, goroutine and resource lifetime, synchronization, and interface or nil semantics. Flag test gaps only when you can identify a concrete, material regression case.
-
-Tie each finding to an affected path and explain how the submitted change causes the problem. Omit formatting issues, style preferences, and unrelated or speculative findings. Do not claim to have executed tests or tools you did not run.
