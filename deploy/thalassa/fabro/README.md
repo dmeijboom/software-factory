@@ -26,84 +26,16 @@ The workflow prepares a pinned checkout on Fabro before starting Codex. See [the
 
 ### Queue a run
 
-Use Pi’s `/skill:factory-submit PROJECT-123 OWNER/REPO refs/heads/main`, or submit directly with the following Bash recipe. Factory Next is a read-only viewer. Fabro 0.254.0 requires the complete run manifest, not just the installed workflow name.
-
-Set `FACTORY_NEXT_BUNDLE` to a trusted local copy of the exact **rendered** deployment bundle. Use an operator-provided release copy, or build `nix build --no-link --print-out-paths .#factory-next-workflows` on `x86_64-linux` from the exact deployed sources and lockfile, and verify it matches the deployed bundle before using it. The graph contains server-specific Nix store paths; don't use an arbitrary checkout, a fixture, or `plan-and-review.fabro.in`. No direct access to the Fabro host is needed by the submitter.
-
-Set `REPO`, `REF` (canonical branch/tag ref or full SHA), and `TICKET`. Resolve `REF` on GitHub to its exact full commit SHA (peel annotated tags), verify it belongs to `REPO`, and set `SHA`. Provide `FABRO_DEV_TOKEN` from your approved secret store or set `FABRO_TOKEN_FILE` to a protected token file. This recipe requires Bash, curl, jq, Git and Python 3 (only to generate a ULID if `RUN_ID` is unset).
+Use Pi’s `/skill:factory-submit PROJECT-123 OWNER/REPO refs/heads/main`, or use the `factory` command. Build the client from the same release sources and lockfile as the deployed Thalassa workflow; the binary embeds the rendered Linux graph, config, and prompts. It does not need a local bundle or access to the Fabro host’s filesystem.
 
 ```bash
-set +x
-set -euo pipefail
-umask 077
-bundle=${FACTORY_NEXT_BUNDLE:?Set FACTORY_NEXT_BUNDLE to the rendered deployment bundle}
-api=https://fabro.brainhive.nl/api/v1
-repo=${REPO:?Set REPO to OWNER/REPO}
-ref=${REF:?Set REF to the canonical GitHub ref or full SHA}
-ticket=${TICKET:?Set TICKET to the exact Kaneo ticket key}
-sha=${SHA:?Set SHA to the resolved full commit SHA}
-[[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ && ! $repo =~ (^|/)\.\.?(/|$) ]]
-[[ $sha =~ ^[0-9a-f]{40}$ && $ticket =~ ^[A-Z0-9_-]+-[0-9]+$ && ${#ticket} -le 64 ]]
-case "$ref" in
-  refs/heads/?*|refs/tags/?*) git check-ref-format "$ref" ;;
-  "$sha") ;;
-  *) printf 'Expected a canonical ref or the exact commit SHA\n' >&2; exit 1 ;;
-esac
-
-run_id=${RUN_ID:-$(python3 - <<'PYTHON'
-import secrets
-import time
-
-alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-value = (time.time_ns() // 1_000_000 << 80) | secrets.randbits(80)
-print("".join(alphabet[(value >> shift) & 31] for shift in range(125, -1, -5)))
-PYTHON
-)}
-[[ $run_id =~ ^[0-7][0-9A-HJKMNP-TV-Z]{25}$ ]]
-token=${FABRO_DEV_TOKEN:-}
-if [[ -z $token ]]; then
-  token=$(<"${FABRO_TOKEN_FILE:?Set FABRO_DEV_TOKEN or FABRO_TOKEN_FILE}")
-fi
-[[ $token =~ ^fabro_dev_[A-Za-z0-9_-]+$ ]]
-fabro_api() {
-  curl -q --fail-with-body --silent --show-error --max-time 30 \
-    -H @<(printf 'Authorization: Bearer %s\n' "$token") "$@"
-}
-manifest=$(mktemp)
-trap 'rm -f -- "$manifest"' EXIT
-
-jq -n --arg id "$run_id" --arg origin "https://github.com/$repo" \
-  --arg ref "$ref" --arg sha "$sha" --arg ticket "$ticket" \
-  --rawfile graph "$bundle/plan-and-review.fabro" \
-  --rawfile config "$bundle/plan-and-review.toml" \
-  --rawfile find "$bundle/find-ticket.md" --rawfile draft "$bundle/draft-plan.md" \
-  --rawfile implement "$bundle/implement.md" --rawfile publish "$bundle/publish-pr.md" \
-  --rawfile ci "$bundle/pr-ci.md" '
-  def setenv($key; $value):
-    ($key + " = \"\"") as $placeholder |
-    if contains($placeholder) then sub($placeholder; $key + " = " + ($value | @json))
-    else error("Missing workflow setting: " + $key) end;
-  def prompt($name; $content): {key: $name, value: {content: $content,
-    ref: {type: "file_inline", original: $name, from: "plan-and-review.fabro"}}};
-  {version: 1, run_id: $id, cwd: ("/var/lib/fabro/workspaces/" + $id),
-   git: {origin_url: $origin, sha: $sha, dirty: "clean", push_outcome: {type: "not_attempted"},
-         branch: ($ref | if startswith("refs/heads/") then ltrimstr("refs/heads/") else "HEAD" end)},
-   goal: {type: "value", text: $ticket},
-   target: {identifier: "plan-and-review.toml", path: "plan-and-review.fabro"},
-   workflows: {"plan-and-review.fabro": {source: $graph,
-     config: {path: "plan-and-review.toml", source: ($config | setenv("FACTORY_GIT_URL"; $origin)
-       | setenv("FACTORY_GIT_REF"; $ref) | setenv("FACTORY_GIT_SHA"; $sha) | setenv("FACTORY_TICKET_ID"; $ticket))},
-     files: ([prompt("find-ticket.md"; $find), prompt("draft-plan.md"; $draft),
-              prompt("implement.md"; $implement), prompt("publish-pr.md"; $publish),
-              prompt("pr-ci.md"; $ci)] | from_entries)}}}' > "$manifest"
-
-printf 'Fabro run ID: %s\n' "$run_id" >&2
-created=$(fabro_api -H 'Content-Type: application/json' --data-binary @"$manifest" "$api/runs")
-jq -e --arg id "$run_id" '.id == $id' <<<"$created" >/dev/null
-fabro_api -H 'Content-Type: application/json' --data '{}' "$api/runs/$run_id/start" >/dev/null
-fabro_api "$api/runs/$run_id" | jq -e '{id, status: .lifecycle.status.kind}'
+# In the Factory release checkout, with gh authenticated to the target repo:
+factory_bin="$(nix build --no-link --print-out-paths .#factory)/bin/factory"
+"$factory_bin" submit --ticket PROJECT-123 --repo OWNER/REPO --ref refs/heads/main
 ```
 
-If either POST fails or times out, check `GET /api/v1/runs/<run-id>` using the printed ID before retrying. Do not retry with a new ULID. If the run exists and is still `submitted`, retry only `/start` for that run; if its state has advanced, do not start it again.
+The CLI defaults to `/home/dmeijboom/git/github.com/dmeijboom/agents/.devenv/state/factory-next/fabro-api-token`. On other checkouts or machines, override it with `FABRO_TOKEN_FILE` or `--token-file`.
 
-Follow the run at `https://fabro.brainhive.nl/runs/<RUN_ID>` and view artifacts in [Factory Next](https://factory.apps.brain.hive/). Do not enable auto-approval: approving the exact revision in Fabro permits the agent to create or update its GitHub PR. No recurring schedule is configured for this workflow.
+The command resolves and pins the supplied GitHub branch, tag or commit; it does not change a checkout. It sends `POST /api/v1/runs`, then starts only the returned matching run. If a submission or start request has an uncertain result, check the printed run link in Fabro before retrying. Do not submit a duplicate. If a run exists but remains `submitted`, start that same run in Fabro.
+
+Follow the links printed by the command: Factory Next shows the artifacts; human approvals happen in Fabro. Approving the exact revision in Fabro permits the agent to create or update its GitHub PR. Do not enable auto-approval. No recurring schedule is configured for this workflow.

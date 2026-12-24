@@ -70,6 +70,53 @@
         in
         rec {
           default = software-factory;
+          factory = rustPlatform.buildRustPackage {
+            pname = "factory";
+            version = (builtins.fromTOML (builtins.readFile ./factory-submit/Cargo.toml)).package.version;
+            src = pkgs.lib.fileset.toSource {
+              root = ./factory-submit;
+              fileset = pkgs.lib.fileset.unions [
+                ./factory-submit/Cargo.toml
+                ./factory-submit/Cargo.lock
+                ./factory-submit/src
+              ];
+            };
+            cargoLock.lockFile = ./factory-submit/Cargo.lock;
+            buildFeatures = [ "embedded-workflow" ];
+            FACTORY_SUBMIT_BUNDLE_GZ =
+              let
+                # The graph is executed on Thalassa, not on the submitter's platform.
+                bundle = self.packages.x86_64-linux.factory-next-workflows;
+              in
+              pkgs.runCommand "factory-submit-bundle.json.gz"
+                {
+                  nativeBuildInputs = [
+                    pkgs.jq
+                    pkgs.gzip
+                  ];
+                }
+                ''
+                  jq -n --rawfile graph ${bundle}/plan-and-review.fabro \
+                    --rawfile config ${bundle}/plan-and-review.toml \
+                    --rawfile find ${bundle}/find-ticket.md --rawfile draft ${bundle}/draft-plan.md \
+                    --rawfile implement ${bundle}/implement.md --rawfile publish ${bundle}/publish-pr.md \
+                    --rawfile ci ${bundle}/pr-ci.md \
+                    '{graph: $graph, config: $config, prompts: {"find-ticket.md": $find,
+                      "draft-plan.md": $draft, "implement.md": $implement, "publish-pr.md": $publish, "pr-ci.md": $ci}}' \
+                    | gzip -n > "$out"
+                '';
+            nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+            nativeCheckInputs = [ pkgs.git ];
+            postFixup = ''
+              wrapProgram "$out/bin/factory" --suffix PATH : ${
+                pkgs.lib.makeBinPath [
+                  pkgs.git
+                  pkgs.gh
+                ]
+              }
+            '';
+            meta.mainProgram = "factory";
+          };
           fabro-runner = pkgs.buildEnv {
             name = "fabro-runner";
             paths = (import ./factory-next/nix/fabro-tools.nix { inherit pkgs; }).packages ++ [
