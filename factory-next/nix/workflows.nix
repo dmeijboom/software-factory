@@ -10,7 +10,12 @@ let
   stageEnv = "${env} -u GH_TOKEN -u FACTORY_GITHUB_AUTHORIZATION -u FABRO_DEV_TOKEN -u FABRO_WORKER_TOKEN -u SESSION_SECRET";
   agentEnv = "${stageEnv} -u GITHUB_TOKEN ${path}";
   publishEnv = "${stageEnv} ${path}";
-  publishConfig = builtins.replaceStrings [ "\"" ] [ "\\\"" ] (builtins.toJSON {
+  model = pkgs.lib.removeSuffix "\n" (builtins.readFile ../worker/src/codex-model.txt);
+  codexConfig = effort: overrides: builtins.replaceStrings [ "\"" ] [ "\\\"" ] (builtins.toJSON ({
+    inherit model;
+    model_reasoning_effort = effort;
+  } // overrides));
+  publishConfig = {
     "features.apps" = false;
     "mcp_servers.factory_kaneo.enabled" = false;
     "sandbox_workspace_write.network_access" = true;
@@ -20,16 +25,21 @@ let
       "PATH" "HOME" "TMPDIR" "LANG" "LC_*" "SSL_CERT_*" "NIX_SSL_CERT_FILE"
       "GITHUB_TOKEN" "GH_PROMPT_DISABLED" "FACTORY_GIT_URL" "FACTORY_GIT_REF"
     ];
-  });
-  publishAgent = "${publishEnv} GH_PROMPT_DISABLED=1 CODEX_CONFIG='${publishConfig}' INITIAL_AGENT_MODE=workspace-write ${tools}/bin/codex-acp";
+  };
+  publishingAgent = effort: "${publishEnv} GH_PROMPT_DISABLED=1 CODEX_CONFIG='${codexConfig effort publishConfig}' INITIAL_AGENT_MODE=workspace-write ${tools}/bin/codex-acp";
+  publishAgent = publishingAgent "low";
+  ciAgent = publishingAgent "high";
   publishStage = "${publishEnv} ${worker} stage";
-  planAgent = "${agentEnv} INITIAL_AGENT_MODE=workspace-write ${tools}/bin/codex-acp";
-  ticketAgent = ''${agentEnv} CODEX_CONFIG='{\"features.apps\":false,\"mcp_servers.factory_kaneo.enabled\":true}' INITIAL_AGENT_MODE=workspace-write ${tools}/bin/codex-acp'';
+  planAgent = "${agentEnv} CODEX_CONFIG='${codexConfig "medium" { }}' INITIAL_AGENT_MODE=workspace-write ${tools}/bin/codex-acp";
+  ticketAgent = "${agentEnv} CODEX_CONFIG='${codexConfig "low" {
+    "features.apps" = false;
+    "mcp_servers.factory_kaneo.enabled" = true;
+  }}' INITIAL_AGENT_MODE=workspace-write ${tools}/bin/codex-acp";
   pinTicket = "${agentEnv} ${worker} pin-ticket";
   runStage = "${agentEnv} ${worker} stage";
   args = "${tools}/bin/codex ${../worker/prompts/checks} ${../worker/checks.json}";
   planAndReview = pkgs.replaceVars ./fabro/plan-and-review.fabro.in {
-    inherit checkoutStage ticketAgent pinTicket planAgent runStage publishAgent publishStage args;
+    inherit checkoutStage ticketAgent pinTicket planAgent runStage publishAgent ciAgent publishStage args;
   };
 in
 pkgs.runCommand "factory-next-workflows" { } ''

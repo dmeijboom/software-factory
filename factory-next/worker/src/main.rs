@@ -23,6 +23,7 @@ use review::State;
 const MAX_PLAN: usize = 64 * 1024;
 const MAX_DIFF: usize = 8 * 1024 * 1024;
 const PLAN_REWORK_LIMIT: u32 = 5;
+const CODEX_MODEL: &str = include_str!("codex-model.txt");
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Stage {
@@ -428,6 +429,11 @@ impl Run {
         let mut input = tempfile::NamedTempFile::new_in(scratch.path())?;
         input.write_all(prompt.as_bytes())?;
         let mut cmd = uncredentialed_command(&self.opts.codex);
+        let effort = if write || self.opts.stage == Stage::CodeReview {
+            "high"
+        } else {
+            "medium"
+        };
         cmd.current_dir(cwd.unwrap_or(scratch.path()))
             .args([
                 "-a",
@@ -436,6 +442,10 @@ impl Run {
                 "--ephemeral",
                 "--ignore-user-config",
                 "--ignore-rules",
+                "--model",
+                CODEX_MODEL.trim(),
+                "-c",
+                &format!("model_reasoning_effort=\"{effort}\""),
                 "--sandbox",
                 if write {
                     "workspace-write"
