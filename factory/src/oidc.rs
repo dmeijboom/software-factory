@@ -173,6 +173,14 @@ pub(super) async fn require_session(
         None => false,
     };
     if signed_in {
+        if request.method() == Method::POST {
+            let mut origins = request.headers().get_all(header::ORIGIN).iter();
+            if origins.next().and_then(|value| value.to_str().ok()) != Some(auth.origin())
+                || origins.next().is_some()
+            {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+        }
         return next.run(request).await;
     }
     if request.method() != Method::GET || request.uri().path().starts_with("/room/") {
@@ -442,6 +450,34 @@ mod tests {
             )
             .await?;
         assert_eq!(authenticated.status(), StatusCode::OK);
+        for (cookie, origin, status) in [
+            (None, Some(ORIGIN), StatusCode::UNAUTHORIZED),
+            (Some(session), None, StatusCode::FORBIDDEN),
+            (
+                Some(session),
+                Some("https://other.example"),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                Some(session),
+                Some(ORIGIN),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ] {
+            let mut post = request(Method::POST, REVIEW)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+            if let Some(value) = origin {
+                post = post.header(header::ORIGIN, value);
+            }
+            if let Some(value) = cookie {
+                post = post.header(header::COOKIE, value);
+            }
+            let response = app
+                .clone()
+                .oneshot(post.body(Body::from("decision=bad"))?)
+                .await?;
+            assert_eq!(response.status(), status);
+        }
         for path in ["/room/events", "/room/runs"] {
             let response = app
                 .clone()

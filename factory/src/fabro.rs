@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::http::StatusCode;
 use reqwest::{Client, Response, Url};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 pub(crate) const PLAN: &str = "review-evidence/plan.json";
 pub(crate) const REVISION: &str = "review-evidence/revision.json";
@@ -51,6 +51,34 @@ pub(crate) struct Artifact {
     node_slug: String,
     relative_path: String,
     retry: u64,
+}
+
+impl Artifact {
+    pub(crate) fn attempt(&self) -> String {
+        format!("{}:{}", self.stage_id, self.retry)
+    }
+}
+
+#[derive(Deserialize)]
+struct Question {
+    id: String,
+    stage: String,
+    question_type: String,
+    allow_freeform: bool,
+    options: Vec<QuestionOption>,
+}
+
+#[derive(Deserialize)]
+struct QuestionOption {
+    key: String,
+    label: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum PlanAnswer<'a> {
+    Selected { option_key: &'static str },
+    Text { text: &'a str },
 }
 
 pub(crate) struct Artifacts(Vec<Artifact>);
@@ -235,6 +263,47 @@ impl Fabro {
         Ok(Artifacts(list.data))
     }
 
+    pub(crate) async fn plan_question(&self, id: &str) -> Result<Option<String>, StatusCode> {
+        let list: List<Question> = self.json(self.run_endpoint(id, &["questions"])?).await?;
+        let mut questions = list.data.into_iter().filter(|q| q.stage == "plan_gate");
+        let Some(q) = questions.next() else {
+            return Ok(None);
+        };
+        if questions.next().is_some() {
+            return Err(BAD_GATEWAY);
+        }
+        Ok((valid_id(&q.id)
+            && q.question_type == "multiple_choice"
+            && q.allow_freeform
+            && q.options
+                .iter()
+                .any(|o| o.key == "A" && o.label == "[A] Approve plan"))
+        .then_some(q.id))
+    }
+
+    pub(crate) async fn answer_plan(
+        &self,
+        id: &str,
+        question: &str,
+        answer: PlanAnswer<'_>,
+    ) -> Result<(), StatusCode> {
+        let url = self.run_endpoint(id, &["questions", question, "answer"])?;
+        let response = self
+            .http
+            .post(url)
+            .bearer_auth(&*self.token)
+            .timeout(Duration::from_secs(10))
+            .json(&answer)
+            .send()
+            .await
+            .map_err(|_| BAD_GATEWAY)?;
+        match response.status() {
+            StatusCode::NO_CONTENT => Ok(()),
+            StatusCode::NOT_FOUND | StatusCode::CONFLICT => Err(StatusCode::CONFLICT),
+            _ => Err(BAD_GATEWAY),
+        }
+    }
+
     pub(crate) async fn download(
         &self,
         id: &str,
@@ -285,7 +354,7 @@ mod tests {
         Json, Router,
         extract::{Path, Query, State},
         http::HeaderMap,
-        routing::get,
+        routing::{get, post},
     };
     use serde_json::{Value, json};
     use std::{
@@ -299,6 +368,8 @@ mod tests {
     const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
     const OTHER: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
     const CHANGES_ONLY: &str = "01ARZ3NDEKTSV4RRFFQ69G5FB2";
+    const PLAN_QUESTION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FB3";
+    const REVISION_QUESTION: &str = "01ARZ3NDEKTSV4RRFFQ69G5FB4";
     const PATCH: &str = "diff --git a/main.rs b/main.rs\n-old\n+new\n";
 
     fn fixture_run(waiting: &AtomicBool) -> Value {
@@ -329,6 +400,24 @@ mod tests {
             .route("/api/v1/runs/{id}", get(|State(waiting): State<Arc<AtomicBool>>, Path(id): Path<String>| async move {
                 assert_eq!(id, RUN);
                 Json(fixture_run(&waiting))
+            }))
+            .route("/api/v1/runs/{id}/questions", get(|Path(id): Path<String>| async move {
+                let mut data = vec![json!({"id":REVISION_QUESTION,"stage":"revision_gate","question_type":"multiple_choice","allow_freeform":true,"options":[{"key":"A","label":"[A] Approve exact revision and publish PR"}]})];
+                if id == RUN {
+                    data.push(json!({"id":PLAN_QUESTION,"stage":"plan_gate","question_type":"multiple_choice","allow_freeform":true,"options":[{"key":"A","label":"[A] Approve plan"}]}));
+                }
+                Json(json!({"data":data}))
+            }))
+            .route("/api/v1/runs/{id}/questions/{qid}/answer", post(|Path((id, qid)): Path<(String, String)>, headers: HeaderMap, Json(answer): Json<Value>| async move {
+                assert_eq!(headers["authorization"], "Bearer fixture");
+                assert_eq!((id.as_str(), qid.as_str()), (RUN, PLAN_QUESTION));
+                if answer == json!({"kind":"selected","option_key":"A"}) || answer == json!({"kind":"text","text":"Explain the rollout."}) {
+                    StatusCode::NO_CONTENT
+                } else if answer == json!({"kind":"text","text":"Already answered"}) {
+                    StatusCode::CONFLICT
+                } else {
+                    panic!("unexpected answer: {answer}");
+                }
             }))
             .route("/api/v1/runs/{id}/artifacts", get(|State(waiting): State<Arc<AtomicBool>>, Path(id): Path<String>| async move {
                 let mut data = vec![
@@ -392,6 +481,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn plan_decisions_forward_only_current_plan_gate_answers() {
+        let (client, server) = fixture().await;
+        let app = crate::viewer().with_state(client);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/runs/{RUN}/plan", listener.local_addr().unwrap());
+        let web = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+        let http = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let plan = http.get(&url).send().await.unwrap().text().await.unwrap();
+        assert!(plan.contains("Approve plan") && plan.contains("Reject plan"));
+        assert!(plan.contains("class=\"app-header\""));
+        assert!(plan.contains(PLAN_QUESTION) && !plan.contains(REVISION_QUESTION));
+        for (qid, attempt, decision, feedback, status) in [
+            (
+                PLAN_QUESTION,
+                "plan@1:0",
+                "approve",
+                "",
+                StatusCode::SEE_OTHER,
+            ),
+            (
+                PLAN_QUESTION,
+                "plan@1:0",
+                "reject",
+                "  Explain the rollout.  ",
+                StatusCode::SEE_OTHER,
+            ),
+            (
+                PLAN_QUESTION,
+                "plan@1:0",
+                "reject",
+                " \n ",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                PLAN_QUESTION,
+                "plan@1:0",
+                "reject",
+                "Already answered",
+                StatusCode::CONFLICT,
+            ),
+            (
+                PLAN_QUESTION,
+                "plan@0:0",
+                "approve",
+                "",
+                StatusCode::CONFLICT,
+            ),
+            (
+                REVISION_QUESTION,
+                "plan@1:0",
+                "approve",
+                "",
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            let response = http
+                .post(&url)
+                .form(&[
+                    ("question", qid),
+                    ("attempt", attempt),
+                    ("decision", decision),
+                    ("feedback", feedback),
+                ])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+            if status == StatusCode::SEE_OTHER {
+                assert_eq!(response.headers()["location"], format!("/runs/{RUN}"));
+            }
+        }
+        web.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn command_room_uses_rest_for_run_artifacts_and_sse_for_refresh() {
         let (client, server) = fixture().await;
         let viewer = crate::viewer().with_state(client);
@@ -423,6 +591,9 @@ mod tests {
                 .unwrap();
             let body = response.text().await.unwrap();
             assert!(body.contains(expected), "{path}");
+            if !path.ends_with(".diff") {
+                assert!(body.contains("class=\"app-header\""), "{path}");
+            }
             if path == format!("/runs/{RUN}") {
                 assert!(body.contains("View plan"));
             }

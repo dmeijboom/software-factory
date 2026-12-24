@@ -17,7 +17,7 @@ axum = "0.8"
 anyhow = "1"
 async-stream = "0.3"
 openidconnect = { version = "3.5", default-features = false }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 subtle = "2"
 toml = "1.2"
 maud = "0.27"

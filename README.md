@@ -2,7 +2,7 @@
 
 Software Factory runs ticket-based planning, review, and implementation on Fabro. Human approvals stay in Fabro.
 
-- [`factory/`](factory/README.md) — the read-only Command Room and review viewer, plus the workflow and runner-side Rust worker.
+- [`factory/`](factory/README.md) — the Command Room and review web app, plus the workflow and runner-side Rust worker.
 - [`factory-submit/`](factory-submit/) — the `factory submit` CLI, packaged with the rendered workflow. See the [submission runbook](deploy/thalassa/fabro/README.md#queue-a-run).
 - [`pi/skills/factory-submit/`](pi/skills/factory-submit/SKILL.md) — the Pi skill that calls the CLI.
 

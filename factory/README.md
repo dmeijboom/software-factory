@@ -1,6 +1,6 @@
 # Factory
 
-Factory is a Rust/Axum web app for the Fabro command room and review artifacts. Fabro owns workflow execution, artifact storage, and approvals. Factory is read-only and talks to Fabro over HTTPS. It has no database, Python runtime, SSH flow, or task launcher.
+Factory is a Rust/Axum web app for the Fabro command room and review artifacts. Fabro owns workflow execution, artifact storage, and approvals. Factory talks to Fabro over HTTPS and forwards human plan decisions to Fabro’s native approval gate. It has no database, Python runtime, SSH flow, or task launcher.
 
 ## Start the web app
 
@@ -21,7 +21,7 @@ Put the Fabro dev token in `.devenv/state/factory/fabro-api-token` (mode `0600`)
 
 ## Command Room
 
-The room loads recent runs from Fabro's REST API, then listens to Fabro's global SSE endpoint for changes. Factory forwards only refresh signals to the browser. The room also refreshes periodically while the stream reconnects. Select a run to see its available **View plan** and **View code** links. Review and download routes require a Pocket ID session; approvals stay in Fabro.
+The room loads recent runs from Fabro's REST API, then listens to Fabro's global SSE endpoint for changes. Factory forwards only refresh signals to the browser. The room also refreshes periodically while the stream reconnects. Select a run to see its available **View plan** and **View code** links. Review and download routes require a Pocket ID session. Anyone granted access to the Factory Pocket ID client can submit a plan decision; restrict that client to authorized reviewers. Fabro records the answer under the configured dev token.
 
 Fabro captures the reviewed plan in `review-evidence/plan.json`. For code review, it captures the pinned base and candidate commit IDs in `revision.json` and their Git patch, including binary changes, in `revision.diff`. The Rust worker fails rather than truncating a patch over 8 MiB. The revision metadata and patch come from the same Fabro stage attempt.
 
@@ -30,10 +30,10 @@ Fabro captures the reviewed plan in `review-evidence/plan.json`. For code review
 [`plan-and-review.toml`](nix/fabro/plan-and-review.toml) is the workflow for taking a task through planning and code review.
 
 1. Fabro runs the Rust checkout stage, then launches Codex to read the exact ticket using Kaneo MCP. The worker validates and pins the ticket snapshot before Codex drafts a plan in the same worktree. A separate stage reviews it against the pinned ticket and ADRs. Actionable findings or check errors return to drafting at most five times without checking out again or re-fetching the ticket. Human plan feedback does not replenish that budget.
-2. Human plan approval starts implementation. A Fabro stage adapter commits the result in the run workspace and runs each applicable review prompt in its own read-only Codex session against the pinned base and head. It groups findings by root cause. Fabro captures the plan, diff, and findings for Factory to display.
+2. On the plan page, **Approve plan** starts implementation. **Reject plan** requires feedback and sends the plan back to drafting via Fabro’s freeform answer. Actions only appear while the plan gate is pending. A Fabro stage adapter commits the result in the run workspace and runs each applicable review prompt in its own read-only Codex session against the pinned base and head. It groups findings by root cause. Fabro captures the plan, diff, and findings for Factory to display.
 3. An actionable occurrence gets three automatic fix attempts. A verified recurrence starts a new occurrence. The churn guard pauses after three consecutive automatic revisions dominated by new findings. Check errors, incomplete evidence, no progress, or exhausted attempts go to human review instead of being reported as a pass. At the Fabro gate, **Fix all actionable findings** grants ten attempts per current occurrence, including the first response to that request; freeform feedback also goes back to implementation without granting a new budget.
 4. **Approve exact revision** records the precise reviewed commit in Fabro. A separate Codex agent then pushes just that commit to the run-owned `factory/<run-id>` branch and opens or updates the GitHub PR. A rejection stops the run without publishing the rejected commit.
-5. A second agent watches PR checks at the exact head SHA and may push up to three locally verified, in-scope fixes. A broader or uncertain fix goes back through implementation, independent review, and a new human approval before it is pushed to the same PR. Missing, stale, or unresolved checks are not green. The workflow never merges, force-pushes, or triggers a deployment. The viewer stays read-only.
+5. A second agent watches PR checks at the exact head SHA and may push up to three locally verified, in-scope fixes. A broader or uncertain fix goes back through implementation, independent review, and a new human approval before it is pushed to the same PR. Missing, stale, or unresolved checks are not green. The workflow never merges, force-pushes, or triggers a deployment. Code review decisions still use Fabro directly.
 
 The workflow pins Codex to [GPT-6.2 Sol](worker/src/codex-model.txt). Plan drafting and independent plan review use **medium** reasoning; implementation, code review, rework, and CI repair use **high**; ticket lookup and PR publication use **low**. Deterministic checkout, validation, and routing steps do not run a model. Fabro’s built-in model label is not the model used by the Codex processes.
 

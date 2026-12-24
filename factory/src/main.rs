@@ -16,6 +16,7 @@ use serde::Deserialize;
 mod fabro;
 mod markdown;
 mod oidc;
+mod ui;
 mod routes {
     pub(crate) mod findings;
     pub(crate) mod plans;
@@ -152,7 +153,16 @@ fn javascript(source: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript")], source)
 }
 
-fn page(title: &str, body: maud::Markup, scripts: &[&str]) -> axum::response::Response {
+fn page(title: &str, body: maud::Markup, scripts: &[&str]) -> Response {
+    app_page(title, ui::app_header("", maud::html! {}), body, scripts)
+}
+
+fn app_page(
+    title: &str,
+    app_header: maud::Markup,
+    body: maud::Markup,
+    scripts: &[&str],
+) -> Response {
     let page = html! {
         (DOCTYPE)
         html lang="en" {
@@ -163,7 +173,7 @@ fn page(title: &str, body: maud::Markup, scripts: &[&str]) -> axum::response::Re
                 link rel="stylesheet" href="/plan.css";
                 @for script in scripts { script src=(script) defer {} }
             }
-            body { (body) }
+            body { (app_header) (body) }
         }
     };
     (
@@ -172,7 +182,7 @@ fn page(title: &str, body: maud::Markup, scripts: &[&str]) -> axum::response::Re
             (header::REFERRER_POLICY, "no-referrer"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'",
+                "default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
             ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],

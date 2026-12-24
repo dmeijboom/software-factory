@@ -13,7 +13,7 @@ use axum::{
 use maud::{Markup, html};
 use serde::Deserialize;
 
-use crate::{Fabro, fabro::Run, page};
+use crate::{Fabro, app_page, fabro::Run, page, ui};
 
 pub(crate) fn router() -> Router<Fabro> {
     Router::new()
@@ -72,16 +72,13 @@ struct RoomView {
 async fn room(State(fabro): State<Fabro>, Query(selection): Query<RoomView>) -> Response {
     let runs = fabro.runs().await;
     let content = workspace(&fabro, &selection, runs.as_deref().ok()).await;
-    page(
+    app_page(
         "Command Room",
-        html! {
-            header.room-topbar {
-                a.room-brand href="/" { span aria-hidden="true" { "SF" } "Software Factory" }
-                h1 { "Command Room" }
-                p id="room-live" role="status" { "Connecting…" }
-            }
-            main.command-room id="room-runs" { (content) }
-        },
+        ui::app_header(
+            "Command Room",
+            html! { p id="room-live" role="status" { "Connecting…" } },
+        ),
+        html! { main.command-room id="room-runs" { (content) } },
         &["/room.js"],
     )
 }
@@ -292,7 +289,6 @@ fn status(run: &Run) -> Markup {
 pub(crate) fn review_navigation(id: &str) -> Markup {
     html! {
         nav.room-nav aria-label="Review navigation" {
-            a href="/" { "Command Room" }
             a href=(format!("/runs/{id}")) { "Run details" }
         }
     }
@@ -310,7 +306,6 @@ async fn detail(
         html! {
             main.room {
                 header {
-                    nav.room-nav aria-label="Review navigation" { a href="/" { "Command Room" } }
                     p.kicker { (&run.workflow.slug) }
                     h1 { (&run.title) }
                     p { (status(&run)) " · " a href=(fabro.link(&id)) { "Open in Fabro" } }
