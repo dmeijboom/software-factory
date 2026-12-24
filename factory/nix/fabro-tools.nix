@@ -1,7 +1,7 @@
 { pkgs }:
 
 let
-  inherit (pkgs) lib stdenv;
+  inherit (pkgs) stdenv;
   platform = stdenv.hostPlatform.system;
   releases = {
     x86_64-linux = {
@@ -17,7 +17,6 @@ let
       hash = "1ce78c4465adc39bd2ba78cc493f2e10c4fc3ece1c5767b524968ed5024d0123";
     };
   };
-  supported = builtins.hasAttr platform releases;
   release = releases.${platform};
   fabro = stdenv.mkDerivation rec {
     pname = "fabro";
@@ -31,29 +30,5 @@ let
       install -Dm755 fabro "$out/bin/fabro"
     '';
   };
-  codexAcp = pkgs.buildNpmPackage {
-    pname = "codex-acp";
-    version = "2.17.0";
-    src = ./codex-acp;
-    npmDepsHash = "sha256-zO9FNmnQc3gQsQpR01R6LWCNmvAPjdFOqJZ6QDVm0lE=";
-    npmFlags = [ "--ignore-scripts" ];
-    dontNpmBuild = true;
-    nativeBuildInputs = [ pkgs.makeWrapper ] ++ lib.optionals stdenv.hostPlatform.isLinux [ pkgs.autoPatchelfHook ];
-    buildInputs = lib.optionals stdenv.hostPlatform.isLinux [ stdenv.cc.cc.lib ];
-    installPhase = ''
-      runHook preInstall
-      mkdir -p "$out/lib/codex-acp"
-      cp -r node_modules "$out/lib/codex-acp/"
-      makeWrapper ${pkgs.nodejs}/bin/node "$out/bin/codex-acp" \
-        --add-flags "$out/lib/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js"
-      makeWrapper ${pkgs.nodejs}/bin/node "$out/bin/codex" \
-        --add-flags "$out/lib/codex-acp/node_modules/@openai/codex/bin/codex.js"
-      runHook postInstall
-    '';
-  };
 in
-{
-  inherit supported fabro codexAcp;
-  legacyAgentPackages = lib.optionals supported [ codexAcp ]
-    ++ lib.optionals stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ];
-}
+{ inherit fabro; }

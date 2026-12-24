@@ -1,6 +1,0 @@
-{
-  "name": "factory-codex-acp",
-  "version": "0.1.0",
-  "private": true,
-  "dependencies": { "@agentclientprotocol/codex-acp": "2.17.0" }
-}

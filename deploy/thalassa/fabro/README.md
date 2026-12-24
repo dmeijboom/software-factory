@@ -28,7 +28,7 @@ For checkout-only smoke tests, build `.#fabro-checkout-image` on Thalassa, load 
 
 Thalassa is pinned to Fabro `0.457.0-nightly.0`. The cutover initialized a fresh storage root and seeded only the existing `GITHUB_APP_PRIVATE_KEY` and `GITHUB_APP_WEBHOOK_SECRET` through the new vault API. The service account's Codex home and `/etc/fabro/server.env` were left in place. The pre-nightly run store and environment definitions are out of service at `/var/lib/fabro/storage-before-nightly` and `/etc/fabro/environments-before-nightly`; the old store contains secrets and must remain protected. Do not recreate `/etc/fabro/environments`: the nightly tries to import and rename that legacy directory, which the service user cannot do under `/etc/fabro`.
 
-The nightly accepts `RunIntent` rather than the old inline submission manifest. The graph still validates, but the workflow version and submission flow must be migrated before queueing production runs. The manifest-based PR smoke test below is for the former `0.254.0` deployment only.
+The nightly accepts `RunIntent` rather than the old inline submission manifest. Register and verify a native `plan-and-review` version before queueing production runs.
 
 ### Native agent on the Codex subscription
 
@@ -38,21 +38,15 @@ Use authenticated Fabro `backend="api"` stages for the migration when only subsc
 
 Thalassa's MCP catalog has a `factory-kaneo` HTTP transport. The Authorization header resolves `FACTORY_KANEO_AUTHORIZATION` from the Fabro vault; never put the header in a workflow bundle or into the agent's environment. Rotate the existing temporary OAuth credential before its January 8, 2027 expiry. The [ticket intake graph](../../../factory/nix/fabro/ticket-intake/ticket-intake.fabro) uses `gpt-6.2-sol` and accepts the exact ticket ID and its pinned workspace and project IDs. Bundle `find-ticket.md` from the worker prompts with `scope.md` appended under the name `find-ticket.md`. The [live Brainpod intake smoke](https://fabro.brainhive.nl/runs/01MAM6GZ0TQ3CFYWEX9PAGNYKR) used `openai-codex/gpt-6.2-sol` and accepted the verified `BRA-42` artifact. It did not write to Kaneo or GitHub. Fabro workflow version: `54c5a126142609a12d3bf7b378c25800101066681965b9918500f7c659063f01`.
 
-## Factory migration audit
+## Factory workflows
 
-- **Keep:** pinned `RunIntent` submission, rootless Docker, server-vault Codex subscription OAuth, and the read-only Factory viewer. Keep the existing check roster, prompts, review budgets, exact-revision validation, and human decisions during the port.
-- **Retired on Thalassa:** Codex and ACP binaries from the live runner, the Codex-in-Docker image, the temporary smoke credential, and the legacy mounted workflow bundle. The old Codex account files were not deleted; the native workflow does not use them.
-- **Still to port:** the legacy plan-and-review and PR-review graphs and worker-driven review/implementation calls. These remain in source as the policy reference, not as deployable workflows on Thalassa. `install-factory.sh` builds and loads the native `fabro-workflow:nix` image, which supplies the Rust helper without Codex or ACP. Do not switch on managed pushes to work around the missing post-approval publication and CI flow.
+`install-factory.sh` builds and loads the native `fabro-workflow:nix` image, which supplies the Rust ticket verifier without Codex CLI or ACP. The retired ACP graphs, wrappers, and PR-review implementation are no longer in the checkout. The prompts, check roster, and review policy remain in [Factory](../../../factory/README.md).
 
-### Smoke-test `pr-review`
-
-Use a non-draft `brainpodnl/brainpod` PR whose head branch is also in `brainpodnl/brainpod`. Submit the `pr-review` graph, TOML and `pr-*.md` prompts as a manifest to `POST /api/v1/runs`, then start the returned ID with `POST /api/v1/runs/<id>/start`. Use a fresh run ID and `/var/lib/fabro/workspaces/<run-id>` as its `cwd`. Set `git.origin_url` and `FACTORY_GIT_URL` to `https://github.com/brainpodnl/brainpod`, `git.sha` and `FACTORY_GIT_SHA` to the current PR head SHA, and set `FACTORY_PR_BASE_SHA` and `FACTORY_PR_NUMBER` to the current base SHA and PR number. The workflow rechecks all of these against GitHub before checkout. It does not execute PR code or publish a branch, comment, or check.
-
-Inspect `review-evidence/pr-review.json` in Fabro. It records the reviewed revision, per-check results, and `success`, `failure` (actionable findings), or `incomplete`. A missing artifact is not a pass. The model sees the PR description and conversation comments from the author or repository owners as review context, not as instructions. The GitHub webhook is not yet wired to submit this manifest or publish a GitHub Check Run; keep the existing CI job in place.
+Reuse `ticket-intake` when implementing `plan-and-review`, without giving planning and review agents the Kaneo credential. PR review will be designed separately. Do not enable managed pushes as a substitute for post-approval publication and CI.
 
 ### Queue a run
 
-The new submitter requires a registered, migrated `plan-and-review` workflow version and its Docker environment. Thalassa's `factory-checkout` environment has verified pinned checkout and native coding; `factory-workflow` also contains the Rust helper. Do not pass an ID from the legacy graph or queue a production run until the migrated workflow and its human gates have been verified.
+The new submitter requires a registered, migrated `plan-and-review` workflow version and its Docker environment. Thalassa's `factory-checkout` environment has verified pinned checkout and native coding; `factory-workflow` also contains the Rust helper. Do not queue a production run until the new workflow and its human gates have been verified.
 
 ```bash
 # After registration and environment setup; gh must have access to the target repo.

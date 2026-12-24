@@ -23,42 +23,19 @@ Put the Fabro dev token in `.devenv/state/factory/fabro-api-token` (mode `0600`)
 
 The room loads recent runs from Fabro's REST API, then listens to Fabro's global SSE endpoint for changes. Factory forwards only refresh signals to the browser. The room also refreshes periodically while the stream reconnects. Select a run to see its available **View plan** and **View code** links. Review and download routes require a Pocket ID session. Anyone granted access to the Factory Pocket ID client can submit a plan decision; restrict that client to authorized reviewers. Fabro records the answer under the configured dev token.
 
-Fabro captures the reviewed plan in `review-evidence/plan.json`. For code review, it captures the pinned base and candidate commit IDs in `revision.json` and their Git patch, including binary changes, in `revision.diff`. The Rust worker fails rather than truncating a patch over 8 MiB. The revision metadata and patch come from the same Fabro stage attempt.
+The viewer renders plan and revision evidence from Fabro. A reviewed plan uses `review-evidence/plan.json`. Code evidence pairs `revision.json`, which identifies the pinned base and reviewed commit, with `revision.diff` from the same attempt. An oversized patch must fail rather than be truncated and presented as complete.
 
-### Plan and review a change
+## Workflows
 
-Thalassa runs Fabro’s native agent with server-vault Codex OAuth, no Codex CLI or ACP. The native Kaneo catalog and the standalone ticket intake graph are part of the migration. The end-to-end graph and behavior described below are the legacy policy reference and are not registered as a production workflow on the nightly.
+[`ticket-intake`](nix/fabro/ticket-intake/) is the validated native Kaneo intake. It calls the server-managed `factory-kaneo` MCP connection for the exact ticket in its pinned workspace and project, then checks the resulting `review-evidence/ticket.json` with the Rust worker. A missing or mismatched snapshot fails the run. The next `plan-and-review` should reuse this intake before drafting and review against the same snapshot. Keep Kaneo access confined to intake.
 
-[`plan-and-review.toml`](nix/fabro/plan-and-review.toml) is the workflow for taking a task through planning and code review.
+There is no full `plan-and-review` or PR-review workflow registered for production yet. The future `plan-and-review` must:
 
-1. Fabro runs the Rust checkout stage, then launches Codex to read the exact ticket using Kaneo MCP. The worker validates and pins the ticket snapshot before Codex drafts a plan in the same worktree. A separate stage reviews it against the pinned ticket and ADRs. Actionable findings or check errors return to drafting at most five times without checking out again or re-fetching the ticket. Human plan feedback does not replenish that budget.
-2. On the plan page, **Approve plan** starts implementation. **Reject plan** requires feedback and sends the plan back to drafting via Fabro’s freeform answer. Actions only appear while the plan gate is pending. A Fabro stage adapter commits the result in the run workspace and runs each applicable review prompt in its own read-only Codex session against the pinned base and head. It groups findings by root cause. Fabro captures the plan, diff, and findings for Factory to display.
-3. An actionable occurrence gets three automatic fix attempts. A verified recurrence starts a new occurrence. The churn guard pauses after three consecutive automatic revisions dominated by new findings. Check errors, incomplete evidence, no progress, or exhausted attempts go to human review instead of being reported as a pass. At the Fabro gate, **Fix all actionable findings** grants ten attempts per current occurrence, including the first response to that request; freeform feedback also goes back to implementation without granting a new budget.
-4. **Approve exact revision** records the precise reviewed commit in Fabro. A separate Codex agent then pushes just that commit to the run-owned `factory/<run-id>` branch and opens or updates the GitHub PR. A rejection stops the run without publishing the rejected commit.
-5. A second agent watches PR checks at the exact head SHA and may push up to three locally verified, in-scope fixes. A broader or uncertain fix goes back through implementation, independent review, and a new human approval before it is pushed to the same PR. Missing, stale, or unresolved checks are not green. The workflow never merges, force-pushes, or triggers a deployment. Code review decisions still use Fabro directly.
+1. Use a `RunIntent` pinned to a GitHub commit, draft a plan from the validated ticket, and review it independently against the ticket and ADRs. Allow at most five automatic plan rewrites, without re-fetching the ticket or resetting the budget on human feedback. Wait for human plan approval before implementation.
+2. Run the existing [check roster](worker/checks.json) and [review prompts](worker/prompts/checks/) independently against the pinned base and exact candidate commit. Group findings by root cause. Allow three automatic fixes per actionable occurrence and ten attempts per occurrence when a human requests fixes. A verified recurrence starts a new occurrence. Pause after three consecutive automatic revisions dominated by new findings. Check errors, incomplete evidence, no progress, or exhausted attempts require human review rather than a pass.
+3. Wait for human approval of the exact reviewed commit before granting GitHub write access. Publish only that commit to the run-owned PR branch. A rejection must not publish the rejected revision.
+4. Check CI at the exact PR head and allow up to three locally verified, in-scope repair pushes per approval. Broader repairs return through implementation, independent review, and a fresh approval. Missing, stale, and unresolved checks are not green. Never push the base branch, force-push, merge, or deploy.
 
-The workflow pins Codex to [GPT-6.2 Sol](worker/src/codex-model.txt). Plan drafting and independent plan review use **medium** reasoning; implementation, code review, rework, and CI repair use **high**; ticket lookup and PR publication use **low**. Deterministic checkout, validation, and routing steps do not run a model. Fabro’s built-in model label is not the model used by the Codex processes.
+Use Fabro's native agents on the Codex subscription, pinned to **GPT‑6.2 Sol**. The [workflow prompts](worker/prompts/workflows/) remain the policy reference. The Rust worker, packaged as `fabro-review-stage`, currently only validates the ticket artifact. The viewer stays out of workflow execution and policy.
 
-The worker owns the [check roster](worker/checks.json), [review prompts](worker/prompts/checks/), and [workflow prompts](worker/prompts/workflows/).
-
-The [Fabro worker](worker/) is a separate Rust crate alongside the viewer. The root flake packages it as `fabro-review-stage`. It is not a user-facing command. It keeps checkout-local review state under Git metadata and publishes immutable stage artifacts through Fabro; the Factory package does not include it. Individual finding selections are outside this first pass.
-
-### Checkout and ticket intake
-
-The current submitter uses a `RunIntent` naming an immutable workflow version, a clone-capable environment, and an exact GitHub commit SHA. See the [Thalassa runbook](../deploy/thalassa/fabro/README.md#queue-a-run) for arguments and rollout status. The existing graph described below still uses its legacy checkout stage and has not been migrated or registered for that submission path.
-
-Fabro checks out the pinned commit, then launches Codex ACP without the checkout credentials. Find Ticket writes `review-evidence/ticket.json` with the ticket ID, title, and description. A missing, ambiguous, or mismatched ticket stops the run before drafting. Planning and independent review use the same validated snapshot.
-
-### Kaneo MCP on the runner
-
-Configure `mcp_servers.factory_kaneo` in the Codex account's host-local configuration. Set `url` to the Kaneo Streamable HTTP endpoint, `enabled = false`, and `required = true`. Authenticate that Codex account using an approved host-local OAuth or secret configuration. Find Ticket enables the full Kaneo MCP catalog for its Codex session only; its prompt still directs it to look up the exact ticket without making changes. Fabro 0.254.0 does not forward `[run.agent.mcps]` to ACP, and records manifest values in `run.created`; never put real credentials in the manifest or generated workflow.
-
-Fabro owns resume and checkpoint state. If the checkout disappears, the run's adjacent checkout marker prevents a silent re-clone. Use a new run ID and workspace to start fresh.
-
-### GitHub publication and CI
-
-The Fabro GitHub App must be installed on the repo with `contents` and `pull_requests` write access and `actions`, `checks`, and `statuses` read access. The worker uses the run token for checkout reads; pre-approval Codex stages do not receive it. The PR and CI agents use the App token from their execution environment, not a personal login or a manifest secret. Enable GitHub Actions for the run-owned PR branch and protect the repository's base branches.
-
-A branch ref targets that branch. A tag or commit targets the default branch only if the pinned base is on it. If the base or run branch can't be verified, the workflow stops rather than publishing to a different branch. CI follows the checks that run on the PR; post-merge deployment is out of scope.
-
-Run `cargo test --workspace --locked` from this directory to test the `factory` and `worker` crates. They share one lockfile. Mermaid and Inter are bundled locally; license notices are in `src/assets/`.
+See the [Thalassa runbook](../deploy/thalassa/fabro/README.md) for deployment and smoke tests. Run `cargo test --workspace --locked --manifest-path factory/Cargo.toml` to test Factory and the worker. Mermaid and Inter are bundled locally; license notices are in `src/assets/`.

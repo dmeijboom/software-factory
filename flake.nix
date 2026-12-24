@@ -86,11 +86,6 @@
             ];
             pathsToLink = [ "/bin" ];
           };
-          fabro-runner = pkgs.buildEnv {
-            name = "fabro-runner";
-            paths = [ fabro-server ] ++ (import ./factory/nix/fabro-tools.nix { inherit pkgs; }).legacyAgentPackages;
-            pathsToLink = [ "/bin" ];
-          };
           fabro-review-stage = rustPlatform.buildRustPackage {
             pname = "fabro-review-stage";
             version = "0.1.0";
@@ -98,13 +93,7 @@
             cargoLock.lockFile = ./factory/Cargo.lock;
             cargoBuildFlags = [ "--package" "worker" ];
             cargoTestFlags = [ "--package" "worker" ];
-            nativeCheckInputs = [ pkgs.git ];
             meta.mainProgram = "fabro-review-stage";
-          };
-          factory-workflows = import ./factory/nix/workflows.nix {
-            inherit pkgs;
-            tools = fabro-runner;
-            reviewStage = fabro-review-stage;
           };
           factory = rustPlatform.buildRustPackage {
             pname = "factory";
