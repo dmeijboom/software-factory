@@ -36,7 +36,7 @@ Use authenticated Fabro `backend="api"` stages for the migration when only subsc
 
 ### Native Kaneo MCP
 
-Thalassa's MCP catalog has a `factory-kaneo` HTTP transport. The Authorization header resolves `FACTORY_KANEO_AUTHORIZATION` from the Fabro vault; never put the header in a workflow bundle or into the agent's environment. Rotate the existing temporary OAuth credential before its January 8, 2027 expiry. The lookup node in `plan-and-review` uses `gpt-6.2-sol` and accepts the exact ticket plus its pinned workspace and project IDs. The [earlier Brainpod intake smoke](https://fabro.brainhive.nl/runs/01MAM6GZ0TQ3CFYWEX9PAGNYKR) verified native Kaneo MCP and subscription billing for `BRA-42`. It did not write to Kaneo or GitHub.
+Thalassa's MCP catalog has a `factory-kaneo` HTTP transport. The Authorization header resolves `FACTORY_KANEO_AUTHORIZATION` from the Fabro vault; never put the header in a workflow bundle or into the agent's environment. Rotate the existing temporary OAuth credential before its January 8, 2027 expiry. The lookup node in `plan-and-review` uses `gpt-6.2-sol` and looks up the ticket key directly; the submitter does not supply workspace or project IDs. If Kaneo returns an ambiguous match, the workflow stops before planning. The [earlier Brainpod intake smoke](https://fabro.brainhive.nl/runs/01MAM6GZ0TQ3CFYWEX9PAGNYKR) verified native Kaneo MCP and subscription billing for `BRA-42`. It did not write to Kaneo or GitHub.
 
 ## Factory workflows
 
@@ -50,10 +50,9 @@ The new submitter requires a registered, migrated `plan-and-review` workflow ver
 # After registration and environment setup; gh must have access to the target repo.
 nix run .#factory-submit -- submit --ticket PROJECT-123 --repo OWNER/REPO \
   --ref refs/heads/main --workflow-version "$workflow_version_id" \
-  --environment "$environment_id" \
-  --kaneo-workspace-id "$kaneo_workspace_id" --kaneo-project-id "$kaneo_project_id"
+  --environment "$environment_id"
 ```
 
-Set `FACTORY_WORKFLOW_VERSION`, `FACTORY_FABRO_ENVIRONMENT`, `FACTORY_KANEO_WORKSPACE_ID`, and `FACTORY_KANEO_PROJECT_ID` to supply those options from the environment. Set `FABRO_TOKEN_FILE` or `--token-file` to override the local default dev-token file. The CLI resolves the ref through GitHub and supplies its exact SHA to `RunIntent`. For a tag or bare SHA, it uses the repository's default working branch; this does not change the pinned checkout commit.
+Pass a ticket key or a reference containing one key to `--ticket`; case does not matter. Set `FACTORY_WORKFLOW_VERSION` and `FACTORY_FABRO_ENVIRONMENT` to supply those options from the environment. Set `FABRO_TOKEN_FILE` or `--token-file` to override the local default dev-token file. The CLI resolves the ref through GitHub and supplies its exact SHA to `RunIntent`. For a tag or bare SHA, it uses the repository's default working branch; this does not change the pinned checkout commit.
 
 The CLI prints the run URL before starting it. If ticket lookup or validation fails, the workflow stops before planning. Planning and review reuse the validated ticket file without invoking Kaneo. If create or start is uncertain, check the run list or printed URL before retrying. Never submit a duplicate or approve either gate on the user's behalf.

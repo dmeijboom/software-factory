@@ -27,7 +27,7 @@ The viewer renders plan and revision evidence from Fabro. A reviewed plan uses `
 
 ## Workflows
 
-[`plan-and-review`](nix/fabro/plan-and-review/) is one Fabro run pinned to an exact GitHub commit. Its first agent fetches the ticket through the scoped Kaneo MCP connection. Once validated, the ticket snapshot is reused throughout the run. Only the lookup agent has full tools; draft and implementation agents can edit files, and independent reviewers are read-only. Tests execute as a separate native command stage. All agents use **GPT‑6.2 Sol** through Fabro’s Codex subscription provider, with low effort for lookup, medium for grouping, and high for drafting, implementation, and independent review.
+[`plan-and-review`](nix/fabro/plan-and-review/) is one Fabro run pinned to an exact GitHub commit. Its first agent looks up the ticket key through Kaneo MCP without requiring workspace or project IDs. Once validated, the ticket snapshot is reused throughout the run. Only the lookup agent has full tools; draft and implementation agents can edit files, and independent reviewers are read-only. Tests execute as a separate native command stage. All agents use **GPT‑6.2 Sol** through Fabro’s Codex subscription provider, with low effort for lookup, medium for grouping, and high for drafting, implementation, and independent review.
 
 The native workflow retains both human gates, the original [check roster](worker/checks.json) and prompts, five automatic plan rewrites, three automatic repairs per finding occurrence (ten after a human requests fixes), and the churn guard. The Rust worker validates and packages evidence, pins candidate and approved commits, and enforces those budgets. It does not launch agents, fetch tickets, or perform reviews.
 

@@ -37,7 +37,7 @@ pkgs.runCommand "factory-plan-and-review" { } ''
   cp ${source}/workflow.toml "$out/"
   cp -r ${source}/schemas "$out/"
   cp ${prompts}/workflows/draft-plan.md "$out/prompts/draft-plan.md"
-  ${bundlePrompt "find-ticket" [ (prompts + "/workflows/find-ticket.md") (source + "/kaneo-scope.md") ]}
+  ${bundlePrompt "find-ticket" [ (prompts + "/workflows/find-ticket.md") ]}
   ${bundlePrompt "plan-review" [ (source + "/stage-instructions/plan-review.md") (prompts + "/workflows/plan-review.md") (prompts + "/checks/adr-review.md") (prompts + "/checks/check-output.md") ]}
   ${bundlePrompt "implement" [ (prompts + "/workflows/implement.md") (source + "/stage-instructions/implement.md") ]}
   ${bundlePrompt "feedback" [ (prompts + "/workflows/implement.md") (source + "/stage-instructions/implement.md") (source + "/stage-instructions/feedback.md") ]}

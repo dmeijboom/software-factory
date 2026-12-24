@@ -35,8 +35,8 @@ struct Cli {
 enum Action {
     /// Resolve a GitHub ref, submit a new run, and start it in Fabro.
     Submit {
-        /// Exact Kaneo ticket key (for example GS-12).
-        #[arg(long)]
+        /// A Kaneo reference containing one ticket key (for example gs-12).
+        #[arg(long, value_parser = ticket_key)]
         ticket: String,
         /// GitHub repository as OWNER/REPO.
         #[arg(long)]
@@ -50,10 +50,6 @@ enum Action {
         /// Fabro environment ID of the clone-capable review runner.
         #[arg(long, env = "FACTORY_FABRO_ENVIRONMENT")]
         environment: String,
-        #[arg(long, env = "FACTORY_KANEO_WORKSPACE_ID", value_parser = scope_id)]
-        kaneo_workspace_id: String,
-        #[arg(long, env = "FACTORY_KANEO_PROJECT_ID", value_parser = scope_id)]
-        kaneo_project_id: String,
     },
 }
 
@@ -77,12 +73,25 @@ fn load_token(path: &Path) -> Result<String> {
     Ok(token.into())
 }
 
-fn scope_id(value: &str) -> Result<String, String> {
-    if !value.is_empty() && value.len() <= 128 && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
-        Ok(value.into())
-    } else {
-        Err("Expected an exact Kaneo scope ID".into())
+fn ticket_key(reference: &str) -> Result<String, String> {
+    let mut keys = reference
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+        .filter(|word| {
+            word.len() <= 64
+                && word.rsplit_once('-').is_some_and(|(project, number)| {
+                    project.bytes().any(|b| b.is_ascii_alphabetic())
+                        && !number.is_empty()
+                        && number.bytes().all(|b| b.is_ascii_digit())
+                })
+        })
+        .map(str::to_ascii_uppercase);
+    let key = keys
+        .next()
+        .ok_or("Expected a Kaneo reference containing a ticket key, e.g. GS-12")?;
+    if keys.any(|other| other != key) {
+        return Err("Reference contains multiple ticket keys; choose one".into());
     }
+    Ok(key)
 }
 
 fn sha(value: &str) -> bool {
@@ -92,19 +101,7 @@ fn sha(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-fn validate_target(ticket: &str, repo: &str, reference: &str) -> Result<()> {
-    ensure!(
-        ticket.len() <= 64
-            && ticket.rsplit_once('-').is_some_and(|(key, number)| {
-                !key.is_empty()
-                    && key.bytes().all(|b| {
-                        b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
-                    })
-                    && !number.is_empty()
-                    && number.bytes().all(|b| b.is_ascii_digit())
-            }),
-        "Expected an exact Kaneo ticket key, e.g. GS-12"
-    );
+fn validate_target(repo: &str, reference: &str) -> Result<()> {
     ensure!(
         repo.split_once('/').is_some_and(|(owner, name)| {
             [owner, name].into_iter().all(|part| {
@@ -229,7 +226,7 @@ fn intent(
         "environment_id": environment,
         "goal": ticket,
         "target": target,
-        "args": {"inputs": {"ticket_id": ticket}, "auto_approve": false, "dry_run": false},
+        "args": {"inputs": {"ticket_id": ticket, "pinned_sha": commit}, "auto_approve": false, "dry_run": false},
     })
 }
 
@@ -318,10 +315,8 @@ fn main() -> Result<()> {
         reference,
         workflow_version,
         environment,
-        kaneo_workspace_id,
-        kaneo_project_id,
     } = command;
-    validate_target(&ticket, &repo, &reference)?;
+    validate_target(&repo, &reference)?;
     ensure!(
         !environment.trim().is_empty(),
         "Expected a Fabro environment ID"
@@ -332,7 +327,7 @@ fn main() -> Result<()> {
         Some(branch) => branch.to_owned(),
         None => default_branch(&repo)?,
     };
-    let mut intent = intent(
+    let intent = intent(
         &workflow_version,
         &environment,
         &ticket,
@@ -341,9 +336,6 @@ fn main() -> Result<()> {
         reference.strip_prefix("refs/tags/"),
         &commit,
     );
-    intent["args"]["inputs"]["pinned_sha"] = json!(commit);
-    intent["args"]["inputs"]["kaneo_workspace_id"] = json!(kaneo_workspace_id);
-    intent["args"]["inputs"]["kaneo_project_id"] = json!(kaneo_project_id);
     eprintln!("{ticket}: {repo} {reference} pinned to {commit} (working branch: {branch})");
     let id = api.create(&intent).with_context(|| format!(
         "Check the Fabro run list for {ticket} at {commit} before retrying an uncertain submission"
@@ -379,11 +371,7 @@ mod tests {
                 "--workflow-version",
                 VERSION,
                 "--environment",
-                "factory-docker",
-                "--kaneo-workspace-id",
-                "workspace-1",
-                "--kaneo-project-id",
-                "project-1"
+                "factory-docker"
             ])
             .is_ok()
         );
@@ -401,22 +389,31 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_explicit_targets() -> Result<()> {
-        for (ticket, repo, reference, valid) in [
-            ("GS-12", "brainhivenl/blogfront", "refs/heads/main", true),
-            ("GS-12", "brainhivenl/blogfront", "refs/tags/v1", true),
-            ("GS-12", "brainhivenl/blogfront", SHA, true),
-            ("GS-12", "brainhivenl/blogfront", "main", false),
-            ("GS-12", "brainhivenl/../blogfront", SHA, false),
-            (
-                "GS-12",
-                "brainhivenl/blogfront",
-                "refs/heads/main^{commit}",
-                false,
-            ),
-            ("GS-12\n", "brainhivenl/blogfront", SHA, false),
+    fn normalizes_one_ticket_key_in_a_reference() {
+        for (reference, expected) in [
+            ("gs-12", "GS-12"),
+            ("Please pick up GS-12: fix the menu", "GS-12"),
+            ("https://kaneo.example/tasks/gs-12", "GS-12"),
+            ("[GS-12](https://kaneo.example/tasks/gs-12)", "GS-12"),
+            ("Code 2026-12-24: product_web-7", "PRODUCT_WEB-7"),
         ] {
-            assert_eq!(validate_target(ticket, repo, reference).is_ok(), valid);
+            assert_eq!(ticket_key(reference).as_deref(), Ok(expected));
+        }
+        assert!(ticket_key("GS-12 or UI-9").is_err());
+        assert!(ticket_key("fix the menu").is_err());
+    }
+
+    #[test]
+    fn accepts_only_explicit_targets() -> Result<()> {
+        for (repo, reference, valid) in [
+            ("brainhivenl/blogfront", "refs/heads/main", true),
+            ("brainhivenl/blogfront", "refs/tags/v1", true),
+            ("brainhivenl/blogfront", SHA, true),
+            ("brainhivenl/blogfront", "main", false),
+            ("brainhivenl/../blogfront", SHA, false),
+            ("brainhivenl/blogfront", "refs/heads/main^{commit}", false),
+        ] {
+            assert_eq!(validate_target(repo, reference).is_ok(), valid);
         }
         assert_eq!(
             github_endpoint("owner/repo", "refs/heads/topic/#42")?,
@@ -449,7 +446,7 @@ mod tests {
             assert_eq!(
                 payload,
                 json!({"workflow_version_id":VERSION, "environment_id":"factory-docker", "goal":"GS-12",
-               "target":target, "args":{"inputs":{"ticket_id":"GS-12"},"auto_approve":false,"dry_run":false}})
+               "target":target, "args":{"inputs":{"ticket_id":"GS-12","pinned_sha":SHA},"auto_approve":false,"dry_run":false}})
             );
         }
     }

@@ -22,8 +22,6 @@ enum Operation {
     },
     Begin {
         pinned_sha: String,
-        workspace: String,
-        project: String,
     },
     Plan {
         #[arg(long)]
@@ -106,11 +104,7 @@ fn main() -> Result<()> {
         Operation::VerifyTicketSnapshot { ticket_id } => {
             verify_ticket_snapshot(Path::new("review-evidence"), &ticket_id)
         }
-        Operation::Begin {
-            pinned_sha,
-            workspace,
-            project,
-        } => evidence::begin(&pinned_sha, &workspace, &project),
+        Operation::Begin { pinned_sha } => evidence::begin(&pinned_sha),
         Operation::Plan { pinned_sha } => evidence::plan(&pinned_sha),
         Operation::Candidate { pinned_sha } => revision::candidate(&pinned_sha),
         Operation::Collect => revision::collect(),

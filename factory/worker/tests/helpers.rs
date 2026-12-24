@@ -122,7 +122,7 @@ fn repo() -> Result<(tempfile::TempDir, String)> {
 fn exact_revision_requires_current_reports_and_matching_approval() -> Result<()> {
     let (repo, pin) = repo()?;
     let dir = repo.path();
-    success(dir, &["begin", &pin, "workspace", "project"], None)?;
+    success(dir, &["begin", &pin], None)?;
     fs::write(dir.join("lib.rs"), "pub fn answer() -> u8 { 42 }\n")?;
     let verification = r#"{"verification":"No test fixture configured"}"#;
     let selected = success(dir, &["candidate", &pin], Some(verification))?;
@@ -165,7 +165,7 @@ fn exact_revision_requires_current_reports_and_matching_approval() -> Result<()>
 fn five_plan_rewrites_then_human_gate() -> Result<()> {
     let (repo, pin) = repo()?;
     let dir = repo.path();
-    success(dir, &["begin", &pin, "workspace", "project"], None)?;
+    success(dir, &["begin", &pin], None)?;
     for count in 0..6 {
         fs::write(
             dir.join("review-evidence/plan-draft.json"),

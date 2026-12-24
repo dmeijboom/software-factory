@@ -71,17 +71,10 @@ pub(crate) fn route(key: &str, value: impl serde::Serialize) {
     println!("{}", json!({"context_updates": { (key): value }}));
 }
 
-pub(crate) fn begin(pin: &str, workspace: &str, project: &str) -> Result<()> {
+pub(crate) fn begin(pin: &str) -> Result<()> {
     ensure!(
         sha(pin) && head()? == pin,
         "HEAD does not match the pinned commit"
-    );
-    ensure!(
-        [workspace, project].into_iter().all(|s| !s.is_empty()
-            && s.len() <= 128
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')),
-        "Invalid Kaneo scope"
     );
     fs::create_dir(DIR).context("Checkout already contains review-evidence")?;
     write("plan-budget.json", &0_u8)

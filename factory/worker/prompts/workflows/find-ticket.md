@@ -1,4 +1,4 @@
-Fetch exactly the Kaneo ticket `{{ goal }}` using the `get_task_by_ticket_id` tool on `factory_kaneo`. Pass `ticketId` exactly as supplied, with no suffix. If the workflow supplies a pinned Kaneo workspace ID and project ID, pass those exact values as `workspaceId` and `projectId`; otherwise omit both fields. Never guess or substitute these values. Do not search for alternatives, resolve an ambiguous match yourself, or change anything in Kaneo.
+Fetch exactly the Kaneo ticket `{{ goal }}` using the `get_task_by_ticket_id` tool on `factory_kaneo`. Pass `ticketId` exactly as supplied, with no suffix. Send only `ticketId`: omit the optional `workspaceId` and `projectId` keys entirely; do not send empty strings, nulls, or guessed values. If Kaneo reports that the key is ambiguous, stop and report that the ticket cannot be uniquely identified. Do not search for alternatives, resolve an ambiguous match yourself, or change anything in Kaneo.
 
 If the tool is unavailable, the lookup fails, or the result does not uniquely match that ID, report the failure and do not write an artifact. Also stop if the ticket has no description. Do not guess missing information.
 

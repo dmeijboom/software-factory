@@ -2,7 +2,7 @@ digraph PlanAndReview {
   graph [goal="{{ inputs.ticket_id }}", default_provider="openai-codex", default_model="gpt-6.2-sol", default_permissions="read-write", default_fidelity="truncate", on_failure="exit"]
   node [max_retries=0, goal_gate=true]
   start [shape=Mdiamond, goal_gate=false]
-  checkout [shape=parallelogram, label="Validate the pinned checkout and Kaneo scope", script="/bin/fabro-review-stage begin {{ inputs.pinned_sha }} {{ inputs.kaneo_workspace_id }} {{ inputs.kaneo_project_id }}"]
+  checkout [shape=parallelogram, label="Validate the pinned checkout", script="/bin/fabro-review-stage begin {{ inputs.pinned_sha }}"]
   ticket [backend="api", permissions="full", label="Fetch the exact Kaneo ticket", reasoning_effort="low", timeout="5m", prompt="@prompts/find-ticket.md"]
   pin_ticket [shape=parallelogram, label="Validate the ticket snapshot", script="/bin/fabro-review-stage verify-ticket-snapshot {{ inputs.ticket_id }}"]
   draft [backend="api", label="Draft the plan", reasoning_effort="high", timeout="25m", prompt="@prompts/draft-plan.md"]
