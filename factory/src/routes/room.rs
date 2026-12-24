@@ -13,7 +13,7 @@ use axum::{
 use maud::{Markup, html};
 use serde::Deserialize;
 
-use crate::{Fabro, app_page, fabro::Run, page, ui};
+use crate::{Fabro, app_page, fabro::Run, page};
 
 pub(crate) fn router() -> Router<Fabro> {
     Router::new()
@@ -74,11 +74,9 @@ async fn room(State(fabro): State<Fabro>, Query(selection): Query<RoomView>) -> 
     let content = workspace(&fabro, &selection, runs.as_deref().ok()).await;
     app_page(
         "Command Room",
-        ui::app_header(
-            "Command Room",
-            html! { p id="room-live" role="status" { "Connecting…" } },
-        ),
-        html! { main.command-room id="room-runs" { (content) } },
+        None,
+        html! { p.app-live id="room-live" data-state="waiting" role="status" { "Connecting…" } },
+        html! { main.command-room id="room-runs" aria-label="Command Room" { (content) } },
         &["/room.js"],
     )
 }
@@ -303,6 +301,7 @@ async fn detail(
     let revision = artifacts.revision()?.is_some();
     Ok(page(
         &run.title,
+        "Run details",
         html! {
             main.room {
                 header {

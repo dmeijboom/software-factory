@@ -8,6 +8,11 @@ let pending = false;
 let signedOut = false;
 let previousMarkup;
 
+function setLive(state, message) {
+  live.dataset.state = state;
+  if (live.textContent !== message) live.textContent = message;
+}
+
 function schedule() {
   if (timer || signedOut) return;
   timer = setTimeout(refresh, 400);
@@ -77,7 +82,7 @@ async function refresh() {
       signedOut = true;
       clearInterval(poll);
       stream.close();
-      live.textContent = 'Session expired. Reload to sign in.';
+      setLive('waiting', 'Session expired. Reload to sign in.');
     } else if (response.ok) {
       const markup = await response.text();
       if (search !== window.location.search) return;
@@ -85,12 +90,13 @@ async function refresh() {
         previousMarkup = markup;
         replaceWorkspace(markup);
       }
-      live.textContent = stream.readyState === EventSource.OPEN ? 'Live' : 'Reconnecting…';
+      if (stream.readyState === EventSource.OPEN) setLive('live', 'Live');
+      else setLive('waiting', 'Reconnecting…');
     } else {
-      live.textContent = 'Fabro unavailable. Retrying…';
+      setLive('waiting', 'Fabro unavailable. Retrying…');
     }
   } catch {
-    live.textContent = 'Connection lost. Retrying…';
+    setLive('waiting', 'Connection lost. Retrying…');
   } finally {
     loading = false;
     if (!signedOut && search !== window.location.search) refresh();
@@ -111,7 +117,7 @@ window.addEventListener('popstate', refresh);
 stream.addEventListener('open', schedule);
 stream.addEventListener('refresh', schedule);
 stream.addEventListener('error', () => {
-  if (!signedOut) live.textContent = 'Reconnecting…';
+  if (!signedOut) setLive('waiting', 'Reconnecting…');
   schedule();
 });
 const poll = setInterval(schedule, 20000);

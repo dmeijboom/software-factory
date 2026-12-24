@@ -497,6 +497,7 @@ mod tests {
         assert!(plan.contains(r#"<dialog class="action-dialog" id="plan-rejection""#));
         assert!(plan.contains(r#"commandfor="plan-rejection" command="close""#));
         assert!(plan.contains("class=\"app-header\""));
+        assert!(plan.contains(r#"class="app-current" aria-current="page">Plan review"#));
         assert!(plan.contains(PLAN_QUESTION) && !plan.contains(REVISION_QUESTION));
         for (qid, attempt, decision, feedback, status) in [
             (

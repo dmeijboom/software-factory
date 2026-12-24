@@ -153,16 +153,18 @@ fn javascript(source: &'static str) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/javascript")], source)
 }
 
-fn page(title: &str, body: maud::Markup, scripts: &[&str]) -> Response {
-    app_page(title, ui::app_header("", maud::html! {}), body, scripts)
+fn page(title: &str, context: &str, body: maud::Markup, scripts: &[&str]) -> Response {
+    app_page(title, Some(context), maud::html! {}, body, scripts)
 }
 
 fn app_page(
     title: &str,
-    app_header: maud::Markup,
+    context: Option<&str>,
+    trailing: maud::Markup,
     body: maud::Markup,
     scripts: &[&str],
 ) -> Response {
+    let app_header = ui::app_header(context, trailing);
     let page = html! {
         (DOCTYPE)
         html lang="en" {

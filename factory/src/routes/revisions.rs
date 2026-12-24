@@ -200,7 +200,7 @@ fn render(
             }
         }
     };
-    page("Review changes", body, &[])
+    page("Review changes", "Code review", body, &[])
 }
 
 async fn download(

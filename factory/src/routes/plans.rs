@@ -88,11 +88,13 @@ async fn view_fabro_plan(
             Ok(Some(question)) => plan_actions(&id, question, &plan.attempt()),
             Ok(None) => action_bar(
                 "Plan decision",
-                html! { p { "No decision is pending for this plan." } },
+                "No decision is pending for this plan.",
+                None,
             ),
             Err(_) => action_bar(
                 "Plan decision",
-                html! { p { "Couldn’t load the decision. Reload to try again." } },
+                "Couldn’t load the decision. Reload to try again.",
+                None,
             ),
         },
         checks.as_ref(),
@@ -109,7 +111,7 @@ fn render_plan(
     let (body, diagrams) = markdown::render(&artifact.markdown);
     let body = html! {
         main {
-            header {
+            header.plan-header {
                 (crate::routes::room::review_navigation(id))
                 p.kicker { "Factory · Plan review" }
                 h1 { (title) }
@@ -133,7 +135,7 @@ fn render_plan(
     } else {
         &[]
     };
-    page(title, body, scripts)
+    page(title, "Plan review", body, scripts)
 }
 
 fn plan_actions(id: &str, question: &str, attempt: &str) -> Markup {
@@ -143,15 +145,18 @@ fn plan_actions(id: &str, question: &str, attempt: &str) -> Markup {
         input type="hidden" name="attempt" value=(attempt);
     };
     html! {
-        (action_bar("Plan decision", html! {
+        (action_bar("Plan decision", "Approve to start implementation.", Some(html! {
             button.action-button type="button" commandfor="plan-rejection" command="show-modal"
                 aria-haspopup="dialog" { "Reject plan" }
             form method="post" action=(&url) {
                 (&fields)
                 input type="hidden" name="decision" value="approve";
-                button.action-button.primary type="submit" { "Approve plan" }
+                button.action-button.primary type="submit" {
+                    svg viewBox="0 0 24 24" aria-hidden="true" { path d="m5 12 4 4L19 6" {} }
+                    "Approve plan"
+                }
             }
-        }))
+        })))
         dialog.action-dialog id="plan-rejection" aria-labelledby="plan-rejection-title"
             aria-describedby="plan-feedback-help" {
             form method="post" action=(&url) {
@@ -212,6 +217,7 @@ async fn decide_plan(
     };
     let mut response = page(
         "Plan decision",
+        "Plan review",
         html! {
             main {
                 h1 { "Plan decision not confirmed" }
