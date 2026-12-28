@@ -1,14 +1,14 @@
 # Software Factory
 
-Software Factory runs ticket-based planning, review, and implementation on Fabro. Human approvals stay in Fabro.
+Software Factory is the workflow catalog for [LoopForge](https://forge.brainhive.nl/). LoopForge runs the agents, owns the human approvals, and stores the plans, diffs, and review reports. The retired Fabro runtime and viewer are no longer part of this repository.
 
-- [`factory/`](factory/README.md) — the Command Room and review web app, plus the workflow and runner-side Rust worker.
-- [`factory-submit/`](factory-submit/) — the `factory submit` CLI, packaged with the rendered workflow. See the [submission runbook](deploy/thalassa/fabro/README.md#queue-a-run).
-- [`pi/skills/factory-submit/`](pi/skills/factory-submit/SKILL.md) — the Pi skill that calls the CLI.
+- [Brainhive Plan and Review](loopforge/full-review.nix) — plan a Kaneo work item, independently review the plan and code, and open a draft PR only after approval.
+- [Brainpod Auto Review](loopforge/brainpod-auto-review.nix) — independently review a pinned pull request diff without changing the branch.
 
-`nix run . -- submit --help` opens the CLI help. `nix build .#factory` builds the viewer, or run `devenv up` from the root to start it locally. The live Fabro instance runs on [Thalassa](deploy/thalassa/fabro/README.md).
+See the [LoopForge runbook](loopforge/README.md) for catalog publishing and run verification.
 
 ```sh
-cargo test --workspace --locked --manifest-path factory/Cargo.toml
-cargo test --locked --manifest-path factory-submit/Cargo.toml
+nix develop --command python3 -B loopforge/test_full_review.py
+nix eval --offline --json --file loopforge/full-review.nix
+nix eval --offline --json --file loopforge/brainpod-auto-review.nix
 ```

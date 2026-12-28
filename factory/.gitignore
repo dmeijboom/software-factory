@@ -1,8 +1,0 @@
-/.devenv/
-/.direnv/
-/.env
-/.env.local
-/result
-/result-*
-/target/
-__pycache__/

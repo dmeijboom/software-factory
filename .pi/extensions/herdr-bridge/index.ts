@@ -1,0 +1,1 @@
+/nix/store/fadbznyizf5dfnxn4hrglliklajnvszx-herdr-bridge-0.1.2/share/herdr-bridge/bridge.ts

@@ -1,5 +1,0 @@
-{ ... }:
-
-{
-  imports = [ ./factory/devenv.nix ];
-}

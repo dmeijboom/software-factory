@@ -1,27 +1,8 @@
 # Software Factory development
 
-- This repository does not use tickets. The user's request is the work item. Do not ask for a ticket ID or create, look up, or update Kaneo tickets for work on this repository.
-- Build Software Factory directly in this checkout. Do not require a plan submitted through Software Factory or an approval in Fabro before editing this repository. Use its ticket and review workflows only when explicitly testing or demonstrating those product features.
-- After changing code or configuration that affects a local service, check `devenv processes list` in this checkout. If the `devenv.nix` services are running, rebuild as needed, restart only the affected services with `devenv processes restart <name>`, and verify they are ready and responding before wrapping up. Do not start a stopped environment unless asked.
-
-- For review UI changes, follow [design.md](design.md), including its visual verification checklist.
-
-## Factory architecture
-
-1. Software Factory is a thin layer on top of Fabro. Use Fabro's native features wherever it can do the job; do not reimplement them.
-2. Keep workflows as native as possible. Use Fabro's native agents with server-vault Codex subscription OAuth and use Fabro to provision the pinned checkout. The Rust worker supplies deterministic operations that Fabro does not provide; it does not launch agents. Keep human decisions in Fabro's native approval gates.
-3. Keep the Rust worker minimal. Put any necessary workflow glue there, not in Python, Bash, JavaScript, or other scripts, including scripts embedded in Nix or workflow definitions.
-4. Software Factory accesses Fabro only through its API. Do not use SSH, remote shell commands, or direct filesystem access to the Fabro host as a fallback. The viewer may connect to Pocket ID for user authentication.
-
-## Factory: boundaries and next steps
-
-- Focus on [Factory](factory/README.md). Its Cargo workspace contains only `factory` (the Rust/Axum viewer) and `worker` (the Fabro-only helper, built as `fabro-review-stage`). Test both members with `cargo test --workspace --locked --manifest-path factory/Cargo.toml`. The separate [`factory-submit`](factory-submit/) crate is the user-facing submission CLI.
-- Keep the viewer read-only. It renders plans, diffs, and findings over Fabro REST and SSE. Fabro owns run execution, workspace lifecycle, and human decisions. Keep any review policy, budgets, and state that Fabro cannot handle on the worker, never in the viewer. Do not expose GitHub write credentials to agents before revision approval. Only post-approval publication and CI agents receive them.
-- Keep the [worker prompts](factory/worker/prompts/) and [check roster](factory/worker/checks.json) intact. Do not silently simplify prompts, remove checks, or drop workflow steps. Plans are written in English, with a two- or three-bullet TL;DR, collapsed blocks for consequential design choices, and visible callouts for decisions that still need a person.
-- The agreed first release is `plan-and-review`: pinned checkout → read and pin the Kaneo ticket → draft and independent plan/ADR review → human plan approval → implementation → independent AI code checks and grouped findings → bounded automatic fixes and re-review → human approval of the exact reviewed commit. Preserve the five automatic plan rewrites, three automatic fixes per finding occurrence, ten attempts for human-requested fixes, and the churn guard. After exact-commit approval, the publication agent may open or update the run-owned GitHub PR and follow its CI. Allow at most three in-scope CI repair pushes per approval. Broader repairs return through implementation, independent checks, and human approval before publication. Never merge, push the base branch, force-push, or trigger deployment.
-
-### Handoff: what is live and what is next
-
-- Thalassa runs Fabro `0.457.0-nightly.0` over rootless Docker at `https://fabro.brainhive.nl/`. Fabro's native backend uses vault-backed Codex OAuth, not the Codex CLI. The live profile contains neither Codex nor ACP. The viewer remains at `https://factory.apps.brain.hive/` over NetBird.
-- Native pinned private GitHub checkout, agentic code editing, and scoped Kaneo ticket intake at `gpt-6.2-sol` passed live smokes. Kaneo lookup is the first agent in the native `plan-and-review` graph; it is not a separate submission. Kaneo's temporary OAuth authorization expires January 8, 2027 UTC.
-- Follow [the Thalassa runbook](deploy/thalassa/fabro/README.md) for deployment. On an authorized end-to-end smoke, submit a fresh pinned run and inspect artifacts at each gate. Wait for human decisions rather than approving them.
+- This repository does not use tickets; the user's request is the work item. Do not look up or update Kaneo for work on this repository. Use ticket intake only when explicitly testing or demonstrating the product.
+- Work directly in this checkout. See the [LoopForge runbook](loopforge/README.md) for catalog edits, publishing, and verification. Use LoopForge's native workflow features and human gates; do not introduce a separate agent launcher, review server, or workflow worker.
+- Keep the [review roster, prompts, and schemas](loopforge/review/) intact unless the user approves a change. Verify both evaluated catalogs and run `python3 -B loopforge/test_full_review.py`. A catalog-only cleanup must not change the rendered workflow.
+- Preserve full ticket intake, explicit scope and open questions, isolated independent verification and review, occurrence-based repair budgets, and both human approval gates in Brainhive Plan and Review. New scope goes back through planning; code publication requires approval of the reviewed candidate. Do not approve on someone else's behalf, silently change models or billing, or give reviewers publishing credentials.
+- Brainpod Auto Review is separate and report-only. Review the exact PR diff without running PR code, editing the candidate, implementing repairs, approving changes, or deploying. Keep GitHub comment permissions in the separate publishing job.
+- For a live test, preflight the exact project, repository, and runner before starting. Never use a live test to publish to GitHub or deploy without authorization. Leave existing runs on their pinned workflow revisions.

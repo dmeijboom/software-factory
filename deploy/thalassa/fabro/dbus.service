@@ -1,6 +1,0 @@
-[Unit]
-Description=Fabro user D-Bus session from Nix
-Requires=dbus.socket
-
-[Service]
-ExecStart=/opt/fabro-host/bin/dbus-daemon --config-file=/opt/fabro-host/share/dbus-1/session.conf --address=systemd: --nofork --nopidfile --systemd-activation

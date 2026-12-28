@@ -1,5 +1,0 @@
-[Unit]
-Description=Fabro user D-Bus socket
-
-[Socket]
-ListenStream=%t/bus
