@@ -1,6 +1,6 @@
 # Brainhive Plan and Review
 
-See [Fabro vs. LoopForge](fabro-comparison.md) for workflow differences and API access instructions. [Full review](#full-review-workflow) is published as v5 of **Brainhive Plan and Review**. The v4 model and workflow details below are retained for existing runs.
+See [Fabro vs. LoopForge](fabro-comparison.md) for workflow differences and API access instructions. [Full review](#full-review-workflow) is published as v6 of **Brainhive Plan and Review**. The v4 model and workflow details below are retained for existing runs.
 
 [The v4 catalog snapshot](brainhive-plan-and-review.json) defines the original shared workflow, its five Codex roles, the shared native sandbox, and Brainpod's Kaneo MCP binding. `Brainhive Workflows` owns these definitions; application projects reuse the same workflow ID, not copies. The native sandbox uses Bubblewrap on `dev-01`. Configure Codex **Account login** on the runner. Under **Execution machines → Shared projects**, grant the pilot project access to `dev-01`, then set it as that project's default execution machine. For another user's run, check their runner and model authorization separately.
 

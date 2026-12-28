@@ -1,6 +1,6 @@
 # Factory workflow: Fabro vs. LoopForge
 
-The shared LoopForge workflow is **Brainhive Plan and Review** (`brainhive-plan-and-review`), owned by **Brainhive Workflows**. Brainpod and Blogfront use the same workflow ID from their own projects and repositories. Published v5 uses the [full-review catalog](README.md#full-review-workflow); the temporary `(Full)` workflow was deleted. Existing Fabro runs stay in Fabro.
+The shared LoopForge workflow is **Brainhive Plan and Review** (`brainhive-plan-and-review`), owned by **Brainhive Workflows**. Brainpod and Blogfront use the same workflow ID from their own projects and repositories. Published v6 uses the [full-review catalog](README.md#full-review-workflow); the temporary `(Full)` workflow was deleted. Existing Fabro runs stay in Fabro.
 
 ## What differs today
 
