@@ -50,6 +50,9 @@
               "string",
               "null"
             ]
+          },
+          "disposition": {
+            "enum": ["needs_action", "follow_up"]
           }
         },
         "required": [
@@ -58,7 +61,8 @@
           "evidence",
           "path",
           "line",
-          "adr"
+          "adr",
+          "disposition"
         ]
       },
       "maxItems": 24
@@ -69,6 +73,11 @@
         "revise",
         "human"
       ]
+    },
+    "blocking_questions": {
+      "type": "array",
+      "maxItems": 24,
+      "items": {"type": "string", "minLength": 1, "maxLength": 4000}
     },
     "relevant_adrs": {
       "type": "array",
@@ -81,6 +90,7 @@
     "summary",
     "findings",
     "verdict",
-    "relevant_adrs"
+    "relevant_adrs",
+    "blocking_questions"
   ]
 }
